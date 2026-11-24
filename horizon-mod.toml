@@ -1,6 +1,6 @@
 id = "rreturn"
 name = "RReturn"
-version = "0.2.0"
+version = "0.3.0"
 description = "Timeline-rewind native mod for Horizon"
 authors = ["Reset171"]
 license = "GPL-3.0-only"
@@ -10,7 +10,7 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "2b77287de099c9316278ba7ac4d83590fdb7ef30"
+horizon = "f1bb66f353cf67f2aa4665293fc75c8d91186fc7"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
 
 [[native.module]]

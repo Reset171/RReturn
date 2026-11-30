@@ -10,6 +10,8 @@ const RUNTIME_FILES: &[&str] = &[
     "snapshots.rs",
     "mob_disk_extra.rs",
     "ui_snapshot.rs",
+    "rrbin.rs",
+    "disk_schema.rs",
     "benchmark.rs",
     "adaptive.rs",
     "capture.rs",

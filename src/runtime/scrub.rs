@@ -811,8 +811,10 @@ pub fn commit_scrub(game: &mut Game<'_>) {
         apply_interpolated_poses_to_game(game, final_time);
         commit_virtual_cursor = take_scrub_virtual_cursor();
         game.extras.frame_partial_ticks = None;
+        let preview_pose_us = t_commit_start.elapsed().as_micros() as u64;
 
         let commit_fence = next_remote_fence_nonce();
+        let t_srv_call = std::time::Instant::now();
         let (did_rollback, restored_frozen, commit_fenced, mat_us, srb_us) = if let Some(server) = &game.integrated {
             server
                 .call(move |srv| {
@@ -879,23 +881,33 @@ pub fn commit_scrub(game: &mut Game<'_>) {
                 (false, was_frozen, false, 0, 0)
             }
         };
+        let srv_call_total_us = t_srv_call.elapsed().as_micros() as u64;
+        let server_call_overhead_us = srv_call_total_us.saturating_sub(mat_us.saturating_add(srb_us));
 
+        let mut fence_drain_us = 0;
         let mut crb_us = 0;
+        let client_ui_us;
+        let t_clean_start;
         if did_rollback {
             if game.remote.is_some() {
+                let t_fd = std::time::Instant::now();
                 game.rreturn_drain_remote_until_fence(commit_fenced.then_some(commit_fence), true);
+                fence_drain_us = t_fd.elapsed().as_micros() as u64;
             }
             close_client_container_local(game);
             game.screen = super::super::Screen::Playing;
             let t_crb_0 = std::time::Instant::now();
             apply_client_level_rollback(game, "scrub");
+            crb_us = t_crb_0.elapsed().as_micros() as u64;
             SCRUB_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+            let t_ui_0 = std::time::Instant::now();
             if let Some(ui) = target_ui {
                 let pol = resolve_local_client_policy(game, true);
                 restore_client_ui_on_rollback(game, &ui, &pol);
             }
-            crb_us = t_crb_0.elapsed().as_micros() as u64;
+            client_ui_us = t_ui_0.elapsed().as_micros() as u64;
 
+            t_clean_start = std::time::Instant::now();
             let player_breaker = game.remote.as_ref().map(|r| r.entity_id);
             with_scrub_ring(|ring| {
                 if let Some(frame) = ring.frames.iter().rfind(|f| f.game_time == final_tick) {
@@ -919,18 +931,18 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             }
         } else {
             SCRUB_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+            let t_ui_0 = std::time::Instant::now();
             if let Some(anchor_state) = saved_anchor {
                 restore_anchor_client_state(game, anchor_state);
             }
+            client_ui_us = t_ui_0.elapsed().as_micros() as u64;
+            t_clean_start = std::time::Instant::now();
             if !restored_frozen && let Some(server) = &game.integrated {
                 let _ = server.call(|srv| {
                     srv.clock.set_frozen(false);
                 });
             }
         }
-
-        let total_commit_us = t_commit_start.elapsed().as_micros() as u64;
-        record_commit_perf(total_commit_us, mat_us, srb_us, crb_us);
 
         game.clock.set_frozen(restored_frozen);
 
@@ -953,6 +965,19 @@ pub fn commit_scrub(game: &mut Game<'_>) {
         });
         rrtl_truncate_client_after(final_tick);
         horizon_threads::release_free_memory();
+        let cleanup_us = t_clean_start.elapsed().as_micros() as u64;
+        let total_commit_us = t_commit_start.elapsed().as_micros() as u64;
+        record_commit_perf(
+            total_commit_us,
+            preview_pose_us,
+            mat_us,
+            srb_us,
+            server_call_overhead_us,
+            fence_drain_us,
+            crb_us,
+            client_ui_us,
+            cleanup_us,
+        );
 
         let dt = (anchor - final_tick) as f64 / 20.0;
         let dt_str = format!("{:.1}", dt);

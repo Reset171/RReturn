@@ -246,6 +246,7 @@ pub fn report_status_json(game: &Game<'_>) -> String {
         "peak_intensity": peak,
         "player": player_json,
         "last_benchmark": with_state(|st| st.last_benchmark),
+        "last_save_benchmark": with_state(|st| st.last_save_benchmark),
     }))
     .unwrap_or_else(|_| "{}".to_owned())
 }

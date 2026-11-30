@@ -26,6 +26,8 @@ pub fn hydrate_level_from_disk(
     slot: &str,
     dim: Dim,
     snap: &TimelineSnapshot,
+    level_meta: Option<&DiskLevelMeta>,
+    globals_tag: Option<&horizon_core::nbt::Tag>,
     id_stride: u32,
     fresh_cursor: &mut u32,
     slot_orig_to_fresh: &mut HashMap<u32, u32>,
@@ -45,17 +47,13 @@ pub fn hydrate_level_from_disk(
         let _ = cp_save.tables.set(tables);
     }
 
-    let meta_val: Option<serde_json::Value> = fs::read_to_string(cp_dir.join("meta.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
-
     let chunks_res = hydrate_chunks_from_disk(
         game,
         &cp_dir,
         &cp_save,
         dim,
         snap,
-        meta_val.as_ref(),
+        level_meta,
     )?;
 
     let mut chunk_keys: Vec<(i32, i32)> = chunks_res.chunks.keys().copied().collect();
@@ -67,7 +65,7 @@ pub fn hydrate_level_from_disk(
         dim,
         snap,
         &chunk_keys,
-        meta_val.as_ref(),
+        level_meta,
         id_stride,
         fresh_cursor,
         slot_orig_to_fresh,
@@ -83,7 +81,6 @@ pub fn hydrate_level_from_disk(
         .random_tick_value
         .unwrap_or(game.block_ticks.random_tick_value);
 
-    let globals_tag = read_dat(&cp_dir.join("rreturn_globals.dat"));
     let (border_key, be_key) = match dim {
         Dim::Overworld => ("border_overworld", "block_entities_overworld"),
         Dim::Nether => ("border_nether", "block_entities_nether"),
@@ -92,7 +89,7 @@ pub fn hydrate_level_from_disk(
     };
     let mut block_entities = chunks_res.block_entities;
     if let Some(horizon_core::nbt::Tag::List(be_list)) =
-        globals_tag.as_ref().and_then(|t| t.get(be_key))
+        globals_tag.and_then(|t| t.get(be_key))
     {
         let facts = game.res.facts();
         block_entities.clear();
@@ -125,7 +122,6 @@ pub fn hydrate_level_from_disk(
         }
     }
     let hydrated_border = globals_tag
-        .as_ref()
         .and_then(|t| t.get(border_key))
         .map(WorldBorder::unpack)
         .or_else(|| {
@@ -305,14 +301,22 @@ pub fn hydrate_slot_from_disk_on_server(
     let mut fresh_cursor = target_snap_next.max(min_safe_base);
     let mut slot_orig_to_fresh: HashMap<u32, u32> = HashMap::new();
     let mut any_hydrated = false;
+    let cp_dir = slot_dir(&game.world_root, slot);
+    let levels_meta: Option<DiskLevelsMeta> = read_rrsn_levels(&cp_dir.join("checkpoint.rrsn"));
+    let globals_tag = read_dat(&cp_dir.join("rreturn_globals.dat"));
 
     for dim in [Dim::Overworld, Dim::Nether, Dim::End] {
         if !snap.levels.contains_key(&dim) {
+            let dim_meta = levels_meta
+                .as_ref()
+                .and_then(|m| m.levels.iter().find(|l| l.dim_id == dim.id()));
             if let Some(lsnap) = hydrate_level_from_disk(
                 game,
                 slot,
                 dim,
                 &snap,
+                dim_meta,
+                globals_tag.as_ref(),
                 id_stride,
                 &mut fresh_cursor,
                 &mut slot_orig_to_fresh,

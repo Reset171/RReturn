@@ -59,14 +59,26 @@ impl Default for BenchmarkData {
 
 std::thread_local! {
     static BENCHMARK: RefCell<BenchmarkData> = RefCell::new(BenchmarkData::default());
+    static STAGED_HYDRATE: RefCell<Option<(Instant, u64)>> = const { RefCell::new(None) };
+}
+
+pub fn bench_stage_hydrate(start: Instant, nanos: u64) {
+    STAGED_HYDRATE.with(|cell| {
+        *cell.borrow_mut() = Some((start, nanos));
+    });
+}
+
+pub fn bench_phase_ms(phase: Phase) -> f64 {
+    BENCHMARK.with(|cell| cell.borrow().nanos[phase as usize] as f64 / 1_000_000.0)
 }
 
 pub fn bench_begin(title: &str, current_tick: i64) {
+    let staged = STAGED_HYDRATE.with(|cell| cell.borrow_mut().take());
+    let is_rollback = title.starts_with("ROLLBACK");
     BENCHMARK.with(|cell| {
         let mut b = cell.borrow_mut();
         b.open = true;
         b.title = title.to_owned();
-        b.start_time = Some(Instant::now());
         b.start_tick = current_tick;
         b.nanos = [0; PHASE_COUNT];
         b.counts = [0; PHASE_COUNT];
@@ -74,6 +86,13 @@ pub fn bench_begin(title: &str, current_tick: i64) {
         b.chunks = 0;
         b.mobs = 0;
         b.players = 0;
+        if is_rollback && let Some((orig_start, h_nanos)) = staged {
+            b.start_time = Some(orig_start);
+            b.nanos[Phase::HydrateSnapshot as usize] = h_nanos;
+            b.counts[Phase::HydrateSnapshot as usize] = 1;
+        } else {
+            b.start_time = Some(Instant::now());
+        }
     });
 }
 

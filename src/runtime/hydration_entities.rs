@@ -3,69 +3,21 @@ use super::super::{
     commands::OtherEntity,
     dragon::Crystal,
 };
+use super::disk_schema::*;
 use super::snapshots::*;
 use super::types::*;
 use horizon_client::entities::{ArmorStand, Cushion, ItemFrame, Painting};
-use horizon_core::{
-    geometry::Vec3,
-    position::BlockPos,
-    random::LegacyRandom,
-};
-use horizon_gameplay::{
-    boats::Boat,
-    minecarts::Minecart,
-    tnt::PrimedTnt,
-};
-use horizon_world::{
-    nbt::Tag,
-    registry::BlockStateId,
-};
+use horizon_core::{geometry::Vec3, random::LegacyRandom};
+use horizon_gameplay::{boats::Boat, minecarts::Minecart, tnt::PrimedTnt};
+use horizon_world::{nbt::Tag, registry::BlockStateId};
 use std::collections::{HashMap, HashSet};
-
-#[derive(Debug, Clone)]
-pub struct DiskTnt {
-    pub id: u32,
-    pub pos: Vec3,
-    pub vel: Vec3,
-    pub fuse: i32,
-    pub power: f32,
-    pub no_gravity: bool,
-    pub on_ground: bool,
-    pub fall_distance: f64,
-    pub rot: [f32; 2],
-}
-
-#[derive(Debug, Clone)]
-pub struct DiskFalling {
-    pub id: u32,
-    pub state: BlockStateId,
-    pub pos: Vec3,
-    pub vel: Vec3,
-    pub age: i32,
-    pub no_gravity: bool,
-    pub drop_item: bool,
-    pub on_ground: bool,
-    pub fall_distance: f64,
-    pub rot: [f32; 2],
-}
-
-#[derive(Debug, Clone)]
-pub struct DiskProjectile {
-    pub id: u32,
-    pub kind: String,
-    pub pos: Vec3,
-    pub vel: Vec3,
-    pub yaw: f32,
-    pub pitch: f32,
-    pub age: u32,
-    pub stuck: bool,
-}
 
 pub struct HydratedEntitiesResult {
     pub mobs: horizon_client::join_seq::JoinList<Mob>,
     pub dropped: horizon_client::join_seq::JoinList<ItemEntity>,
     pub orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
-    pub projectiles: horizon_client::join_seq::JoinList<horizon_client::projectiles::Projectile, false>,
+    pub projectiles:
+        horizon_client::join_seq::JoinList<horizon_client::projectiles::Projectile, false>,
     pub boats: horizon_client::join_seq::JoinList<Boat, false>,
     pub carts: horizon_client::join_seq::JoinList<Minecart, false>,
     pub tnts: horizon_client::join_seq::JoinList<PrimedTnt>,
@@ -105,7 +57,7 @@ pub fn hydrate_entities_from_disk(
     dim: Dim,
     snap: &TimelineSnapshot,
     chunk_keys: &[(i32, i32)],
-    meta: Option<&serde_json::Value>,
+    level_meta: Option<&DiskLevelMeta>,
     id_stride: u32,
     fresh_cursor: &mut u32,
     slot_orig_to_fresh: &mut HashMap<u32, u32>,
@@ -115,393 +67,60 @@ pub fn hydrate_entities_from_disk(
     let mut disk_died = HashSet::new();
     let mut has_disk_died = false;
     let mut disk_uuid_to_id: HashMap<[i32; 4], u32> = HashMap::new();
-    let mut disk_mob_rt: HashMap<u32, DiskMobRuntime> = HashMap::new();
+    let mut disk_mob_rt: HashMap<u32, &DiskMobRtEntry> = HashMap::new();
     let mut disk_mob_order: HashMap<u32, usize> = HashMap::new();
-    let mut disk_item_rt: HashMap<u32, DiskItemRuntime> = HashMap::new();
+    let mut disk_item_rt: HashMap<u32, &DiskItemRtEntry> = HashMap::new();
     let mut disk_item_order: HashMap<u32, usize> = HashMap::new();
     let mut disk_orb_rt: HashMap<u32, u32> = HashMap::new();
     let mut disk_portals_entities: HashMap<u32, horizon_client::nether_portal::PortalState> =
         HashMap::new();
-    let mut disk_tnts: Vec<DiskTnt> = Vec::new();
-    let mut disk_falling: Vec<DiskFalling> = Vec::new();
     let mut disk_boat_velocities: HashMap<u32, Vec3> = HashMap::new();
     let mut disk_cart_velocities: HashMap<u32, Vec3> = HashMap::new();
-    let mut disk_projectiles: Vec<DiskProjectile> = Vec::new();
 
-    if let Some(meta) = meta {
-        let rs = &meta["level_redstone"][dim.id()];
-        if let Some(arr) = rs["last_hurt_by_player"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 2
-                    && let Some(k) = a[0].as_u64()
-                {
-                    let cred = a[1]
-                        .as_str()
-                        .and_then(|s| s.parse::<u128>().ok())
-                        .unwrap_or_else(|| a[1].as_u64().unwrap_or(0) as u128);
-                    disk_last_hurt_by_player.insert(
-                        k as u32,
-                        super::super::combat::PlayerCredit(cred),
-                    );
-                }
-            }
+    if let Some(lm) = level_meta {
+        for &(k, cred) in &lm.last_hurt_by_player {
+            disk_last_hurt_by_player.insert(k, super::super::combat::PlayerCredit(cred));
         }
-        if let Some(arr) = rs["love_cause"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 2
-                    && let Some(k) = a[0].as_u64()
-                {
-                    disk_love_cause.insert(k as u32, a[1].as_u64().map(|v| v as u32));
-                }
-            }
+        for &(k, v) in &lm.love_cause {
+            disk_love_cause.insert(k, v);
         }
-        if let Some(arr) = rs["died"].as_array() {
-            has_disk_died = true;
-            for row in arr {
-                if let Some(id) = row.as_u64() {
-                    disk_died.insert(id as u32);
-                }
-            }
+        has_disk_died = true;
+        for &id in &lm.died {
+            disk_died.insert(id);
         }
-        if let Some(arr) = rs["persist_uuids"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 5
-                    && let (Some(id), Some(u0), Some(u1), Some(u2), Some(u3)) = (
-                        a[0].as_u64(),
-                        a[1].as_i64(),
-                        a[2].as_i64(),
-                        a[3].as_i64(),
-                        a[4].as_i64(),
-                    )
-                {
-                    disk_uuid_to_id
-                        .insert([u0 as i32, u1 as i32, u2 as i32, u3 as i32], id as u32);
-                }
-            }
+        for &(id, u) in &lm.persist_uuids {
+            disk_uuid_to_id.insert(u, id);
         }
-        if let Some(arr) = rs["mob_runtime"].as_array() {
-            for (idx, row) in arr.iter().enumerate() {
-                if let Some(a) = row.as_array()
-                    && a.len() >= 7
-                    && let (
-                        Some(id),
-                        Some(age),
-                        Some(inv),
-                        Some(lh),
-                        Some(sw),
-                        Some(psw),
-                        Some(amb),
-                    ) = (
-                        a[0].as_u64(),
-                        a[1].as_u64(),
-                        a[2].as_i64(),
-                        a[3].as_u64(),
-                        a[4].as_i64(),
-                        a[5].as_i64(),
-                        a[6].as_i64(),
-                    )
-                {
-                    let rng_state = a.get(7).and_then(|v| v.as_u64()).unwrap_or(0);
-                    let anger = a.get(8).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                    let anger_end = a.get(9).and_then(|v| v.as_i64()).unwrap_or(0);
-                    let anger_stamp = a
-                        .get(10)
-                        .and_then(|v| v.as_array())
-                        .and_then(|pair| {
-                            if pair.len() == 2 {
-                                Some((pair[0].as_i64()? as i32, pair[1].as_u64()? as u32))
-                            } else {
-                                None
-                            }
-                        });
-                    let counter = a.get(11).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                    let counter2 = a.get(12).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                    let anim_ticks = a.get(13).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                    let egg_time = a.get(14).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                    let flag = a.get(15).and_then(|v| v.as_bool()).unwrap_or(false);
-                    let flag2 = a.get(16).and_then(|v| v.as_bool()).unwrap_or(false);
-                    let vector = a
-                        .get(17)
-                        .and_then(|v| v.as_array())
-                        .and_then(|va| {
-                            if va.len() == 3 {
-                                Some([
-                                    f64::from_bits(va[0].as_u64()?),
-                                    f64::from_bits(va[1].as_u64()?),
-                                    f64::from_bits(va[2].as_u64()?),
-                                ])
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or([0.0; 3]);
-                    let ints = a
-                        .get(18)
-                        .and_then(|v| v.as_array())
-                        .and_then(|ia| {
-                            if ia.len() == 6 {
-                                Some([
-                                    ia[0].as_i64()? as i32,
-                                    ia[1].as_i64()? as i32,
-                                    ia[2].as_i64()? as i32,
-                                    ia[3].as_i64()? as i32,
-                                    ia[4].as_i64()? as i32,
-                                    ia[5].as_i64()? as i32,
-                                ])
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or([0; 6]);
-                    let body_adopted = a
-                        .get(19)
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-                    let rng_gaussian = a
-                        .get(20)
-                        .and_then(|v| v.as_u64())
-                        .map(f64::from_bits);
-                    let extra: Option<DiskMobExtra> = a
-                        .get(21)
-                        .filter(|v| !v.is_null())
-                        .and_then(|v| serde_json::from_value(v.clone()).ok());
-                    disk_mob_order.insert(id as u32, idx);
-                    disk_mob_rt.insert(
-                        id as u32,
-                        DiskMobRuntime {
-                            age: age as u32,
-                            invulnerable: inv as i32,
-                            last_hurt: f32::from_bits(lh as u32),
-                            swell: sw as i32,
-                            previous_swell: psw as i32,
-                            ambient_timer: amb as i32,
-                            rng_state,
-                            rng_gaussian,
-                            anger,
-                            anger_end,
-                            anger_stamp,
-                            counter,
-                            counter2,
-                            anim_ticks,
-                            egg_time,
-                            flag,
-                            flag2,
-                            vector,
-                            ints,
-                            body_adopted,
-                            extra,
-                        },
-                    );
-                }
-            }
+        for (idx, rt) in lm.mob_runtime.iter().enumerate() {
+            disk_mob_order.insert(rt.id, idx);
+            disk_mob_rt.insert(rt.id, rt);
         }
-        if let Some(arr) = rs["item_runtime"].as_array() {
-            for (idx, row) in arr.iter().enumerate() {
-                if let Some(a) = row.as_array()
-                    && a.len() >= 3
-                    && let (Some(id), Some(ticks), Some(bob)) =
-                        (a[0].as_u64(), a[1].as_u64(), a[2].as_u64())
-                {
-                    let rng_state = a.get(3).and_then(|v| v.as_u64()).unwrap_or(0);
-                    let rng_gaussian = a
-                        .get(4)
-                        .and_then(|v| v.as_u64())
-                        .map(f64::from_bits);
-                    let extra: Option<DiskItemExtra> = a
-                        .get(5)
-                        .filter(|v| !v.is_null())
-                        .and_then(|v| serde_json::from_value(v.clone()).ok());
-                    disk_item_order.insert(id as u32, idx);
-                    disk_item_rt.insert(
-                        id as u32,
-                        DiskItemRuntime {
-                            ticks: ticks as u32,
-                            bob_offset: f32::from_bits(bob as u32),
-                            rng_state,
-                            rng_gaussian,
-                            extra,
-                        },
-                    );
-                }
-            }
+        for (idx, rt) in lm.item_runtime.iter().enumerate() {
+            disk_item_order.insert(rt.id, idx);
+            disk_item_rt.insert(rt.id, rt);
         }
-        if let Some(arr) = rs["orb_runtime"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 2
-                    && let (Some(id), Some(ticks)) = (a[0].as_u64(), a[1].as_u64())
-                {
-                    disk_orb_rt.insert(id as u32, ticks as u32);
-                }
-            }
+        for &(id, ticks) in &lm.orb_runtime {
+            disk_orb_rt.insert(id, ticks);
         }
-        if let Some(arr) = rs["portals_entities"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 2
-                    && let (Some(id), Some(cd)) = (a[0].as_u64(), a[1].as_i64())
-                {
-                    let mut st = horizon_client::nether_portal::PortalState::default();
-                    st.cooldown = cd as i32;
-                    disk_portals_entities.insert(id as u32, st);
-                }
-            }
-        } else if dim == Dim::Overworld {
-            disk_portals_entities = snap.portals_entities.clone();
+        for &(id, cd) in &lm.portals_entities {
+            let mut st = horizon_client::nether_portal::PortalState::default();
+            st.cooldown = cd;
+            disk_portals_entities.insert(id, st);
         }
-        if let Some(arr) = rs["tnts"].as_array() {
-            for item in arr {
-                if let (Some(id), Some(pos), Some(vel), Some(fuse)) = (
-                    item["id"].as_u64(),
-                    item["pos"].as_array(),
-                    item["vel"].as_array(),
-                    item["fuse"].as_i64(),
-                ) && pos.len() == 3
-                    && vel.len() == 3
-                {
-                    let rot_arr = item["rot"].as_array();
-                    let rot = if let Some(ra) = rot_arr
-                        && ra.len() == 2
-                    {
-                        [
-                            ra[0].as_f64().unwrap_or(0.0) as f32,
-                            ra[1].as_f64().unwrap_or(0.0) as f32,
-                        ]
-                    } else {
-                        [0.0, 0.0]
-                    };
-                    disk_tnts.push(DiskTnt {
-                        id: id as u32,
-                        pos: Vec3::new(
-                            pos[0].as_f64().unwrap_or(0.0),
-                            pos[1].as_f64().unwrap_or(0.0),
-                            pos[2].as_f64().unwrap_or(0.0),
-                        ),
-                        vel: Vec3::new(
-                            vel[0].as_f64().unwrap_or(0.0),
-                            vel[1].as_f64().unwrap_or(0.0),
-                            vel[2].as_f64().unwrap_or(0.0),
-                        ),
-                        fuse: fuse as i32,
-                        power: item["power"].as_f64().unwrap_or(4.0) as f32,
-                        no_gravity: item["no_gravity"].as_bool().unwrap_or(false),
-                        on_ground: item["on_ground"].as_bool().unwrap_or(false),
-                        fall_distance: item["fall_distance"].as_f64().unwrap_or(0.0),
-                        rot,
-                    });
-                }
-            }
+        for &(id, v) in &lm.boat_velocities {
+            disk_boat_velocities.insert(id, Vec3::new(v[0], v[1], v[2]));
         }
-        if let Some(arr) = rs["falling"].as_array() {
-            for item in arr {
-                if let (Some(id), Some(st), Some(pos), Some(vel), Some(age)) = (
-                    item["id"].as_u64(),
-                    item["state"].as_u64(),
-                    item["pos"].as_array(),
-                    item["vel"].as_array(),
-                    item["age"].as_i64(),
-                ) && pos.len() == 3
-                    && vel.len() == 3
-                {
-                    let rot_arr = item["rot"].as_array();
-                    let rot = if let Some(ra) = rot_arr
-                        && ra.len() == 2
-                    {
-                        [
-                            ra[0].as_f64().unwrap_or(0.0) as f32,
-                            ra[1].as_f64().unwrap_or(0.0) as f32,
-                        ]
-                    } else {
-                        [0.0, 0.0]
-                    };
-                    disk_falling.push(DiskFalling {
-                        id: id as u32,
-                        state: BlockStateId(st as u32),
-                        pos: Vec3::new(
-                            pos[0].as_f64().unwrap_or(0.0),
-                            pos[1].as_f64().unwrap_or(0.0),
-                            pos[2].as_f64().unwrap_or(0.0),
-                        ),
-                        vel: Vec3::new(
-                            vel[0].as_f64().unwrap_or(0.0),
-                            vel[1].as_f64().unwrap_or(0.0),
-                            vel[2].as_f64().unwrap_or(0.0),
-                        ),
-                        age: age as i32,
-                        no_gravity: item["no_gravity"].as_bool().unwrap_or(false),
-                        drop_item: item["drop_item"].as_bool().unwrap_or(true),
-                        on_ground: item["on_ground"].as_bool().unwrap_or(false),
-                        fall_distance: item["fall_distance"].as_f64().unwrap_or(0.0),
-                        rot,
-                    });
-                }
-            }
+        for &(id, v) in &lm.cart_velocities {
+            disk_cart_velocities.insert(id, Vec3::new(v[0], v[1], v[2]));
         }
-        if let Some(arr) = rs["boat_velocities"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 4
-                    && let (Some(id), Some(vx), Some(vy), Some(vz)) = (
-                        a[0].as_u64(),
-                        a[1].as_f64(),
-                        a[2].as_f64(),
-                        a[3].as_f64(),
-                    )
-                {
-                    disk_boat_velocities.insert(id as u32, Vec3::new(vx, vy, vz));
-                }
-            }
-        }
-        if let Some(arr) = rs["cart_velocities"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 4
-                    && let (Some(id), Some(vx), Some(vy), Some(vz)) = (
-                        a[0].as_u64(),
-                        a[1].as_f64(),
-                        a[2].as_f64(),
-                        a[3].as_f64(),
-                    )
-                {
-                    disk_cart_velocities.insert(id as u32, Vec3::new(vx, vy, vz));
-                }
-            }
-        }
-        if let Some(arr) = rs["projectiles"].as_array() {
-            for item in arr {
-                if let (Some(id), Some(kind), Some(pos), Some(vel)) = (
-                    item["id"].as_u64(),
-                    item["kind"].as_str(),
-                    item["pos"].as_array(),
-                    item["vel"].as_array(),
-                ) && pos.len() == 3
-                    && vel.len() == 3
-                {
-                    disk_projectiles.push(DiskProjectile {
-                        id: id as u32,
-                        kind: kind.to_owned(),
-                        pos: Vec3::new(
-                            pos[0].as_f64().unwrap_or(0.0),
-                            pos[1].as_f64().unwrap_or(0.0),
-                            pos[2].as_f64().unwrap_or(0.0),
-                        ),
-                        vel: Vec3::new(
-                            vel[0].as_f64().unwrap_or(0.0),
-                            vel[1].as_f64().unwrap_or(0.0),
-                            vel[2].as_f64().unwrap_or(0.0),
-                        ),
-                        yaw: item["yaw"].as_f64().unwrap_or(0.0) as f32,
-                        pitch: item["pitch"].as_f64().unwrap_or(0.0) as f32,
-                        age: item["age"].as_u64().unwrap_or(0) as u32,
-                        stuck: item["stuck"].as_bool().unwrap_or(false),
-                    });
-                }
-            }
-        }
+    } else if dim == Dim::Overworld {
+        disk_portals_entities = snap.portals_entities.clone();
     }
+
+    let disk_tnts: &[DiskTntEntry] = level_meta.map_or(&[], |lm| lm.tnts.as_slice());
+    let disk_falling: &[DiskFallingEntry] = level_meta.map_or(&[], |lm| lm.falling.as_slice());
+    let disk_projectiles: &[DiskProjectileEntry] =
+        level_meta.map_or(&[], |lm| lm.projectiles.as_slice());
 
     let saved_game_time = game.world.game_time;
     let saved_random = game.world.random.clone();
@@ -598,14 +217,14 @@ pub fn hydrate_entities_from_disk(
         if let Some(rt) = disk_mob_rt.get(&rt_id) {
             m.age = rt.age;
             m.invulnerable = rt.invulnerable;
-            m.last_hurt = rt.last_hurt;
+            m.last_hurt = f32::from_bits(rt.last_hurt_bits);
             m.swell = rt.swell;
             m.previous_swell = rt.previous_swell;
             m.ambient_timer = rt.ambient_timer;
-            if rt.rng_state != 0 || rt.rng_gaussian.is_some() {
+            if rt.rng_state != 0 || rt.rng_gaussian_bits.is_some() {
                 m.random = horizon_core::random::EntityRandom::own(LegacyRandom::from((
                     rt.rng_state,
-                    rt.rng_gaussian,
+                    rt.rng_gaussian_bits.map(f64::from_bits),
                 )));
             }
             m.extra.anger = rt.anger;
@@ -617,7 +236,11 @@ pub fn hydrate_entities_from_disk(
             m.extra.egg_time = rt.egg_time;
             m.extra.flag = rt.flag;
             m.extra.flag2 = rt.flag2;
-            m.extra.vector = rt.vector;
+            m.extra.vector = [
+                f64::from_bits(rt.vector_bits[0]),
+                f64::from_bits(rt.vector_bits[1]),
+                f64::from_bits(rt.vector_bits[2]),
+            ];
             m.extra.ints = rt.ints;
             if let Some(extra) = &rt.extra {
                 extra.apply_to_mob_with_orig(m, rt_id);
@@ -639,11 +262,11 @@ pub fn hydrate_entities_from_disk(
         let rt_id = spawned_to_orig.get(&d.id).copied().unwrap_or(d.id);
         if let Some(rt) = disk_item_rt.get(&rt_id) {
             d.ticks = rt.ticks;
-            d.bob_offset = rt.bob_offset;
-            if rt.rng_state != 0 || rt.rng_gaussian.is_some() {
+            d.bob_offset = f32::from_bits(rt.bob_offset_bits);
+            if rt.rng_state != 0 || rt.rng_gaussian_bits.is_some() {
                 d.random = horizon_core::random::EntityRandom::own(LegacyRandom::from((
                     rt.rng_state,
-                    rt.rng_gaussian,
+                    rt.rng_gaussian_bits.map(f64::from_bits),
                 )));
             }
             if let Some(extra) = &rt.extra {
@@ -686,6 +309,8 @@ pub fn hydrate_entities_from_disk(
     };
 
     for tnt_val in disk_tnts {
+        let tpos = Vec3::new(tnt_val.pos[0], tnt_val.pos[1], tnt_val.pos[2]);
+        let tvel = Vec3::new(tnt_val.vel[0], tnt_val.vel[1], tnt_val.vel[2]);
         let existing_id = orig_to_fresh
             .get(&tnt_val.id)
             .copied()
@@ -693,7 +318,7 @@ pub fn hydrate_entities_from_disk(
             .or_else(|| {
                 game.tnts
                     .iter()
-                    .find(|t| t.fuse == tnt_val.fuse && vec3_dist_sq(t.position, tnt_val.pos) < 1e-6)
+                    .find(|t| t.fuse == tnt_val.fuse && vec3_dist_sq(t.position, tpos) < 1e-6)
                     .map(|t| t.id)
             });
         if let Some(id) = existing_id {
@@ -713,9 +338,9 @@ pub fn hydrate_entities_from_disk(
             game.tnts.push(horizon_gameplay::tnt::PrimedTnt {
                 attachment_lifetime: Default::default(),
                 id: fresh_id,
-                position: tnt_val.pos,
-                previous: tnt_val.pos,
-                velocity: tnt_val.vel,
+                position: tpos,
+                previous: tpos,
+                velocity: tvel,
                 fuse: tnt_val.fuse,
                 power: tnt_val.power,
                 no_gravity: tnt_val.no_gravity,
@@ -733,6 +358,9 @@ pub fn hydrate_entities_from_disk(
         }
     }
     for fb in disk_falling {
+        let fpos = Vec3::new(fb.pos[0], fb.pos[1], fb.pos[2]);
+        let fvel = Vec3::new(fb.vel[0], fb.vel[1], fb.vel[2]);
+        let fstate = BlockStateId(fb.state);
         let existing_id = orig_to_fresh
             .get(&fb.id)
             .copied()
@@ -741,9 +369,7 @@ pub fn hydrate_entities_from_disk(
                 game.falling
                     .iter()
                     .find(|f| {
-                        f.state == fb.state
-                            && f.age == fb.age
-                            && vec3_dist_sq(f.position, fb.pos) < 1e-6
+                        f.state == fstate && f.age == fb.age && vec3_dist_sq(f.position, fpos) < 1e-6
                     })
                     .map(|f| f.id)
             });
@@ -754,7 +380,7 @@ pub fn hydrate_entities_from_disk(
                 .pack
                 .assets
                 .registry
-                .state(fb.state)
+                .state(fstate)
                 .map(|s| s.name.as_str())
                 .unwrap_or("minecraft:sand");
             let tag = Tag::compound([
@@ -762,17 +388,17 @@ pub fn hydrate_entities_from_disk(
                 (
                     "Pos",
                     Tag::List(vec![
-                        Tag::Double(fb.pos.x.to_bits()),
-                        Tag::Double(fb.pos.y.to_bits()),
-                        Tag::Double(fb.pos.z.to_bits()),
+                        Tag::Double(fpos.x.to_bits()),
+                        Tag::Double(fpos.y.to_bits()),
+                        Tag::Double(fpos.z.to_bits()),
                     ]),
                 ),
                 (
                     "Motion",
                     Tag::List(vec![
-                        Tag::Double(fb.vel.x.to_bits()),
-                        Tag::Double(fb.vel.y.to_bits()),
-                        Tag::Double(fb.vel.z.to_bits()),
+                        Tag::Double(fvel.x.to_bits()),
+                        Tag::Double(fvel.y.to_bits()),
+                        Tag::Double(fvel.z.to_bits()),
                     ]),
                 ),
                 ("Time", Tag::Int(fb.age)),
@@ -780,17 +406,14 @@ pub fn hydrate_entities_from_disk(
                     "BlockState",
                     Tag::compound([("Name", Tag::String(block_name.into()))]),
                 ),
-                ("DropItem", Tag::Byte(if fb.drop_item { 1 } else { 0 })),
-                ("NoGravity", Tag::Byte(if fb.no_gravity { 1 } else { 0 })),
+                ("DropItem", Tag::Byte(i8::from(fb.drop_item))),
+                ("NoGravity", Tag::Byte(i8::from(fb.no_gravity))),
                 ("FallDistance", Tag::Float((fb.fall_distance as f32).to_bits())),
-                ("OnGround", Tag::Byte(if fb.on_ground { 1 } else { 0 })),
+                ("OnGround", Tag::Byte(i8::from(fb.on_ground))),
             ]);
-            let try_det = fb
-                .id
-                .checked_add(id_stride)
-                .filter(|&did| {
-                    did > base_min && did <= target_snap_next && used_det_ids.insert(did)
-                });
+            let try_det = fb.id.checked_add(id_stride).filter(|&did| {
+                did > base_min && did <= target_snap_next && used_det_ids.insert(did)
+            });
             game.next_entity = try_det.map_or(next_fresh, |did| did - 1);
             game.load_falling(tag, None);
             if !game.falling.is_empty() {
@@ -818,6 +441,8 @@ pub fn hydrate_entities_from_disk(
         }
     }
     for pr in disk_projectiles {
+        let ppos = Vec3::new(pr.pos[0], pr.pos[1], pr.pos[2]);
+        let pvel = Vec3::new(pr.vel[0], pr.vel[1], pr.vel[2]);
         let existing_id = orig_to_fresh
             .get(&pr.id)
             .copied()
@@ -829,7 +454,7 @@ pub fn hydrate_entities_from_disk(
                     .find(|p| {
                         p.kind.id() == pr.kind
                             && p.age == pr.age
-                            && vec3_dist_sq(p.position, pr.pos) < 1e-6
+                            && vec3_dist_sq(p.position, ppos) < 1e-6
                     })
                     .map(|p| p.id)
             });
@@ -841,17 +466,17 @@ pub fn hydrate_entities_from_disk(
                 (
                     "Pos",
                     Tag::List(vec![
-                        Tag::Double(pr.pos.x.to_bits()),
-                        Tag::Double(pr.pos.y.to_bits()),
-                        Tag::Double(pr.pos.z.to_bits()),
+                        Tag::Double(ppos.x.to_bits()),
+                        Tag::Double(ppos.y.to_bits()),
+                        Tag::Double(ppos.z.to_bits()),
                     ]),
                 ),
                 (
                     "Motion",
                     Tag::List(vec![
-                        Tag::Double(pr.vel.x.to_bits()),
-                        Tag::Double(pr.vel.y.to_bits()),
-                        Tag::Double(pr.vel.z.to_bits()),
+                        Tag::Double(pvel.x.to_bits()),
+                        Tag::Double(pvel.y.to_bits()),
+                        Tag::Double(pvel.z.to_bits()),
                     ]),
                 ),
                 (
@@ -862,14 +487,11 @@ pub fn hydrate_entities_from_disk(
                     ]),
                 ),
                 ("Age", Tag::Int(pr.age as i32)),
-                ("inGround", Tag::Byte(if pr.stuck { 1 } else { 0 })),
+                ("inGround", Tag::Byte(i8::from(pr.stuck))),
             ]);
-            let try_det = pr
-                .id
-                .checked_add(id_stride)
-                .filter(|&did| {
-                    did > base_min && did <= target_snap_next && used_det_ids.insert(did)
-                });
+            let try_det = pr.id.checked_add(id_stride).filter(|&did| {
+                did > base_min && did <= target_snap_next && used_det_ids.insert(did)
+            });
             game.next_entity = try_det.map_or(next_fresh, |did| did - 1);
             let _ = game.load_listed(&pr.kind, None, None, tag);
             if !game.creatures.projectiles.is_empty() {
@@ -918,8 +540,8 @@ pub fn hydrate_entities_from_disk(
             map_level_id(id).map(|nid| (nid, parent.and_then(map_level_id)))
         })
         .collect();
-    let remapped_disk_died: Option<HashSet<u32>> = has_disk_died
-        .then(|| disk_died.into_iter().filter_map(map_level_id).collect());
+    let remapped_disk_died: Option<HashSet<u32>> =
+        has_disk_died.then(|| disk_died.into_iter().filter_map(map_level_id).collect());
     for m in game.mobs.iter_mut() {
         let rt_id = spawned_to_orig.get(&m.id).copied().unwrap_or(m.id);
         if let Some(rt) = disk_mob_rt.get(&rt_id)
@@ -1039,8 +661,8 @@ pub fn hydrate_entities_from_disk(
     let knot_ids = std::mem::replace(&mut game.knot_ids, saved_knot_ids);
     let persist_mem = std::mem::replace(&mut game.persist, saved_persist);
     let hydrated_died = std::mem::replace(&mut game.died, saved_died);
-    let remapped_died: HashSet<u32> = remapped_disk_died
-        .unwrap_or_else(|| hydrated_died.into_iter().collect());
+    let remapped_died: HashSet<u32> =
+        remapped_disk_died.unwrap_or_else(|| hydrated_died.into_iter().collect());
     game.tridents = saved_tridents;
     game.rockets = saved_rockets;
     game.breath_clouds = saved_breath;

@@ -1,21 +1,16 @@
 use super::super::{Dim, Game};
+use super::disk_schema::*;
 use super::snapshots::*;
 use super::types::*;
-use horizon_client::{
-    chunk::Chunk,
-    containers::BlockEntity,
-    fast_hash::FxHashMap,
-};
+use horizon_client::{chunk::Chunk, containers::BlockEntity, fast_hash::FxHashMap};
 use horizon_core::{
-    geometry::Direction,
-    position::{BlockPos, ChunkPos},
+    position::BlockPos,
     ticks::{ChunkTicks, SavedTick, ScheduledTick, TickPriority, TickTypeId},
 };
 use horizon_mod_runtime::attachments::Attachments;
 use horizon_world::{
     level::{BlockEventData, BlockId, MovingPiston},
     nbt::Tag,
-    registry::BlockStateId,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -23,117 +18,34 @@ use std::{
     sync::Arc,
 };
 
-fn u8_to_dir(v: u64) -> Direction {
-    match v {
-        0 => Direction::Down,
-        1 => Direction::Up,
-        2 => Direction::North,
-        3 => Direction::South,
-        4 => Direction::West,
-        _ => Direction::East,
-    }
-}
-
-fn decode_piston(v: &serde_json::Value) -> Option<MovingPiston> {
-    Some(MovingPiston {
-        moved_state: BlockStateId(v.get("moved_state")?.as_u64()? as u32),
-        direction: u8_to_dir(v.get("direction")?.as_u64()?),
-        extending: v.get("extending")?.as_bool()?,
-        source: v.get("source")?.as_bool()?,
-        progress: v.get("progress")?.as_f64()? as f32,
-        progress_o: v.get("progress_o")?.as_f64()? as f32,
-        last_ticked: v.get("last_ticked")?.as_i64()?,
-        death_ticks: v.get("death_ticks")?.as_i64()? as i32,
-        id: v.get("id")?.as_u64()?,
-    })
-}
-
-/// Decodes live pending and queued ticks captured per chunk, preserving both intact.
-fn decode_chunk_ticks_map(arr: &[serde_json::Value]) -> HashMap<(i32, i32), ChunkTicks> {
-    let mut out = HashMap::new();
-    for row in arr {
-        let Some(pair) = row.as_array() else {
-            continue;
-        };
-        if pair.len() != 4 {
-            continue;
-        }
-        let (Some(cx), Some(cz), Some(pending_arr), Some(queued_arr)) = (
-            pair[0].as_i64(),
-            pair[1].as_i64(),
-            pair[2].as_array(),
-            pair[3].as_array(),
-        ) else {
-            continue;
-        };
-        let mut ct = if !pending_arr.is_empty() {
-            let mut saved = Vec::with_capacity(pending_arr.len());
-            for item in pending_arr {
-                let Some(t) = item.as_array() else {
-                    continue;
-                };
-                if t.len() == 6
-                    && let (
-                        Some(kind),
-                        Some(x),
-                        Some(y),
-                        Some(z),
-                        Some(delay),
-                        Some(prio),
-                    ) = (
-                        t[0].as_u64(),
-                        t[1].as_i64(),
-                        t[2].as_i64(),
-                        t[3].as_i64(),
-                        t[4].as_i64(),
-                        t[5].as_i64(),
-                    )
-                {
-                    saved.push(SavedTick {
-                        kind: TickTypeId(kind as u32),
-                        pos: BlockPos::new(x as i32, y as i32, z as i32),
-                        delay: delay as i32,
-                        priority: TickPriority::by_value(prio as i32),
-                    });
-                }
-            }
+fn decode_chunk_ticks_bin(entries: &[DiskChunkTicksEntry]) -> HashMap<(i32, i32), ChunkTicks> {
+    let mut out = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        let mut ct = if !entry.pending.is_empty() {
+            let saved: Vec<SavedTick> = entry
+                .pending
+                .iter()
+                .map(|t| SavedTick {
+                    kind: TickTypeId(t.kind),
+                    pos: BlockPos::new(t.pos[0], t.pos[1], t.pos[2]),
+                    delay: t.delay,
+                    priority: TickPriority::by_value(i32::from(t.priority)),
+                })
+                .collect();
             ChunkTicks::from_saved(saved)
         } else {
             ChunkTicks::default()
         };
-        for item in queued_arr {
-            let Some(t) = item.as_array() else {
-                continue;
-            };
-            if t.len() == 7
-                && let (
-                    Some(kind),
-                    Some(x),
-                    Some(y),
-                    Some(z),
-                    Some(trigger_tick),
-                    Some(prio),
-                    Some(sub_order),
-                ) = (
-                    t[0].as_u64(),
-                    t[1].as_i64(),
-                    t[2].as_i64(),
-                    t[3].as_i64(),
-                    t[4].as_i64(),
-                    t[5].as_i64(),
-                    t[6].as_i64(),
-                )
-            {
-                let _ = ct.schedule(ScheduledTick {
-                    kind: TickTypeId(kind as u32),
-                    pos: BlockPos::new(x as i32, y as i32, z as i32),
-                    trigger_tick,
-                    priority: TickPriority::by_value(prio as i32),
-                    sub_tick_order: sub_order,
-                });
-            }
+        for t in &entry.queued {
+            let _ = ct.schedule(ScheduledTick {
+                kind: TickTypeId(t.kind),
+                pos: BlockPos::new(t.pos[0], t.pos[1], t.pos[2]),
+                trigger_tick: t.trigger_tick,
+                priority: TickPriority::by_value(i32::from(t.priority)),
+                sub_tick_order: t.sub_tick_order,
+            });
         }
-        out.insert((cx as i32, cz as i32), ct);
+        out.insert((entry.cx, entry.cz), ct);
     }
     out
 }
@@ -172,7 +84,7 @@ pub fn hydrate_chunks_from_disk(
     cp_save: &horizon_client::save::SaveDir,
     dim: Dim,
     snap: &TimelineSnapshot,
-    meta: Option<&serde_json::Value>,
+    level_meta: Option<&DiskLevelMeta>,
 ) -> Option<HydratedChunksResult> {
     let mut candidate_set: HashSet<(i32, i32)> = HashSet::new();
     let mut disk_level_rng: Option<u64> = None;
@@ -201,301 +113,95 @@ pub fn hydrate_chunks_from_disk(
     let mut disk_be_asleep: Vec<(i32, i32, i32)> = Vec::new();
     let mut disk_raid_runtime = RaidRuntimeSnapshot::default();
 
-    if let Some(meta) = meta {
-        if let Some(arr) = meta["loaded_chunks"][dim.id()].as_array() {
-            for item in arr {
-                if let Some(pair) = item.as_array() {
-                    if pair.len() == 2 {
-                        if let (Some(cx), Some(cz)) = (pair[0].as_i64(), pair[1].as_i64()) {
-                            candidate_set.insert((cx as i32, cz as i32));
-                        }
-                    }
-                }
-            }
+    if let Some(lm) = level_meta {
+        candidate_set.extend(lm.loaded_chunks.iter().copied());
+        disk_level_rng = Some(lm.level_rng);
+        disk_level_rng_gaussian = lm.level_rng_gaussian.map(f64::from_bits);
+        disk_random_tick_value = Some(lm.random_tick_value);
+        disk_end_clock = lm.end_clock;
+        for &(p, out) in &lm.comparator_outputs {
+            disk_comparator_outputs.insert(BlockPos::new(p[0], p[1], p[2]), out);
         }
-        disk_level_rng = meta["level_rng"][dim.id()].as_u64();
-        disk_level_rng_gaussian = meta["level_rng_gaussian"][dim.id()]
-            .as_u64()
-            .map(f64::from_bits);
-        disk_random_tick_value = meta["random_tick_values"][dim.id()]
-            .as_i64()
-            .map(|v| v as i32);
-        disk_end_clock = meta["end_clocks"][dim.id()].as_i64().unwrap_or(0);
-        let rs = &meta["level_redstone"][dim.id()];
-        if let Some(arr) = rs["comparator_outputs"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 4
-                    && let (Some(x), Some(y), Some(z), Some(out)) =
-                        (a[0].as_i64(), a[1].as_i64(), a[2].as_i64(), a[3].as_i64())
-                {
-                    disk_comparator_outputs.insert(
-                        BlockPos::new(x as i32, y as i32, z as i32),
-                        out as i32,
-                    );
-                }
-            }
+        for &(p, time) in &lm.torch_toggles {
+            disk_torch_toggles.push((BlockPos::new(p[0], p[1], p[2]), time));
         }
-        if let Some(arr) = rs["torch_toggles"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 4
-                    && let (Some(x), Some(y), Some(z), Some(time)) =
-                        (a[0].as_i64(), a[1].as_i64(), a[2].as_i64(), a[3].as_i64())
-                {
-                    disk_torch_toggles.push((
-                        BlockPos::new(x as i32, y as i32, z as i32),
-                        time,
-                    ));
-                }
-            }
+        for &(p, mp) in &lm.moving_pistons {
+            disk_moving_pistons.push((BlockPos::new(p[0], p[1], p[2]), mp.to_live()));
         }
-        if let Some(arr) = rs["moving_pistons"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 4
-                    && let (Some(x), Some(y), Some(z), Some(piston)) = (
-                        a[0].as_i64(),
-                        a[1].as_i64(),
-                        a[2].as_i64(),
-                        decode_piston(&a[3]),
-                    )
-                {
-                    disk_moving_pistons.push((
-                        BlockPos::new(x as i32, y as i32, z as i32),
-                        piston,
-                    ));
-                }
-            }
+        for &(p, mp, next_p) in &lm.piston_pushes {
+            disk_piston_pushes.push((BlockPos::new(p[0], p[1], p[2]), mp.to_live(), next_p));
         }
-        if let Some(arr) = rs["piston_pushes"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 5
-                    && let (Some(x), Some(y), Some(z), Some(piston), Some(next_p)) = (
-                        a[0].as_i64(),
-                        a[1].as_i64(),
-                        a[2].as_i64(),
-                        decode_piston(&a[3]),
-                        a[4].as_f64(),
-                    )
-                {
-                    disk_piston_pushes.push((
-                        BlockPos::new(x as i32, y as i32, z as i32),
-                        piston,
-                        next_p as f32,
-                    ));
-                }
-            }
+        for &(p, blk, pa, pb) in &lm.block_events {
+            disk_block_events.push_back(BlockEventData {
+                pos: BlockPos::new(p[0], p[1], p[2]),
+                block: BlockId(blk),
+                param_a: pa,
+                param_b: pb,
+                note_override: None,
+            });
         }
-        if let Some(arr) = rs["block_events"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 6
-                    && let (Some(x), Some(y), Some(z), Some(blk), Some(pa), Some(pb)) = (
-                        a[0].as_i64(),
-                        a[1].as_i64(),
-                        a[2].as_i64(),
-                        a[3].as_u64(),
-                        a[4].as_i64(),
-                        a[5].as_i64(),
-                    )
-                {
-                    disk_block_events.push_back(BlockEventData {
-                        pos: BlockPos::new(x as i32, y as i32, z as i32),
-                        block: BlockId(blk as u16),
-                        param_a: pa as i32,
-                        param_b: pb as i32,
-                        note_override: None,
-                    });
-                }
-            }
+        for &(p, count, range_bits) in &lm.chest_openers {
+            disk_chest_openers.push(((p[0], p[1], p[2]), (count, f64::from_bits(range_bits))));
         }
-        if let Some(arr) = rs["chest_openers"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 5
-                    && let (Some(x), Some(y), Some(z), Some(count), Some(range_bits)) = (
-                        a[0].as_i64(),
-                        a[1].as_i64(),
-                        a[2].as_i64(),
-                        a[3].as_i64(),
-                        a[4].as_u64(),
-                    )
-                {
-                    disk_chest_openers.push((
-                        (x as i32, y as i32, z as i32),
-                        (count as i32, f64::from_bits(range_bits)),
-                    ));
-                }
-            }
+        for &(p, c) in &lm.lid_openers {
+            disk_lid_openers.insert((p[0], p[1], p[2]), c);
         }
-        if let Some(arr) = rs["lid_openers"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 4
-                    && let (Some(x), Some(y), Some(z), Some(c)) =
-                        (a[0].as_i64(), a[1].as_i64(), a[2].as_i64(), a[3].as_i64())
-                {
-                    disk_lid_openers.insert((x as i32, y as i32, z as i32), c as i32);
-                }
-            }
-        } else if dim == Dim::Overworld {
-            disk_lid_openers = snap.lid_openers.clone();
+        for &(p, t) in &lm.lectern_pulses {
+            disk_lectern_pulses.push(((p[0], p[1], p[2]), t));
         }
-        if let Some(arr) = rs["lectern_pulses"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 4
-                    && let (Some(x), Some(y), Some(z), Some(t)) =
-                        (a[0].as_i64(), a[1].as_i64(), a[2].as_i64(), a[3].as_i64())
-                {
-                    disk_lectern_pulses.push(((x as i32, y as i32, z as i32), t as i32));
-                }
-            }
-        } else if dim == Dim::Overworld {
-            disk_lectern_pulses = snap.lectern_pulses.clone();
+        for &(pos, age, cd) in &lm.gateway_anims {
+            disk_gateway_anims.push((
+                pos,
+                horizon_client::block_entity_anim::EndGateway {
+                    age,
+                    teleport_cooldown: cd,
+                },
+            ));
         }
-        if let Some(arr) = rs["gateway_anims"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 5
-                    && let (Some(x), Some(y), Some(z), Some(age), Some(cd)) = (
-                        a[0].as_i64(),
-                        a[1].as_i64(),
-                        a[2].as_i64(),
-                        a[3].as_i64(),
-                        a[4].as_i64(),
-                    )
-                {
-                    disk_gateway_anims.push((
-                        [x as i32, y as i32, z as i32],
-                        horizon_client::block_entity_anim::EndGateway {
-                            age,
-                            teleport_cooldown: cd as i32,
-                        },
-                    ));
-                }
-            }
+        for &(p, cd) in &lm.hoppers {
+            let tag = Tag::compound([("TransferCooldown", Tag::Int(cd))]);
+            disk_hoppers.insert(
+                (p[0], p[1], p[2]),
+                super::super::machines::HopperState::load(&tag),
+            );
         }
-        if let Some(arr) = rs["hoppers"].as_array() {
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 4
-                    && let (Some(x), Some(y), Some(z), Some(cd)) =
-                        (a[0].as_i64(), a[1].as_i64(), a[2].as_i64(), a[3].as_i64())
-                {
-                    let tag = Tag::compound([("TransferCooldown", Tag::Int(cd as i32))]);
-                    disk_hoppers.insert(
-                        (x as i32, y as i32, z as i32),
-                        super::super::machines::HopperState::load(&tag),
-                    );
-                }
-            }
+        has_disk_block_ticks = true;
+        disk_block_ticks = decode_chunk_ticks_bin(&lm.chunk_block_ticks);
+        has_disk_fluid_ticks = true;
+        disk_fluid_ticks = decode_chunk_ticks_bin(&lm.chunk_fluid_ticks);
+        has_disk_inhabited = true;
+        for &(k, v) in &lm.inhabited {
+            disk_inhabited.insert(k, v);
         }
-        if let Some(arr) = rs["chunk_block_ticks"].as_array() {
-            has_disk_block_ticks = true;
-            disk_block_ticks = decode_chunk_ticks_map(arr);
+        disk_be_ticker_order = lm
+            .be_ticker_order
+            .iter()
+            .map(|&p| (p[0], p[1], p[2]))
+            .collect();
+        disk_be_asleep = lm.be_asleep.iter().map(|&p| (p[0], p[1], p[2])).collect();
+        if lm.raid_runtime.present {
+            disk_raid_runtime = RaidRuntimeSnapshot {
+                present: true,
+                loaded: lm.raid_runtime.loaded,
+                omen_position: lm.raid_runtime.omen_position,
+                omen_loaded: lm.raid_runtime.omen_loaded,
+                unseeded: lm
+                    .raid_runtime
+                    .unseeded
+                    .as_ref()
+                    .map(|v| v.iter().map(|&(id, p)| (id, p as usize)).collect()),
+                bar_hurts: lm.raid_runtime.bar_hurts.clone(),
+                homes: lm
+                    .raid_runtime
+                    .homes
+                    .iter()
+                    .map(|(id, at, beds)| (*id, *at, Arc::new(beds.clone())))
+                    .collect(),
+            };
         }
-        if let Some(arr) = rs["chunk_fluid_ticks"].as_array() {
-            has_disk_fluid_ticks = true;
-            disk_fluid_ticks = decode_chunk_ticks_map(arr);
-        }
-        if let Some(arr) = rs["inhabited"].as_array() {
-            has_disk_inhabited = true;
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() >= 3
-                    && let (Some(cx), Some(cz), Some(val)) =
-                        (a[0].as_i64(), a[1].as_i64(), a[2].as_i64())
-                {
-                    disk_inhabited.insert((cx as i32, cz as i32), val);
-                }
-            }
-        }
-        if let Some(arr) = rs["be_ticker_order"].as_array() {
-            disk_be_ticker_order.reserve(arr.len());
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 3
-                    && let (Some(x), Some(y), Some(z)) =
-                        (a[0].as_i64(), a[1].as_i64(), a[2].as_i64())
-                {
-                    disk_be_ticker_order.push((x as i32, y as i32, z as i32));
-                }
-            }
-        }
-        if let Some(arr) = rs["be_asleep"].as_array() {
-            disk_be_asleep.reserve(arr.len());
-            for row in arr {
-                if let Some(a) = row.as_array()
-                    && a.len() == 3
-                    && let (Some(x), Some(y), Some(z)) =
-                        (a[0].as_i64(), a[1].as_i64(), a[2].as_i64())
-                {
-                    disk_be_asleep.push((x as i32, y as i32, z as i32));
-                }
-            }
-        }
-        if let Some(rr) = rs["raid_runtime"].as_object() {
-            disk_raid_runtime.present = true;
-            if let Some(v) = rr.get("loaded").and_then(|v| v.as_bool()) {
-                disk_raid_runtime.loaded = v;
-            }
-            if let Some(v) = rr.get("omen_loaded").and_then(|v| v.as_bool()) {
-                disk_raid_runtime.omen_loaded = v;
-            }
-            if let Some(arr) = rr.get("omen_position").and_then(|v| v.as_array())
-                && arr.len() == 3
-                && let (Some(x), Some(y), Some(z)) =
-                    (arr[0].as_i64(), arr[1].as_i64(), arr[2].as_i64())
-            {
-                disk_raid_runtime.omen_position = Some([x as i32, y as i32, z as i32]);
-            }
-            if let Some(arr) = rr.get("unseeded").and_then(|v| v.as_array()) {
-                let mut items = Vec::with_capacity(arr.len());
-                for row in arr {
-                    if let Some(a) = row.as_array()
-                        && a.len() == 2
-                        && let (Some(id), Some(pos)) = (a[0].as_i64(), a[1].as_u64())
-                    {
-                        items.push((id as i32, pos as usize));
-                    }
-                }
-                disk_raid_runtime.unseeded = Some(items);
-            }
-            if let Some(arr) = rr.get("bar_hurts").and_then(|v| v.as_array()) {
-                for row in arr {
-                    if let Some(a) = row.as_array()
-                        && a.len() == 2
-                        && let (Some(id), Some(seq)) = (a[0].as_i64(), a[1].as_u64())
-                    {
-                        disk_raid_runtime.bar_hurts.push((id as i32, seq));
-                    }
-                }
-            }
-            if let Some(arr) = rr.get("homes").and_then(|v| v.as_array()) {
-                for row in arr {
-                    if let Some(a) = row.as_array()
-                        && a.len() == 3
-                        && let (Some(id), Some(at), Some(beds_arr)) =
-                            (a[0].as_i64(), a[1].as_i64(), a[2].as_array())
-                    {
-                        let mut beds = Vec::with_capacity(beds_arr.len());
-                        for b in beds_arr {
-                            if let Some(ba) = b.as_array()
-                                && ba.len() == 3
-                                && let (Some(x), Some(y), Some(z)) =
-                                    (ba[0].as_i64(), ba[1].as_i64(), ba[2].as_i64())
-                            {
-                                beds.push([x as i32, y as i32, z as i32]);
-                            }
-                        }
-                        disk_raid_runtime.homes.push((id as i32, at, Arc::new(beds)));
-                    }
-                }
-            }
-        }
+    } else if dim == Dim::Overworld {
+        disk_lid_openers = snap.lid_openers.clone();
+        disk_lectern_pulses = snap.lectern_pulses.clone();
     }
 
     if game.dim == dim {

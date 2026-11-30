@@ -1,4 +1,5 @@
 use super::rrtl::*;
+use super::types::diag_logs_enabled;
 use std::sync::Mutex;
 
 #[derive(Default, Clone)]
@@ -72,9 +73,14 @@ pub struct FrameRenderPerf {
 #[derive(Default)]
 pub struct CommitPerf {
     pub total: SubCounter,
+    pub preview_pose: SubCounter,
     pub materialize: SubCounter,
     pub server_rollback: SubCounter,
+    pub server_call_overhead: SubCounter,
+    pub fence_drain: SubCounter,
     pub client_rollback: SubCounter,
+    pub client_ui: SubCounter,
+    pub cleanup: SubCounter,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -85,6 +91,9 @@ pub struct StatmMem {
 
 impl StatmMem {
     pub fn current() -> Self {
+        if !diag_logs_enabled() {
+            return StatmMem::default();
+        }
         if let Ok(s) = std::fs::read_to_string("/proc/self/statm") {
             let mut parts = s.split_ascii_whitespace();
             if let (Some(size_str), Some(rss_str)) = (parts.next(), parts.next()) {
@@ -365,19 +374,32 @@ pub fn record_frame_render_perf(
 
 pub fn record_commit_perf(
     total_us: u64,
+    preview_pose_us: u64,
     mat_us: u64,
     server_rb_us: u64,
+    server_call_overhead_us: u64,
+    fence_drain_us: u64,
     client_rb_us: u64,
+    client_ui_us: u64,
+    cleanup_us: u64,
 ) {
     with_perf(|s| {
         s.commit.total.record(total_us);
+        s.commit.preview_pose.record(preview_pose_us);
         s.commit.materialize.record(mat_us);
         s.commit.server_rollback.record(server_rb_us);
+        s.commit.server_call_overhead.record(server_call_overhead_us);
+        s.commit.fence_drain.record(fence_drain_us);
         s.commit.client_rollback.record(client_rb_us);
+        s.commit.client_ui.record(client_ui_us);
+        s.commit.cleanup.record(cleanup_us);
     });
 }
 
 pub fn record_mem_server_tick_start(now_tick: i64) -> StatmMem {
+    if !diag_logs_enabled() {
+        return StatmMem::default();
+    }
     let m = StatmMem::current();
     with_perf(|s| {
         let d = &mut s.mem_diag;
@@ -410,6 +432,9 @@ pub fn record_mem_unloaded(
     baselines: usize,
     history: usize,
 ) {
+    if !diag_logs_enabled() {
+        return;
+    }
     let delta_rss = m1.delta_rss_kb(&m0);
     let delta_size = m1.delta_size_kb(&m0);
     with_perf(|s| {
@@ -436,6 +461,9 @@ pub fn record_mem_globals(
     guests: usize,
     persist_raw: usize,
 ) {
+    if !diag_logs_enabled() {
+        return;
+    }
     let delta_rss = m1.delta_rss_kb(&m0);
     let delta_size = m1.delta_size_kb(&m0);
     with_perf(|s| {
@@ -461,6 +489,9 @@ pub fn record_mem_cow_chunks(
     total: usize,
     changes: usize,
 ) {
+    if !diag_logs_enabled() {
+        return;
+    }
     let delta_rss = m1.delta_rss_kb(&m0);
     let delta_size = m1.delta_size_kb(&m0);
     with_perf(|s| {
@@ -487,6 +518,9 @@ pub fn record_mem_cow_be(
     be_count: usize,
     be_dirty: bool,
 ) {
+    if !diag_logs_enabled() {
+        return;
+    }
     let delta_rss = m1.delta_rss_kb(&m0);
     let delta_size = m1.delta_size_kb(&m0);
     with_perf(|s| {
@@ -509,6 +543,9 @@ pub fn record_mem_cow_be(
 }
 
 pub fn record_mem_cow_mobs(now_tick: i64, m0: StatmMem, m1: StatmMem, mobs_count: usize) {
+    if !diag_logs_enabled() {
+        return;
+    }
     let delta_rss = m1.delta_rss_kb(&m0);
     let delta_size = m1.delta_size_kb(&m0);
     with_perf(|s| {
@@ -528,6 +565,9 @@ pub fn record_mem_cow_mobs(now_tick: i64, m0: StatmMem, m1: StatmMem, mobs_count
 }
 
 pub fn record_mem_cow_persist(now_tick: i64, m0: StatmMem, m1: StatmMem, raw_count: usize) {
+    if !diag_logs_enabled() {
+        return;
+    }
     let delta_rss = m1.delta_rss_kb(&m0);
     let delta_size = m1.delta_size_kb(&m0);
     with_perf(|s| {
@@ -546,6 +586,9 @@ pub fn record_mem_cow_persist(now_tick: i64, m0: StatmMem, m1: StatmMem, raw_cou
 }
 
 pub fn record_mem_cow_ticks(now_tick: i64, m0: StatmMem, m1: StatmMem, ticks_count: usize) {
+    if !diag_logs_enabled() {
+        return;
+    }
     let delta_rss = m1.delta_rss_kb(&m0);
     let delta_size = m1.delta_size_kb(&m0);
     with_perf(|s| {
@@ -564,6 +607,9 @@ pub fn record_mem_cow_ticks(now_tick: i64, m0: StatmMem, m1: StatmMem, ticks_cou
 }
 
 pub fn record_mem_cow_other(now_tick: i64, m0: StatmMem, m1: StatmMem) {
+    if !diag_logs_enabled() {
+        return;
+    }
     let delta_rss = m1.delta_rss_kb(&m0);
     let delta_size = m1.delta_size_kb(&m0);
     with_perf(|s| {
@@ -582,6 +628,9 @@ pub fn record_mem_client_tick(
     frames: usize,
     particles: usize,
 ) {
+    if !diag_logs_enabled() {
+        return;
+    }
     let delta_rss = m1.delta_rss_kb(&m0);
     let delta_size = m1.delta_size_kb(&m0);
     with_perf(|s| {
@@ -602,6 +651,9 @@ pub fn record_mem_client_tick(
 }
 
 pub fn record_mem_server_tick_end(now_tick: i64, m_end: StatmMem) {
+    if !diag_logs_enabled() {
+        return;
+    }
     with_perf(|s| {
         let d = &mut s.mem_diag;
         d.last_server_tick_end_mem = Some(m_end);
@@ -777,7 +829,6 @@ pub fn get_perf_report_tree() -> String {
         pct(f_be, f_tot)
     ));
 
-    // 4. Commit
     let com_tot = s.commit.total.avg_ms();
     out.push_str(&format!(
         "[Phase 4] Scrub Commit Latency (On releasing U / confirming rewind)\n\
@@ -786,6 +837,12 @@ pub fn get_perf_report_tree() -> String {
         s.commit.total.max_ms(),
         s.commit.total.min_ms(),
         s.commit.total.count
+    ));
+    let com_prev = s.commit.preview_pose.avg_ms();
+    out.push_str(&format!(
+        "│   ├── preview_pose (apply_interpolated_poses_to_game): {:.3}ms ({:.1}%)\n",
+        com_prev,
+        pct(com_prev, com_tot)
     ));
     let com_mat = s.commit.materialize.avg_ms();
     out.push_str(&format!(
@@ -799,11 +856,35 @@ pub fn get_perf_report_tree() -> String {
         com_s_rb,
         pct(com_s_rb, com_tot)
     ));
+    let com_srv_ov = s.commit.server_call_overhead.avg_ms();
+    out.push_str(&format!(
+        "│   ├── server_call_overhead (IPC / truncate / fence send): {:.3}ms ({:.1}%)\n",
+        com_srv_ov,
+        pct(com_srv_ov, com_tot)
+    ));
+    let com_fence = s.commit.fence_drain.avg_ms();
+    out.push_str(&format!(
+        "│   ├── fence_drain (rreturn_drain_remote_until_fence): {:.3}ms ({:.1}%)\n",
+        com_fence,
+        pct(com_fence, com_tot)
+    ));
     let com_c_rb = s.commit.client_rollback.avg_ms();
     out.push_str(&format!(
-        "│   └── client_rollback (apply_client_level_rollback section diffs): {:.3}ms ({:.1}%)\n\n",
+        "│   ├── client_rollback (apply_client_level_rollback section diffs): {:.3}ms ({:.1}%)\n",
         com_c_rb,
         pct(com_c_rb, com_tot)
+    ));
+    let com_ui = s.commit.client_ui.avg_ms();
+    out.push_str(&format!(
+        "│   ├── client_ui (restore_client_ui_on_rollback): {:.3}ms ({:.1}%)\n",
+        com_ui,
+        pct(com_ui, com_tot)
+    ));
+    let com_clean = s.commit.cleanup.avg_ms();
+    out.push_str(&format!(
+        "│   └── cleanup (unfreeze / ring trim / release_free_memory): {:.3}ms ({:.1}%)\n\n",
+        com_clean,
+        pct(com_clean, com_tot)
     ));
 
     let rrtl = rrtl_memory_stats();
@@ -892,9 +973,14 @@ pub fn get_perf_report_json() -> String {
             "avg_ms": s.commit.total.avg_ms(),
             "max_ms": s.commit.total.max_ms(),
             "min_ms": s.commit.total.min_ms(),
+            "preview_pose_ms": s.commit.preview_pose.avg_ms(),
             "materialize_ms": s.commit.materialize.avg_ms(),
             "server_rollback_ms": s.commit.server_rollback.avg_ms(),
+            "server_call_overhead_ms": s.commit.server_call_overhead.avg_ms(),
+            "fence_drain_ms": s.commit.fence_drain.avg_ms(),
             "client_rollback_ms": s.commit.client_rollback.avg_ms(),
+            "client_ui_ms": s.commit.client_ui.avg_ms(),
+            "cleanup_ms": s.commit.cleanup.avg_ms(),
         }
     }).to_string()
 }

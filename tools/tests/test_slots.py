@@ -157,26 +157,33 @@ def test_41_disk_checkpoint_reopen_and_rollback(h):
 
 
 def test_44_disk_checkpoint_singleplayer_uuid_fallback(h):
-    import json
+    import struct
+    import zlib
     setup_clean_env(h)
     h.tp(500.5, 65.0, 500.5)
     h.wait(4)
     hp_saved = h.state()["player"]["health"]
+    live_uuid = h.rreturn("json")["player"]["uuid"]
     h.rreturn("set")
     h.wait(4)
 
-    cp_meta = default_saves_dir(h.instance) / h.world / "rreturn" / "checkpoint" / "meta.json"
-    assert cp_meta.is_file(), f"meta.json not found at {cp_meta}"
+    cp_file = default_saves_dir(h.instance) / h.world / "rreturn" / "checkpoint" / "checkpoint.rrsn"
+    assert cp_file.is_file(), f"checkpoint.rrsn not found at {cp_file}"
 
-    with open(cp_meta, "r") as f:
-        meta = json.load(f)
-
-    # Заменяем UUID гостя на чужой UUID (например, имитируя запуск под другим профилем)
-    dummy_uuid = "3bfd098ae4013b628300bbcb64541035"
-    if meta.get("guests"):
-        meta["guests"][0]["uuid"] = dummy_uuid
-    with open(cp_meta, "w") as f:
-        json.dump(meta, f)
+    raw = bytearray(cp_file.read_bytes())
+    magic, ver, _codec, _gt, _ts, _gcnt, core_len, _core_crc, _lraw, _lstored, _lcrc = struct.unpack(
+        "<4sHHqQIIIIII", raw[:48]
+    )
+    assert magic == b"RRSN" and ver == 1, f"Invalid RRSN header: {magic!r} v{ver}"
+    core = bytearray(raw[48 : 48 + core_len])
+    live_bytes = bytes.fromhex(live_uuid)
+    dummy_bytes = bytes.fromhex("3bfd098ae4013b628300bbcb64541035")
+    assert live_bytes in core, f"Player UUID {live_uuid} not found in RRSN core section"
+    core = bytearray(bytes(core).replace(live_bytes, dummy_bytes))
+    new_crc = zlib.crc32(core) & 0xFFFFFFFF
+    raw[32:36] = struct.pack("<I", new_crc)
+    raw[48 : 48 + core_len] = core
+    cp_file.write_bytes(bytes(raw))
 
     # Очищаем память, заставляя мод гидрировать снапшот с изменённым UUID с диска
     h.rreturn("purge_memory")

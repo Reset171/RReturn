@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tools.rreturn_harness import RReturnHarness, purge_test_worlds_on_disk
+from tools.rreturn_harness import RReturnHarness, default_saves_dir, purge_test_worlds_on_disk
 
 
 def print_banner(title):
@@ -16,12 +16,14 @@ def print_banner(title):
 
 def print_benchmark_breakdown(bench_data, label):
     total = bench_data.get("total_ms", 0.0)
+    hydrate = bench_data.get("hydrate_ms", 0.0)
     blocks = bench_data.get("blocks_ms", 0.0)
     entities = bench_data.get("entities_ms", 0.0)
     containers = bench_data.get("containers_ms", 0.0)
     player = bench_data.get("player_ms", 0.0)
     globals_ms = bench_data.get("globals_ms", 0.0)
 
+    p_hydrate = (hydrate / total * 100.0) if total > 0 else 0.0
     p_blocks = (blocks / total * 100.0) if total > 0 else 0.0
     p_entities = (entities / total * 100.0) if total > 0 else 0.0
     p_containers = (containers / total * 100.0) if total > 0 else 0.0
@@ -29,6 +31,8 @@ def print_benchmark_breakdown(bench_data, label):
     p_globals = (globals_ms / total * 100.0) if total > 0 else 0.0
 
     print(f"\n📊 [{label}] Иерархия времени отката (Total: {total:.2f} ms):")
+    if hydrate > 0.0:
+        print(f"  ├── 💾 Гидрация с диска (hydrate):     {hydrate:7.2f} ms ({p_hydrate:5.1f}%)")
     print(f"  ├── 🧱 Блоки и чанки (apply_diff):     {blocks:7.2f} ms ({p_blocks:5.1f}%)")
     print(f"  ├── 🐾 Сущности и мобы (entities):     {entities:7.2f} ms ({p_entities:5.1f}%)")
     print(f"  ├── 📦 Блок-сущности и тайлы (BE):     {containers:7.2f} ms ({p_containers:5.1f}%)")
@@ -157,6 +161,86 @@ def bench_rapid_fire(h):
     print(f"  🏆 Среднее время отклика: {avg_t:.2f} ms (стабильность 100%)")
 
 
+def bench_cold_disk_checkpoint(h):
+    print_banner("БЕНЧМАРК 5: Холодный дисковый Save & Load (purge_memory)")
+    slot = "bench_disk_cold"
+    h.tp(6000.5, 65, 6000.5)
+    h.command("fill 5990 64 5990 6012 64 6012 minecraft:stone")
+    h.command("fill 5990 65 5990 6012 72 6012 minecraft:air")
+    h.command("kill @e[type=!player,distance=..64]")
+    h.wait(4)
+
+    for i in range(10):
+        h.command(f"summon villager {5995 + i}.5 65 6003.5 {{Tags:['cold_mob']}}")
+        h.command(f"summon zombie {5995 + i}.5 65 5997.5 {{Tags:['cold_mob']}}")
+        h.command(f"summon cow {5995 + i}.5 65 6006.5 {{Tags:['cold_mob']}}")
+        h.command(f"summon sheep {5995 + i}.5 65 5994.5 {{Tags:['cold_mob']}}")
+        h.command(f"summon pig {5995 + i}.5 65 6008.5 {{Tags:['cold_mob']}}")
+        h.command(f"summon skeleton {5995 + i}.5 65 5992.5 {{Tags:['cold_mob']}}")
+    for i in range(8):
+        h.command(
+            f"setblock {5996 + i} 65 6000 minecraft:chest"
+            "{Items:[{Slot:0b,id:'minecraft:diamond',count:16},{Slot:1b,id:'minecraft:iron_ingot',count:32}]}"
+        )
+    for i in range(4):
+        h.command(
+            f"setblock {5996 + i} 65 6001 minecraft:furnace[lit=true]"
+            "{Items:[{Slot:0b,id:'minecraft:raw_iron',count:8},{Slot:1b,id:'minecraft:coal',count:4}],lit_time_remaining:120s,cooking_time_spent:50s}"
+        )
+    h.wait(8)
+
+    t0_save = time.time()
+    h.rreturn(f"save {slot}")
+    save_wall_ms = (time.time() - t0_save) * 1000.0
+    h.wait(2)
+    st_save = h.rreturn("json")
+    save_bench = st_save.get("last_save_benchmark") or {}
+
+    slot_path = default_saves_dir(h.instance) / h.world / "rreturn" / "slots" / slot
+    meta_files = ("meta.json", "rreturn_ui.json", "checkpoint.rrsn", "ui.rrsn", "rreturn_globals.dat")
+    size_parts = []
+    meta_total_bytes = 0
+    for fname in meta_files:
+        fp = slot_path / fname
+        if fp.is_file():
+            sz = fp.stat().st_size
+            size_parts.append(f"{fname}={sz / 1024.0:.1f} KB")
+            if fname != "rreturn_globals.dat":
+                meta_total_bytes += sz
+
+    h.command("kill @e[tag=cold_mob]")
+    h.command("fill 5996 65 6000 6004 65 6001 minecraft:air")
+    h.wait(4)
+    h.command("tick freeze")
+    h.wait(2)
+    h.rreturn("purge_memory")
+
+    t0_load = time.time()
+    h.rreturn(f"load {slot}")
+    load_wall_ms = (time.time() - t0_load) * 1000.0
+    h.command("tick unfreeze")
+    h.wait(6)
+
+    assert h.has_entity("@e[tag=cold_mob]"), "Cold disk load did not restore mobs"
+    assert "chest" in h.block(5996, 65, 6000).get("block", ""), "Cold disk load did not restore chest"
+
+    bench_json = h.rreturn("json").get("last_benchmark") or {}
+    print_benchmark_breakdown(bench_json, "Cold Disk Checkpoint Load")
+    print(
+        f"  💾 Save: wall {save_wall_ms:.2f} ms | total {save_bench.get('total_ms', 0.0):.2f} ms "
+        f"| flush {save_bench.get('flush_ms', 0.0):.2f} ms | disk_write {save_bench.get('disk_write_ms', 0.0):.2f} ms "
+        f"(chunks={save_bench.get('chunks', 0)}, mobs={save_bench.get('mobs', 0)})"
+    )
+    print(f"  📁 Размер метаданных: {meta_total_bytes / 1024.0:.1f} KB ({', '.join(size_parts)})")
+    print(f"  ⚡ Холодный Load Wall Time: {load_wall_ms:.2f} ms")
+
+    h.rreturn("slot select default")
+    h.rreturn(f"slot delete {slot}")
+    h.command("kill @e[type=!player,distance=..64]")
+    h.command("fill 5990 65 5990 6012 72 6012 minecraft:air")
+    h.wait(2)
+
+
 def main():
     parser = argparse.ArgumentParser(description="RReturn Extreme Stress Benchmark")
     args = parser.parse_args()
@@ -172,6 +256,7 @@ def main():
         bench_200_mobs(h)
         bench_tnt_explosion(h)
         bench_rapid_fire(h)
+        bench_cold_disk_checkpoint(h)
 
         print_banner("ИТОГОВЫЙ ОТЧЕТ СЕРВЕРА")
         tick_res = h.command("tick query")

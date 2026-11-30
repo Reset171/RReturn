@@ -832,6 +832,7 @@ pub fn create_slot_checkpoint_on_server(
         promote_world_block_entity_tickers(&mut parked.world);
     }
     let now = game.world.game_time;
+    let t_capture_start = std::time::Instant::now();
     bench_begin(&format!("CHECKPOINT CAPTURE [{}]", slot), now);
 
     let t_raids = std::time::Instant::now();
@@ -1050,6 +1051,15 @@ pub fn create_slot_checkpoint_on_server(
     }
     record_scrub_checkpoint_marker(game.world.game_time);
     bench_accum(Phase::CaptureWorldState, t_world_state);
+
+    let save_bench = SaveBenchmark {
+        total_ms: t_capture_start.elapsed().as_secs_f64() * 1000.0,
+        flush_ms: bench_phase_ms(Phase::CaptureRaids),
+        disk_write_ms: bench_phase_ms(Phase::CaptureWorldState),
+        chunks: total_chunks,
+        mobs: total_mobs,
+    };
+    with_state_mut(|st| st.last_save_benchmark = Some(save_bench));
 
     let bench_report = bench_end_and_log();
     log::info!("{}", bench_report);

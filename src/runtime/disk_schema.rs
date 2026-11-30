@@ -1,6 +1,6 @@
 use super::policy::RollbackPolicy;
 use super::snapshots::{DiskItemExtra, DiskMobExtra, HookSnapshot};
-use super::ui_snapshot::{ChatMessageSnapshot, ClientUiSnapshot};
+use super::ui_snapshot::{ChatMessageSnapshot, ClientUiSnapshot, UiScreenKind};
 use horizon_client::{
     effects::SavedEffect,
     items::ItemStack,
@@ -715,7 +715,7 @@ pub struct DiskCommandBlockUi {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DiskUiSnapshot {
-    pub screen: String,
+    pub screen: UiScreenKind,
     pub creative_tab_id: Option<String>,
     pub creative_selected: u32,
     pub creative_page: u32,
@@ -756,7 +756,7 @@ pub struct DiskUiSnapshot {
 impl DiskUiSnapshot {
     pub fn from_live(s: &ClientUiSnapshot) -> Self {
         Self {
-            screen: s.screen.clone(),
+            screen: s.screen,
             creative_tab_id: s.creative_tab_id.clone(),
             creative_selected: s.creative_selected as u32,
             creative_page: s.creative_page,

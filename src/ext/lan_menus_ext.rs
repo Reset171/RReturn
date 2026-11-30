@@ -1,8 +1,6 @@
 use super::*;
 
-/// Extension helpers for cleaning up server-side `LanHost.menus` entries during rollback.
 pub trait LanMenusExt {
-    /// Removes all tracked guest menus for `conn` and returns their open window IDs.
     fn rreturn_clear_guest_menus(&mut self, conn: u32) -> Vec<i32>;
 }
 

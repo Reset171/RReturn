@@ -40,11 +40,9 @@ def test_112_scrub_blocks_chat_and_hud_controls(h):
     h.wait(25)
 
     try:
-        # До скраба на игровом экране курсор захвачен
         assert _ui(h)["pointer_captured"] is True, f"Expected captured pointer before scrub: {_ui(h)}"
         assert h.state().get("pointer_grabbed") is True, h.state()
 
-        # 1. Start scrub with U key — курсор должен освободиться для HUD скраба
         h.raw_send("key u tap")
         h.wait(2)
         ui = _ui(h)
@@ -52,7 +50,6 @@ def test_112_scrub_blocks_chat_and_hud_controls(h):
         assert ui["pointer_captured"] is False, f"Cursor remained captured on Playing scrub start: {ui}"
         assert h.state().get("pointer_grabbed") is False, h.state()
 
-        # 2. Press T and / while scrubbing — chat must remain blocked!
         h.raw_send("key t tap")
         h.wait(2)
         h.raw_send("key slash tap")
@@ -61,7 +58,6 @@ def test_112_scrub_blocks_chat_and_hud_controls(h):
         ui_mid = _ui(h)
         assert ui_mid["screen"] == "playing" and ui_mid["scrubbing"] is True, ui_mid
 
-        # 3. Step back via A/Left and capture clean screenshot of redesigned dark floating HUD
         h.raw_send("key f3 down")
         h.raw_send("key d tap")
         h.raw_send("key f3 up")
@@ -72,13 +68,11 @@ def test_112_scrub_blocks_chat_and_hud_controls(h):
         h.raw_send(f"screenshot {SCRATCH_DIR / 'scrub_playing.png'}")
         h.wait(1)
 
-        # Verify Apply/Cancel capsule bounds are reported cleanly
         hud_bounds = h.rreturn("ui scrub_hud")
         assert isinstance(hud_bounds, dict) and hud_bounds.get("capsule", [0, 0, 0, 0])[2] > 200, (
             f"Scrub HUD bounds invalid: {hud_bounds}"
         )
 
-        # 4. Enter commits scrub cleanly and restores pointer capture on Playing
         h.raw_send("key enter tap")
         h.wait(3)
         ui_commit = _ui(h)
@@ -86,7 +80,6 @@ def test_112_scrub_blocks_chat_and_hud_controls(h):
         assert h.screen().get("screen") == "playing"
         assert ui_commit["pointer_captured"] is True, f"Cursor stayed uncaptured after Playing commit: {ui_commit}"
 
-        # 5. Re-enter scrub (pointer frees) and Esc cancels cleanly (pointer restores)
         h.wait(8)
         h.raw_send("key u tap")
         h.wait(2)
@@ -113,7 +106,6 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
     h.tp(0.5, 65.0, 0.5)
 
     try:
-        # ---- Part A: Creative Colored Blocks tab + Cursor Item + F6/F7 + disk purge_memory ----
         h.command("gamemode creative")
         h.wait(2)
         h.raw_send("key e tap")
@@ -127,7 +119,6 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         ui_tab = _ui(h)
         assert ui_tab["creative_tab"] == "minecraft:colored_blocks", f"Tab didn't switch: {ui_tab}"
 
-        # Pick item from first colored_blocks display slot onto cursor
         slot0 = ui_tab["creative_slot0"]
         h.raw_send(f"click-at {slot0[0]} {slot0[1]}")
         h.wait(2)
@@ -137,11 +128,9 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
             f"Expected colored block carried on cursor: {ui_cur}"
         )
 
-        # Save checkpoint using F6 DIRECTLY inside Creative screen
         h.raw_send("key f6 tap")
         h.wait(3)
 
-        # Drop/close screen, change gamemode, wipe inventory & purge RAM snapshot cache
         h.raw_send("key esc tap")
         h.wait(2)
         h.command("gamemode survival")
@@ -150,7 +139,6 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.rreturn("purge_memory")
         h.wait(2)
 
-        # Rollback via F7
         h.raw_send("key key.keyboard.f7 tap")
         h.wait(5)
         ui_restored = _ui(h)
@@ -168,7 +156,6 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.command("clear @s")
         h.wait(2)
 
-        # ---- Part B: Unsent Chat text + cursor position restore across F6 -> Inventory -> purge_memory -> F7 ----
         h.raw_send("key t tap")
         h.wait(2)
         assert _ui(h)["screen"] == "chat"
@@ -183,11 +170,9 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
             f"Chat pre-save mismatch: {ui_chat}"
         )
 
-        # Press F6 directly while inside Chat!
         h.raw_send("key f6 tap")
         h.wait(3)
 
-        # Exit chat, open Inventory, purge memory, press F7 directly inside Inventory
         h.raw_send("key esc tap")
         h.wait(2)
         h.raw_send("key e tap")
@@ -209,7 +194,6 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.raw_send("key esc tap")
         h.wait(2)
 
-        # ---- Part C: Chest container + carried cursor restore across disk reload ----
         h.command("setblock 0 65 2 minecraft:chest")
         h.command('data modify block 0 65 2 Items set value [{Slot:0b,id:"minecraft:diamond",count:5}]')
         h.wait(3)
@@ -240,7 +224,6 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         assert ui_box_restored["carried"] == "minecraft:diamond", (
             f"Cursor diamond in chest not restored: {ui_box_restored}"
         )
-        # Put cursor item back into chest slot 300 to confirm server menu handle is genuinely synced
         h.click_slot(300)
         h.wait(2)
         assert _ui(h)["carried"] is None
@@ -264,7 +247,6 @@ def test_114_text_focus_ctrl_u_and_reversible_ui_scrub(h):
     h.wait(10)
 
     try:
-        # 1. Text box focused (Chat): bare U types 'u', Ctrl+U starts scrub!
         h.raw_send("key t tap")
         h.wait(2)
         h.raw_send("type test")
@@ -286,7 +268,6 @@ def test_114_text_focus_ctrl_u_and_reversible_ui_scrub(h):
         h.raw_send("key esc tap")
         h.wait(2)
 
-        # 2. Reversible Creative tab & cursor scrub + HUD screenshot + Apply button click
         h.command("gamemode creative")
         h.wait(2)
         h.raw_send("key e tap")
@@ -301,10 +282,8 @@ def test_114_text_focus_ctrl_u_and_reversible_ui_scrub(h):
         item_t1 = _ui(h)["carried"]
         assert item_t1 is not None, f"Failed to pick item onto cursor at T1: {_ui(h)}"
 
-        # Hold at T1 (~20 ticks) so colored_blocks + carried cursor is firmly inside buffer
         h.wait(20)
 
-        # Now clear cursor & move to building_blocks tab for T2
         h.raw_send("key esc tap")
         h.wait(2)
         h.command("clear @s")
@@ -317,12 +296,10 @@ def test_114_text_focus_ctrl_u_and_reversible_ui_scrub(h):
         h.wait(10)
         assert _ui(h)["carried"] is None
 
-        # Trigger scrubbing with bare U directly inside Creative (non-search tab!)
         h.raw_send("key u tap")
         h.wait(2)
         assert _ui(h)["scrubbing"] is True, "Bare U did not trigger scrub inside non-text Creative tab"
 
-        # Step back to T1 while keeping interactive scrub active over Creative screen
         h.rreturn("scrub seek -1.6")
         h.wait(2)
         SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
@@ -337,7 +314,6 @@ def test_114_text_focus_ctrl_u_and_reversible_ui_scrub(h):
             f"Scrub preview did not rewind cursor item to {item_t1}: {ui_preview}"
         )
 
-        # Click the floating HUD Apply pill directly!
         hud_bounds = h.rreturn("ui scrub_hud")
         ax, ay = hud_bounds["apply_center"]
         h.raw_send(f"click-at {ax} {ay}")
@@ -372,7 +348,6 @@ def test_119_crafting_table_scrub_and_post_rollback_interaction(h):
     h.wait(8)
 
     try:
-        # 1. Open crafting table -> record ticks -> close -> scrub back into open crafting table
         h.interact(0, 65, 2)
         h.wait(10)
         ui_open = _ui(h)
@@ -400,14 +375,12 @@ def test_119_crafting_table_scrub_and_post_rollback_interaction(h):
             f"Expected compact 1-row scrub HUD when Inventory/Crafting is open: {hud_craft}"
         )
 
-        # Scrub forward onto Playing while still scrubbing — pointer must stay uncaptured!
         h.rreturn("scrub seek_ticks 12")
         h.wait(2)
         ui_fwd_play = _ui(h)
         assert ui_fwd_play["screen"] == "playing" and ui_fwd_play["scrubbing"] is True, ui_fwd_play
         assert ui_fwd_play["pointer_captured"] is False, f"Re-grabbed cursor on Playing during scrub: {ui_fwd_play}"
 
-        # Seek back to open crafting table, commit, verify craft_size=3 and cursor free
         h.rreturn("scrub seek_ticks -12")
         h.wait(2)
         h.raw_send("key enter tap")
@@ -418,7 +391,6 @@ def test_119_crafting_table_scrub_and_post_rollback_interaction(h):
         assert ui_comm["screen"] == "inventory" and ui_comm["craft_size"] == 3, ui_comm
         assert ui_comm["craft_table"] == [0, 65, 2], ui_comm
 
-        # 2. Anchor while inside Crafting Table -> U -> seek -> Esc cancel must restore 3x3 Crafting Table
         h.raw_send("key u tap")
         h.wait(2)
         assert _ui(h)["craft_size"] == 3, f"Opening scrub collapsed 3x3 craft table at anchor: {_ui(h)}"
@@ -435,7 +407,6 @@ def test_119_crafting_table_scrub_and_post_rollback_interaction(h):
         h.wait(3)
         assert _ui(h)["pointer_captured"] is True, _ui(h)
 
-        # 3. Real look + right mouse click on Crafting Table after scrub MUST open Crafting Table (not 2x2 inventory)
         h.raw_send("look 0 25")
         h.wait(1)
         h.raw_send("mouse right click")
@@ -447,7 +418,6 @@ def test_119_crafting_table_scrub_and_post_rollback_interaction(h):
         assert ui_post["craft_table"] == [0, 65, 2], ui_post
         assert scr_post.get("craft_size") == 3, scr_post
 
-        # 4. Also verify F6 inside Crafting Table -> switch to Chest -> F7 restores Crafting Table cleanly
         h.rreturn("save ui_craft_slot")
         h.raw_send("key esc tap")
         h.wait(2)
@@ -492,7 +462,6 @@ def test_120_scrub_furnace_cooking_progress_client_sync(h):
         ui_start = _ui(h)
         assert ui_start["screen"] == "inventory" and ui_start["container"] == [1, 65, 2], ui_start
         assert h.screen().get("screen") == "container", h.screen()
-        # Record ~60 ticks while furnace actively cooks raw iron
         h.wait(60)
 
         ui_live = _ui(h)
@@ -502,7 +471,6 @@ def test_120_scrub_furnace_cooking_progress_client_sync(h):
         live_lit = be_live["lit_remaining"]
         assert live_cook >= 50, f"Furnace did not progress live during open GUI: {be_live}"
 
-        # Enter scrub inside open Furnace and step backward -40 ticks
         h.raw_send("key u tap")
         h.wait(2)
         h.rreturn("scrub seek_ticks -40")
@@ -521,7 +489,6 @@ def test_120_scrub_furnace_cooking_progress_client_sync(h):
             f"Furnace flame remaining did not rewind: live={live_lit}, rewound={back_lit}"
         )
 
-        # Scrub forward +20 ticks -> cooking_timer must increase smoothly!
         h.rreturn("scrub seek_ticks 20")
         h.wait(2)
         be_fwd = _ui(h).get("container_be")
@@ -531,7 +498,6 @@ def test_120_scrub_furnace_cooking_progress_client_sync(h):
             f"Furnace forward scrub did not advance cooking_timer smoothly: back={back_cook}, fwd={fwd_cook}, live={live_cook}"
         )
 
-        # Commit at rewound position and verify client & server agree immediately
         h.raw_send("key enter tap")
         h.wait(3)
         ui_comm = _ui(h)
@@ -559,21 +525,18 @@ def test_121_scrub_creative_survival_hud_mode_and_xp_transitions(h):
     h.wait(6)
 
     try:
-        # Phase 1: Creative with 0 XP
         h.command("xp set @s 0 levels")
         h.command("gamemode creative")
         h.wait(20)
         ui_cr = _ui(h)
         assert ui_cr["creative"] is True and ui_cr["client_game_mode"] == 1, ui_cr
 
-        # Phase 2: Switch to Survival and gain XP
         h.command("gamemode survival")
         h.command("xp set @s 7 levels")
         h.wait(20)
         ui_sv = _ui(h)
         assert ui_sv["creative"] is False and ui_sv["client_game_mode"] == 0 and ui_sv["xp_level"] == 7, ui_sv
 
-        # Scrub back to Creative phase (-30 ticks): HUD must switch back to Creative (no hearts/XP)!
         h.raw_send("key u tap")
         h.wait(2)
         h.rreturn("scrub seek_ticks -30")
@@ -585,21 +548,18 @@ def test_121_scrub_creative_survival_hud_mode_and_xp_transitions(h):
         )
         assert h.state().get("gamemode") == "creative", h.state()
 
-        # Scrub forward into Survival + 7 XP phase (+25 ticks)
         h.rreturn("scrub seek_ticks 25")
         h.wait(2)
         ui_fwd_sv = _ui(h)
         assert ui_fwd_sv["creative"] is False and ui_fwd_sv["client_game_mode"] == 0, ui_fwd_sv
         assert ui_fwd_sv["xp_level"] == 7, f"Expected scrubbed client XP level 7: {ui_fwd_sv}"
 
-        # Cancel returns cleanly to Survival
         h.raw_send("key esc tap")
         h.wait(2)
         ui_canc = _ui(h)
         assert ui_canc["scrubbing"] is False
         assert ui_canc["creative"] is False and ui_canc["client_game_mode"] == 0 and ui_canc["xp_level"] == 7, ui_canc
 
-        # Re-enter scrub and commit back into Creative: client must stay Creative with instabuild intact!
         h.raw_send("key u tap")
         h.wait(2)
         h.rreturn("scrub seek_ticks -30")
@@ -636,7 +596,6 @@ def test_122_scrub_f3_f4_gamemode_switcher_display(h):
         h.wait(10)
         assert h.state().get("gamemode") == "creative"
 
-        # Hold F3 and tap F4 twice -> Creative (1) -> Survival (0) -> Adventure (2)
         h.raw_send("key f3 down")
         h.raw_send("key f4 tap")
         h.wait(8)
@@ -649,12 +608,10 @@ def test_122_scrub_f3_f4_gamemode_switcher_display(h):
         ui_sw2 = _ui(h)
         assert ui_sw2["screen"] == "game_mode_switcher" and ui_sw2["gamemode_switcher_selected"] == 2, ui_sw2
 
-        # Release F3 -> switches to Adventure, hold 10 ticks
         h.raw_send("key f3 up")
         h.wait(10)
         assert h.state().get("gamemode") == "adventure", h.state()
 
-        # Enter scrub and seek back into the second F3+F4 hold window (-15 ticks)
         h.raw_send("key u tap")
         h.wait(2)
         h.rreturn("scrub seek_ticks -15")
@@ -666,7 +623,6 @@ def test_122_scrub_f3_f4_gamemode_switcher_display(h):
         assert ui_preview2["gamemode_switcher_selected"] == 2, ui_preview2
         assert ui_preview2["creative"] is True and ui_preview2["client_game_mode"] == 1, ui_preview2
 
-        # Seek slightly further back into the first F3+F4 hold window (-8 more ticks)
         h.rreturn("scrub seek_ticks -8")
         h.wait(2)
         ui_preview1 = _ui(h)
@@ -674,7 +630,6 @@ def test_122_scrub_f3_f4_gamemode_switcher_display(h):
         assert ui_preview1["gamemode_switcher_selected"] == 0, ui_preview1
         assert ui_preview1["creative"] is True, ui_preview1
 
-        # Cancel scrub returns to Adventure playing screen cleanly
         h.raw_send("key esc tap")
         h.wait(2)
         ui_end = _ui(h)
@@ -704,7 +659,6 @@ def test_125_chat_history_rollback_and_scrub(h):
         return msgs, ui_log
 
     try:
-        # 1. Establish initial chat messages before checkpoint
         h.raw_send("chat alpha_before_cp")
         h.command("say srv_before_cp")
         h.wait(5)
@@ -714,7 +668,6 @@ def test_125_chat_history_rollback_and_scrub(h):
         assert any("srv_before_cp" in m for m in msgs_pre), f"Missing srv_before_cp in messages: {msgs_pre}"
         assert any("srv_before_cp" in m for m in log_pre), f"Missing srv_before_cp in chat_log: {log_pre}"
 
-        # 2. Save checkpoint (F6 / set) -> add post-checkpoint chat & command messages
         h.rreturn("set")
         h.wait(10)
         h.raw_send("chat beta_after_cp")
@@ -725,7 +678,6 @@ def test_125_chat_history_rollback_and_scrub(h):
         assert any("srv_after_cp" in m for m in log_post), log_post
         assert "beta_after_cp" in _ui(h).get("chat_recent", []), _ui(h)
 
-        # 3. Rollback after full purge_memory -> pre-CP chat preserved, post-CP chat rewound!
         h.rreturn("purge_memory")
         h.rreturn("load")
         h.wait(5)
@@ -739,7 +691,6 @@ def test_125_chat_history_rollback_and_scrub(h):
         assert not any("srv_after_cp" in m for m in msgs_rb), f"Post-CP server chat leaked after F7: {msgs_rb}"
         assert "beta_after_cp" not in recent_rb, f"Post-CP sent history leaked after F7: {recent_rb}"
 
-        # 4. Live Scrubbing: preview rewinds chat, Esc cancels (restores future chat), Enter commits (rewinds chat)
         h.wait(10)
         h.raw_send("chat scrub_t1_msg")
         h.wait(28)
@@ -758,7 +709,6 @@ def test_125_chat_history_rollback_and_scrub(h):
         assert not any("scrub_t2_msg" in m for m in log_prev), f"Expected scrub_t2_msg rolled back in preview: {log_prev}"
         assert not any("scrub_t2_msg" in m for m in msgs_prev), f"Expected scrub_t2_msg rolled back in messages(): {msgs_prev}"
 
-        # Esc cancels -> future chat returns
         h.raw_send("key esc tap")
         h.wait(3)
         msgs_esc, log_esc = chat_texts()
@@ -766,7 +716,6 @@ def test_125_chat_history_rollback_and_scrub(h):
             f"Esc cancel did not restore future chat: msgs={msgs_esc} log={log_esc}"
         )
 
-        # Seek again and Enter commits -> future chat permanently rolled back
         h.raw_send("key u tap")
         h.wait(2)
         h.rreturn("scrub seek_ticks -24")
@@ -795,7 +744,6 @@ def test_126_sign_edit_wheel_and_scrub_hud_drag_lock(h):
     h.wait(4)
 
     try:
-        # ---- Part A: Sign Editor active during Scrub must NOT swallow scroll-at wheel or keys ----
         h.interact(0, 65, 2)
         h.wait(4)
         ui_sign = _ui(h)
@@ -804,12 +752,10 @@ def test_126_sign_edit_wheel_and_scrub_hud_drag_lock(h):
         h.wait(16)
         assert _ui(h)["sign_edit"]["edit_value"] == "ScrubSign", _ui(h)
 
-        # Finish editing sign and record ticks after closing
         h.raw_send("key esc tap")
         h.wait(16)
         assert _ui(h).get("sign_edit") is None, _ui(h)
 
-        # Start scrubbing and seek back into open sign_edit window
         h.raw_send("key u tap")
         h.wait(2)
         h.rreturn("scrub seek_ticks -22")
@@ -820,7 +766,6 @@ def test_126_sign_edit_wheel_and_scrub_hud_drag_lock(h):
         )
         t_before_wheel = float(h.rreturn("scrub status")["current_time"])
 
-        # Send REAL window mouse wheel while sign editor is on screen!
         h.raw_send("scroll-at 100 100 -2")
         h.wait(2)
         t_after_back = float(h.rreturn("scrub status")["current_time"])
@@ -837,7 +782,6 @@ def test_126_sign_edit_wheel_and_scrub_hud_drag_lock(h):
             f"back={t_after_back} fwd={t_after_fwd}"
         )
 
-        # Normal character keystrokes while scrubbing on sign_edit frame must not edit the sign
         h.raw_send("type X")
         h.wait(2)
         assert _ui(h)["sign_edit"]["edit_value"] == "ScrubSign", (
@@ -847,7 +791,6 @@ def test_126_sign_edit_wheel_and_scrub_hud_drag_lock(h):
         h.wait(3)
         assert _ui(h)["scrubbing"] is False, "Esc failed to cancel scrub while sign_edit was shown"
 
-        # ---- Part B: Playing <-> Inventory layout transitions work on wheel/keys, lock during cursor track drag ----
         h.rreturn("scrub off")
         h.wait(2)
         h.rreturn("scrub on")
@@ -862,7 +805,6 @@ def test_126_sign_edit_wheel_and_scrub_hud_drag_lock(h):
         hud_play = h.rreturn("ui scrub_hud")
         assert hud_play["capsule"][3] > 30.0, f"Expected full 2-row Playing HUD initially: {hud_play}"
 
-        # Stepping with wheel into Inventory frame MUST move/compact the HUD (not locked!)
         h.rreturn("scrub seek_ticks -25")
         h.wait(2)
         assert _ui(h)["screen"] == "inventory"
@@ -873,7 +815,6 @@ def test_126_sign_edit_wheel_and_scrub_hud_drag_lock(h):
         h.rreturn("scrub cancel")
         h.wait(2)
 
-        # Re-open scrub at Playing, check drag-at across track works cleanly without jumping
         h.raw_send("key u tap")
         h.wait(2)
         hud_start = h.rreturn("ui scrub_hud")
@@ -903,7 +844,6 @@ def test_131_f5_perspective_save_rollback_and_scrub(h):
     """F5 camera perspective (first-person / 3rd back / 3rd front) must save and rollback via F6/F7 RAM, disk, and Scrub."""
     setup_clean_env(h)
     try:
-        # Ensure we start at first-person (0)
         for _ in range(4):
             if _ui(h)["perspective"] == 0:
                 break
@@ -911,36 +851,30 @@ def test_131_f5_perspective_save_rollback_and_scrub(h):
             h.wait(2)
         assert _ui(h)["perspective"] == 0 and _ui(h)["perspective_name"] == "first_person", _ui(h)
 
-        # Press F5 -> third_person_back (1) & save
         h.raw_send("key f5 tap")
         h.wait(2)
         assert _ui(h)["perspective"] == 1 and _ui(h)["perspective_name"] == "third_person_back", _ui(h)
         h.rreturn("save persp_t1")
 
-        # Press F5 -> third_person_front (2) & save
         h.raw_send("key f5 tap")
         h.wait(2)
         assert _ui(h)["perspective"] == 2 and _ui(h)["perspective_name"] == "third_person_front", _ui(h)
         h.rreturn("save persp_t2")
 
-        # Press F5 -> back to 0
         h.raw_send("key f5 tap")
         h.wait(2)
         assert _ui(h)["perspective"] == 0
 
-        # F7 RAM load persp_t1 -> 1
         h.rreturn("load persp_t1")
         h.wait(2)
         assert _ui(h)["perspective"] == 1, f"Expected 3rd person back after RAM load: {_ui(h)}"
 
-        # F7 disk load after purge_memory persp_t2 -> 2
         h.rreturn("purge_memory")
         h.wait(2)
         h.rreturn("load persp_t2")
         h.wait(2)
         assert _ui(h)["perspective"] == 2, f"Expected 3rd person front after disk load: {_ui(h)}"
 
-        # Reset to 0 and record 0 -> 1 -> 2 across scrub timeline synced to game_time
         h.raw_send("key f5 tap")
         h.wait(2)
         assert _ui(h)["perspective"] == 0
@@ -974,14 +908,12 @@ def test_131_f5_perspective_save_rollback_and_scrub(h):
         h.wait(2)
         assert _ui(h)["perspective"] == 0, f"Scrub preview did not restore perspective 0: {_ui(h)}"
 
-        # Cancel must return to anchor perspective 2
         h.raw_send("key esc tap")
         h.wait(2)
         assert _ui(h)["scrubbing"] is False and _ui(h)["perspective"] == 2, (
             f"Scrub cancel failed to restore anchor perspective 2: {_ui(h)}"
         )
 
-        # Re-open scrub -> seek to 1 -> commit -> stays 1
         h.raw_send("key u tap")
         h.wait(2)
         _scrub_seek_to_tick(h, t1_mid)
@@ -1016,7 +948,6 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
         h.rreturn("scrub on")
         h.wait(14)
 
-        # Open Creative inventory, pick block from colored_blocks, place directly into active hotbar slot 0
         h.raw_send("key e tap")
         h.wait(3)
         ui_tabs = _ui(h)
@@ -1043,7 +974,6 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
             h.click_slot(0)
         h.wait(8)
 
-        # Close creative and wait a bit so visible_hands reflects held item in first person
         h.raw_send("key esc tap")
         h.wait(10)
         ui_held = _ui(h)
@@ -1051,7 +981,6 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
             f"Expected placed creative item in visible_main_hand: {ui_held}"
         )
 
-        # Enter scrub and rewind back before creative menu opened
         h.raw_send("key u tap")
         h.wait(2)
         h.rreturn("scrub seek_ticks -45")
@@ -1065,14 +994,12 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
         inv_prev = h.inventory().get("hotbar", [])
         assert inv_prev and inv_prev[0]["item"] is None, f"Hotbar slot 0 not empty on scrub preview: {inv_prev}"
 
-        # Scrub forward into active held state -> visible_main_hand must reappear!
         h.rreturn("scrub seek_ticks 40")
         h.wait(2)
         assert _ui(h)["visible_main_hand"] is not None, (
             f"Scrub forward failed to restore creative hand item: {_ui(h)}"
         )
 
-        # Scrub backward again & commit -> must stay clear on hand after normal ticks resume!
         h.rreturn("scrub seek_ticks -45")
         h.wait(2)
         assert _ui(h)["visible_main_hand"] is None
@@ -1086,7 +1013,6 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
         inv_comm = h.inventory().get("hotbar", [])
         assert inv_comm and inv_comm[0]["item"] is None, f"Hotbar slot 0 refilled after commit: {inv_comm}"
 
-        # Case B: Trigger scrub IMMEDIATELY while Creative screen is still open right after direct drop into active slot 0
         h.rreturn("scrub off")
         h.wait(2)
         h.command("clear @s")
@@ -1106,7 +1032,6 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
         h.wait(8)
         assert _ui(h)["visible_main_hand"] is not None, f"Expected visible hand filled inside Creative: {_ui(h)}"
 
-        # Press U directly inside Creative without closing screen -> rewind before placing -> commit!
         h.raw_send("key u tap")
         h.wait(2)
         h.rreturn("scrub seek_ticks -32")
@@ -1153,14 +1078,12 @@ def test_133_virtual_cursor_scrub_and_commit_warp(h):
         ui_t1 = _ui(h)
         assert abs(ui_t1["cursor"][0] - cx1) <= 2.0 and abs(ui_t1["cursor"][1] - cy1) <= 2.0, ui_t1
 
-        # Move pointer to a distinct position elsewhere in the window without closing Creative
         cx2, cy2 = cx1 + 90, cy1 + 55
         h.raw_send(f"scroll-at {cx2} {cy2} 0")
         h.wait(16)
         ui_t2 = _ui(h)
         assert abs(ui_t2["cursor"][0] - cx2) <= 2.0 and abs(ui_t2["cursor"][1] - cy2) <= 2.0, ui_t2
 
-        # Enter scrub and seek backward into T1 (cursor at cx1, cy1) synced to game_time
         t1_mid = (t1_start + t1_end) // 2
         h.raw_send("key u tap")
         h.wait(2)
@@ -1175,7 +1098,6 @@ def test_133_virtual_cursor_scrub_and_commit_warp(h):
             f"Virtual cursor mismatch: expected ~({cx1}, {cy1}), got {vc}"
         )
 
-        # Click HUD Apply pill (far from cx1, cy1) -> moves real mouse to apply_center & commits!
         hud = h.rreturn("ui scrub_hud")
         ax, ay = int(round(hud["apply_center"][0])), int(round(hud["apply_center"][1]))
         assert abs(ax - cx1) > 10 or abs(ay - cy1) > 10, f"Apply pill too close to test coords: {hud}"

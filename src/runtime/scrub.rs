@@ -534,8 +534,6 @@ pub fn start_scrub(game: &mut Game<'_>) {
         return;
     }
 
-    // Freeze the integrated server before reading its time range or draining client packets so
-    // any in-flight explosion/block updates settle cleanly into `anchor` and `frames`.
     let start_fence = next_remote_fence_nonce();
     let (srv_frozen, srv_now_tick, server_range, players, fenced) =
         if let Some(server) = &game.integrated {
@@ -603,8 +601,6 @@ pub fn start_scrub(game: &mut Game<'_>) {
     };
 
     s.active = true;
-    // In singleplayer, anchor to the authoritative server clock/journal so a client tick
-    // arriving +1 ahead before `TickingState(frozen=true)` cannot shift the scrub anchor.
     s.anchor_tick = match srv_now_tick {
         Some(srv_t) => srv_t.max(max_tick),
         None => client_now_tick.max(max_tick),

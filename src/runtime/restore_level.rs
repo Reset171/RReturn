@@ -301,8 +301,6 @@ pub fn apply_level_snapshot_in_place(
                 .block_entities
                 .restore_attachments(*pos, att.clone());
         }
-        // Promote `added` -> `live`/`tickers` immediately in the exact restored order,
-        // then re-apply sleep flags afterward so snapshot captures before the next tick keep them.
         if game.world.block_entities.has_states() {
             let _ = game.world.block_entities.tickers(|p| {
                 game.world
@@ -582,8 +580,6 @@ pub fn apply_level_snapshot_in_place(
                 game.rreturn_clear_raid_runtime();
                 game.rreturn_restore_raid_runtime(dim, &snap.raid_runtime);
             } else {
-                // Preserve live `DET_RNG_UNIQUIFIER` so disk hydration (when `raids_mem` is absent)
-                // cannot consume extra steps before post-load gameplay begins.
                 let saved_det_rng = det_rng_raw_state();
                 game.raiding.loaded = None;
                 if snap.raid_runtime.present && snap.raid_runtime.unseeded.is_some() {
@@ -615,8 +611,6 @@ pub fn apply_level_snapshot_in_place(
     game.world.loaded_chunks.clear();
     game.world.modified.clear();
     if is_scrub {
-        // Disk .mca files may already hold future autosaved/eagerly-saved edits: re-mark every
-        // chunk that changed during scrub (or was already unsaved) so world exit persists them.
         game.world.modified.extend(
             scrub_dirty_chunks
                 .into_iter()
@@ -689,8 +683,6 @@ pub fn apply_level_snapshot_in_place(
         game.audio.stop_and_release(sound_id);
     }
     game.lan_songs.clear();
-    // Clear jukebox active clocks without calling `values_mut()`, which clears
-    // `world.block_entities.asleep` restored above from `snap.block_entity_asleep`.
     let playing_jukeboxes: Vec<(i32, i32, i32)> = game
         .world
         .block_entities

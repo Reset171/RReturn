@@ -388,7 +388,6 @@ pub fn handle_key(game: &mut Game<'_>, key: &str, action: mod_api::KeyAction) {
             step_scrub_ticks(1.0);
             return;
         }
-        // Block all other keys from interacting with the game during active scrub
         return;
     }
 

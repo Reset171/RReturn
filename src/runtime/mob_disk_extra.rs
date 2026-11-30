@@ -974,7 +974,6 @@ impl DiskAnimalBrain {
 }
 
 impl DiskMobExtended {
-    /// Captures extended `Mob`/`Extra`/`Brain` runtime fields not covered by core NBT.
     pub fn from_mob(m: &Mob) -> Option<Self> {
         let e = &m.extra;
         let pose_extra = (e.pose != 0

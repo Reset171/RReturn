@@ -292,9 +292,7 @@ def main():
             [sys.executable, "tools/rreturn_e2e.py", "--isolated", "--workers", "1", "--fast"],
         )
 
-    print("\n=======================================================")
-    print(" pr_ready: ALL CHECKS PASSED")
-    print("=======================================================")
+    print("\n[OK] pr_ready: ALL CHECKS PASSED")
 
 
 if __name__ == "__main__":

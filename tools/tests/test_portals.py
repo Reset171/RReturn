@@ -93,12 +93,10 @@ def test_46_nether_portal_creative_rollback_and_reenter(h):
     h.command("gamemode creative")
     h.wait(2)
 
-    # Стоим в безопасном месте в Оверворлде
     h.tp(1380.5, 65.0, 1380.5)
     h.wait(2)
     assert "overworld" in h.state().get("dimension", ""), f"Player not in overworld before building portal: {h.state().get('dimension')}"
 
-    # Строим портал на отдалении
     h.command("fill 1399 64 1399 1401 64 1401 minecraft:obsidian")
     h.command("fill 1399 65 1400 1399 68 1400 minecraft:obsidian")
     h.command("fill 1401 65 1400 1401 68 1400 minecraft:obsidian")
@@ -106,16 +104,13 @@ def test_46_nether_portal_creative_rollback_and_reenter(h):
     h.command("setblock 1400 65 1400 minecraft:nether_portal[axis=x]")
     h.wait(3)
 
-    # Стоим перед порталом (но НЕ внутри)
     h.tp(1400.5, 65.0, 1396.0)
     h.wait(2)
     assert "overworld" in h.state().get("dimension", ""), f"Player not in overworld before checkpoint: {h.state().get('dimension')}"
 
-    # Делаем чекпоинт в Оверворлде в creative
     h.rreturn("set")
     h.wait(2)
 
-    # Идем в портал в Незер
     h.tp(1400.5, 65.0, 1400.0)
     in_nether = False
     for _ in range(40):

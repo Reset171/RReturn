@@ -118,7 +118,6 @@ pub fn backup_offline_files(world_root: &Path) -> HashMap<PathBuf, Vec<u8>> {
     try_backup_offline_files(world_root).unwrap_or_default()
 }
 
-/// Promotes pending `BlockEntities::added` slots into live ticker order without altering tick state.
 pub fn promote_world_block_entity_tickers(world: &mut horizon_client::world::World) {
     if world.block_entities.has_states() {
         let _ = world.block_entities.tickers(|p| {

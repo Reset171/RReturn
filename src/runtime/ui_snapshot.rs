@@ -13,18 +13,104 @@ use horizon_client::{
     containers::BlockEntity,
     game_mode_switcher::GameModeSwitcher,
     items::ItemStack,
-    save::{item_from_nbt, item_to_nbt},
     text::Text,
 };
-use horizon_core::nbt::{self, Limits as NbtLimits};
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use std::{
     cell::RefCell,
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum UiScreenKind {
+    #[default]
+    Playing,
+    GameModeSwitcher,
+    EmoteWheel,
+    Paused,
+    Options,
+    Chat,
+    Creative,
+    Inventory,
+    Dead,
+    Stats,
+    Advancements,
+    WorldOptions,
+    Friends,
+    Social,
+    CommandBlock,
+    BlockEditor,
+    ServerLinks,
+    ConfirmLink,
+    DialogWarning,
+    DebugOptions,
+    HudEditor,
+    Win,
+    Mod,
+    Studio,
+}
+
+impl UiScreenKind {
+    pub fn from_screen(screen: Screen) -> Self {
+        match screen {
+            Screen::Playing => Self::Playing,
+            Screen::GameModeSwitcher => Self::GameModeSwitcher,
+            Screen::EmoteWheel => Self::EmoteWheel,
+            Screen::Paused => Self::Paused,
+            Screen::Options => Self::Options,
+            Screen::Chat => Self::Chat,
+            Screen::Creative => Self::Creative,
+            Screen::Inventory => Self::Inventory,
+            Screen::Dead => Self::Dead,
+            Screen::Stats => Self::Stats,
+            Screen::Advancements => Self::Advancements,
+            Screen::WorldOptions => Self::WorldOptions,
+            Screen::Friends => Self::Friends,
+            Screen::Social => Self::Social,
+            Screen::CommandBlock => Self::CommandBlock,
+            Screen::BlockEditor => Self::BlockEditor,
+            Screen::ServerLinks => Self::ServerLinks,
+            Screen::ConfirmLink => Self::ConfirmLink,
+            Screen::DialogWarning => Self::DialogWarning,
+            Screen::DebugOptions => Self::DebugOptions,
+            Screen::HudEditor => Self::HudEditor,
+            Screen::Win => Self::Win,
+            Screen::Mod => Self::Mod,
+            Screen::Studio => Self::Studio,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Playing => "playing",
+            Self::GameModeSwitcher => "game_mode_switcher",
+            Self::EmoteWheel => "emote_wheel",
+            Self::Paused => "paused",
+            Self::Options => "options",
+            Self::Chat => "chat",
+            Self::Creative => "creative",
+            Self::Inventory => "inventory",
+            Self::Dead => "dead",
+            Self::Stats => "stats",
+            Self::Advancements => "advancements",
+            Self::WorldOptions => "world_options",
+            Self::Friends => "friends",
+            Self::Social => "social",
+            Self::CommandBlock => "command_block",
+            Self::BlockEditor => "block_editor",
+            Self::ServerLinks => "server_links",
+            Self::ConfirmLink => "confirm_link",
+            Self::DialogWarning => "dialog_warning",
+            Self::DebugOptions => "debug_options",
+            Self::HudEditor => "hud_editor",
+            Self::Win => "win",
+            Self::Mod => "mod",
+            Self::Studio => "studio",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatMessageSnapshot {
@@ -36,7 +122,7 @@ pub struct ChatMessageSnapshot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClientUiSnapshot {
-    pub screen: String,
+    pub screen: UiScreenKind,
     pub creative_tab_id: Option<String>,
     pub creative_selected: usize,
     pub creative_page: u32,
@@ -314,32 +400,7 @@ pub fn clear_client_ui_slots() {
 }
 
 pub fn client_screen_id(screen: Screen) -> &'static str {
-    match screen {
-        Screen::Playing => "playing",
-        Screen::GameModeSwitcher => "game_mode_switcher",
-        Screen::EmoteWheel => "emote_wheel",
-        Screen::Paused => "paused",
-        Screen::Options => "options",
-        Screen::Chat => "chat",
-        Screen::Creative => "creative",
-        Screen::Inventory => "inventory",
-        Screen::Dead => "dead",
-        Screen::Stats => "stats",
-        Screen::Advancements => "advancements",
-        Screen::WorldOptions => "world_options",
-        Screen::Friends => "friends",
-        Screen::Social => "social",
-        Screen::CommandBlock => "command_block",
-        Screen::BlockEditor => "block_editor",
-        Screen::ServerLinks => "server_links",
-        Screen::ConfirmLink => "confirm_link",
-        Screen::DialogWarning => "dialog_warning",
-        Screen::DebugOptions => "debug_options",
-        Screen::HudEditor => "hud_editor",
-        Screen::Win => "win",
-        Screen::Mod => "mod",
-        Screen::Studio => "studio",
-    }
+    UiScreenKind::from_screen(screen).as_str()
 }
 
 pub fn is_scrub_recordable_client(game: &Game<'_>) -> bool {
@@ -381,7 +442,7 @@ pub fn capture_client_ui_snapshot(game: &Game<'_>) -> ClientUiSnapshot {
         .map(|t| t.id.clone());
     let chat = game.ui.chat_screen.as_ref();
     ClientUiSnapshot {
-        screen: client_screen_id(game.screen).to_owned(),
+        screen: UiScreenKind::from_screen(game.screen),
         creative_tab_id,
         creative_selected: game.creative_screen.selected,
         creative_page: game.creative_screen.page,
@@ -485,7 +546,7 @@ fn has_server_menu_ui(ui: &ClientUiSnapshot) -> bool {
                 ..
             })
         )
-        || (ui.screen == "command_block" && ui.command_block.is_some())
+        || (ui.screen == UiScreenKind::CommandBlock && ui.command_block.is_some())
 }
 
 fn reopen_guest_container_on_server(
@@ -499,10 +560,6 @@ fn reopen_guest_container_on_server(
     let guest_mode = srv.lan.as_ref().map(|host| host.hub.guests[gi].game_mode);
     let opening_menu = has_server_menu_ui(ui);
 
-    // Every server menu opener runs `guest_close_all(conn)`, which returns
-    // `g.carried` and `g.craft_grid` into `g.inventory`. Clear them temporarily
-    // before opening the target menu so rollback does not duplicate held items
-    // into hotbar slots, then restore and sync them afterward.
     let saved_held = if opening_menu {
         srv.lan.as_mut().map(|host| {
             host.hub.guests.update(gi, |g| {
@@ -544,7 +601,7 @@ fn reopen_guest_container_on_server(
     }) = &ui.book
     {
         srv.lan_open_lectern(conn, (pos[0], pos[1], pos[2]));
-    } else if ui.screen == "command_block"
+    } else if ui.screen == UiScreenKind::CommandBlock
         && let Some(cb) = &ui.command_block
     {
         srv.lan_open_command_block(conn, (cb.pos[0], cb.pos[1], cb.pos[2]));
@@ -601,7 +658,7 @@ pub fn apply_client_ui_exact(
     game.ui.chat_draft_shown = ui.chat_draft_shown;
     game.ui.in_bed_chat = ui.in_bed_chat;
 
-    if ui.screen != "chat" {
+    if ui.screen != UiScreenKind::Chat {
         game.ui.chat_screen = None;
     }
     if ui.sign_edit.is_none() {
@@ -610,16 +667,16 @@ pub fn apply_client_ui_exact(
     if ui.book.is_none() {
         game.rreturn_restore_book(None);
     }
-    if ui.screen != "command_block" {
+    if ui.screen != UiScreenKind::CommandBlock {
         game.rreturn_restore_command_block_ui(None);
     }
-    if ui.screen != "game_mode_switcher" {
+    if ui.screen != UiScreenKind::GameModeSwitcher {
         game.gamemode_switcher = None;
     }
     game.rreturn_set_camera_type(ui.perspective);
 
-    match ui.screen.as_str() {
-        "creative" => {
+    match ui.screen {
+        UiScreenKind::Creative => {
             close_client_container_local(game);
             game.refresh_creative_tabs();
             game.refresh_saved_hotbars();
@@ -651,7 +708,7 @@ pub fn apply_client_ui_exact(
                 game.capture(false);
             }
         }
-        "inventory" => {
+        UiScreenKind::Inventory => {
             if is_scrub_preview
                 && let Some(r) = game.remote.as_mut()
                 && (ui.station.is_some()
@@ -741,7 +798,7 @@ pub fn apply_client_ui_exact(
                 game.capture(false);
             }
         }
-        "chat" => {
+        UiScreenKind::Chat => {
             close_client_container_local(game);
             let preserve_draft = ui.chat_draft.as_ref().map(|(t, c)| ChatDraft {
                 text: t.clone(),
@@ -766,14 +823,14 @@ pub fn apply_client_ui_exact(
                 game.capture(false);
             }
         }
-        "command_block" => {
+        UiScreenKind::CommandBlock => {
             close_client_container_local(game);
             game.rreturn_restore_command_block_ui(ui.command_block.as_ref());
             if !is_scrub_preview {
                 game.capture(false);
             }
         }
-        "playing" => {
+        UiScreenKind::Playing => {
             if game.screen != Screen::Playing {
                 close_client_container_local(game);
                 game.set_screen(Screen::Playing);
@@ -788,7 +845,7 @@ pub fn apply_client_ui_exact(
                 game.capture(true);
             }
         }
-        "game_mode_switcher" => {
+        UiScreenKind::GameModeSwitcher => {
             close_client_container_local(game);
             let cur_mode = mode_from_id(game.mode_id());
             let selected_mode = ui.gamemode_switcher_selected.map(mode_from_id);
@@ -821,7 +878,7 @@ pub fn apply_client_ui_exact(
             for (i, slot) in game.craft_grid.iter_mut().enumerate() {
                 *slot = ui.craft_grid.get(i).cloned().flatten();
             }
-            if ui.screen == "inventory"
+            if ui.screen == UiScreenKind::Inventory
                 && (is_scrub_preview
                     || (game.rreturn_craft_result().is_none() && ui.craft_result.is_some()))
             {
@@ -899,7 +956,7 @@ pub fn ui_state_json(game: &Game<'_>) -> serde_json::Value {
         ]);
     }
     let mut out = serde_json::json!({
-        "screen": s.screen,
+        "screen": s.screen.as_str(),
         "creative_tab": s.creative_tab_id,
         "creative_selected": s.creative_selected,
         "creative_page": s.creative_page,

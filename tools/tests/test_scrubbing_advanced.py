@@ -45,12 +45,10 @@ def test_88_scrub_continuous_mob_motion_no_stutter(h):
     h.command("kill @e[tag=test88_zombie]")
     h.wait(2)
 
-    # 1. Spawn zombie at initial position Z=2.0
     h.command("summon minecraft:zombie 0.5 65.0 2.0 {Tags:['test88_zombie'],NoAI:1b}")
     h.wait(15)
     assert h.has_entity("@e[tag=test88_zombie]"), "Test 88 zombie did not spawn"
 
-    # 2. Advance zombie forward to Z=8.0
     h.command("tp @e[tag=test88_zombie] 0.5 65.0 8.0")
     h.wait(10)
 
@@ -60,7 +58,6 @@ def test_88_scrub_continuous_mob_motion_no_stutter(h):
     z_anchor = pos_anchor[2]
     assert z_anchor >= 7.5, f"Zombie did not move to target pos: {z_anchor}"
 
-    # 3. Enter scrub mode and step backward ~12 steps past the teleport
     res = h.rreturn("scrub start")
     assert "started" in str(res).lower(), f"Unexpected scrub start response: {res}"
     h.rreturn("scrub step -12.0")
@@ -72,7 +69,6 @@ def test_88_scrub_continuous_mob_motion_no_stutter(h):
     assert pos_rewound is not None, f"Could not parse rewound Pos: {raw_rewound}"
     z_rewound = pos_rewound[2]
 
-    # Z position must have rewound back to initial Z ~ 2.0
     assert z_rewound < z_anchor - 4.0, (
         f"Zombie position did not rewind back: anchor={z_anchor}, rewound={z_rewound}"
     )
@@ -86,11 +82,9 @@ def test_89_scrub_armor_and_equipment_rollback(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Baseline: empty armor
     h.command("clear @s")
     h.wait(10)
 
-    # Give diamond helmet and shield
     h.command("give @s minecraft:diamond_helmet")
     h.command("give @s minecraft:shield")
     h.wait(15)
@@ -99,13 +93,11 @@ def test_89_scrub_armor_and_equipment_rollback(h):
     assert "diamond_helmet" in raw_armor, f"Helmet not given: {raw_armor}"
     assert "shield" in raw_armor, f"Shield not given: {raw_armor}"
 
-    # Scrub backward ~14 steps past the equipping
     h.rreturn("scrub start")
     h.rreturn("scrub step -14.0")
     h.rreturn("scrub commit")
     h.wait(4)
 
-    # Inventory must be empty again
     raw_armor_after = str(h.data_get_entity("@s", "Inventory"))
     assert "diamond_helmet" not in raw_armor_after, f"Helmet remained in inventory: {raw_armor_after}"
     assert "shield" not in raw_armor_after, f"Shield remained in inventory: {raw_armor_after}"
@@ -116,18 +108,15 @@ def test_90_scrub_experience_level_and_progress_rollback(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Baseline: 0 XP
     h.command("xp set @s 0 levels")
     h.command("xp set @s 0 points")
     h.wait(10)
 
-    # Add 25 levels
     h.command("xp add @s 25 levels")
     h.wait(12)
     raw_xp = str(h.data_get_entity("@s", "XpLevel"))
     assert "25" in raw_xp, f"Expected 25 XP levels: {raw_xp}"
 
-    # Scrub back 14 steps
     h.rreturn("scrub start")
     h.rreturn("scrub step -14.0")
     h.rreturn("scrub commit")
@@ -147,23 +136,19 @@ def test_91_scrub_dropped_item_pickup_and_reemergence(h):
     h.command("kill @e[tag=test91_item]")
     h.wait(2)
 
-    # Summon dropped item at (2.5, 65.0, 2.5)
     h.command("summon minecraft:item 2.5 65.0 2.5 {Tags:['test91_item'],Item:{id:\"minecraft:netherite_ingot\",count:3}}")
     h.wait(15)
     assert h.has_entity("@e[tag=test91_item]"), "Dropped item did not spawn"
 
-    # Remove the item
     h.command("kill @e[tag=test91_item]")
     h.wait(10)
     assert not h.has_entity("@e[tag=test91_item]"), "Item was not killed"
 
-    # Scrub back and commit
     h.rreturn("scrub start")
     h.rreturn("scrub step -14.0")
     h.rreturn("scrub commit")
     h.wait(4)
 
-    # Item must re-emerge
     assert h.has_entity("@e[tag=test91_item]"), "Dropped item did NOT re-emerge on scrub rewind!"
     h.command("kill @e[tag=test91_item]")
     h.wait(2)
@@ -179,7 +164,6 @@ def test_92_scrub_fire_ticks_and_extinguish_rollback(h):
     h.command("setblock 0 67 2 minecraft:stone")
     h.wait(2)
 
-    # Summon cow with NoAI under ceiling
     h.command("summon minecraft:cow 0.5 65.0 2.0 {Tags:['test92_cow'],NoAI:1b}")
     h.wait(10)
     assert h.has_entity("@e[tag=test92_cow]"), "Test 92 cow did not spawn"
@@ -191,7 +175,6 @@ def test_92_scrub_fire_ticks_and_extinguish_rollback(h):
     fire_val = int(nums[0]) if nums else 0
     assert fire_val > 50, f"Expected fire ticks > 50: {raw_fire}"
 
-    # Extinguish cow fire
     h.command("data modify entity @e[tag=test92_cow,limit=1] Fire set value 0s")
     h.wait(10)
     raw_fire_ext = str(h.data_get_entity("@e[tag=test92_cow,limit=1]", "Fire"))
@@ -199,7 +182,6 @@ def test_92_scrub_fire_ticks_and_extinguish_rollback(h):
     fire_ext_val = int(nums_ext[0]) if nums_ext else 0
     assert fire_ext_val <= 0, f"Expected fire extinguished: {raw_fire_ext}"
 
-    # Scrub back into burning period
     h.rreturn("scrub start")
     h.rreturn("scrub step -12.0")
     h.rreturn("scrub commit")
@@ -210,7 +192,6 @@ def test_92_scrub_fire_ticks_and_extinguish_rollback(h):
     fire_res_val = int(nums_res[0]) if nums_res else 0
     assert fire_res_val > 20, f"Fire was not restored on rewind: {raw_fire_restored}"
 
-    # Cleanup
     h.command("kill @e[tag=test92_cow]")
     h.command("setblock 0 67 2 minecraft:air")
     h.command("weather clear")
@@ -222,7 +203,6 @@ def test_93_scrub_rapid_toggle_and_cancel_stability(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Perform 5 rapid start-cancel cycles
     for _ in range(5):
         res_s = h.rreturn("scrub start")
         assert "started" in str(res_s).lower(), f"Failed start in cycle: {res_s}"
@@ -233,7 +213,6 @@ def test_93_scrub_rapid_toggle_and_cancel_stability(h):
     st = _parse_res(h.rreturn("scrub status"))
     assert not st.get("active", False), f"Scrub should not be active: {st}"
 
-    # Ensure server tick clock is running normally and mob motion advances
     h.command("kill @e[tag=test93_pig]")
     h.command("summon minecraft:pig 0.5 65.0 2.0 {Tags:['test93_pig'],Motion:[0.0,0.0,0.3],NoAI:0b}")
     h.wait(8)
@@ -249,19 +228,16 @@ def test_94_scrub_container_furnace_cook_time_rollback(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Set furnace with Items and lit=true
     h.command("setblock 2 65 0 minecraft:furnace[lit=true]{Items:[{Slot:0b,id:'minecraft:raw_iron',count:10},{Slot:1b,id:'minecraft:coal',count:4}],cooking_time_spent:80s,lit_time_remaining:120s}")
     h.wait(12)
     items_val = str(h.data_get_block(2, 65, 0, "Items"))
     assert "raw_iron" in items_val, f"Furnace raw_iron not set: {items_val}"
 
-    # Consume raw iron and clear furnace
     h.command("setblock 2 65 0 minecraft:furnace[lit=false]{Items:[{Slot:2b,id:'minecraft:iron_ingot',count:10}],cooking_time_spent:0s,lit_time_remaining:0s}")
     h.wait(10)
     items_mut = str(h.data_get_block(2, 65, 0, "Items"))
     assert "raw_iron" not in items_mut, f"Furnace items not cleared: {items_mut}"
 
-    # Scrub back and commit
     h.rreturn("scrub start")
     h.rreturn("scrub step -12.0")
     h.rreturn("scrub commit")
@@ -279,20 +255,17 @@ def test_95_scrub_redstone_lamp_power_toggle_rollback(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Place redstone lamp powered by redstone block
     h.command("setblock 2 65 1 minecraft:redstone_lamp")
     h.command("setblock 2 65 0 minecraft:redstone_block")
     h.wait(10)
     lamp_lit = h.block(2, 65, 1).get("block", "")
     assert "lit=true" in lamp_lit or "redstone_lamp" in lamp_lit, f"Lamp not powered: {lamp_lit}"
 
-    # Remove power source
     h.command("setblock 2 65 0 minecraft:air")
     h.wait(10)
     lamp_unlit = h.block(2, 65, 1).get("block", "")
     assert "lit=false" in lamp_unlit or "air" in h.block(2, 65, 0).get("block", ""), f"Lamp power not removed: {lamp_unlit}"
 
-    # Scrub back and commit
     h.rreturn("scrub start")
     h.rreturn("scrub step -12.0")
     h.rreturn("scrub commit")
@@ -309,17 +282,14 @@ def test_96_scrub_mass_block_fill_and_restore(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Place obsidian volume
     h.command("fill 1 65 1 3 67 3 minecraft:obsidian")
     h.wait(12)
     assert "obsidian" in h.block(2, 66, 2).get("block", ""), "Obsidian fill not placed"
 
-    # Replace with gold blocks
     h.command("fill 1 65 1 3 67 3 minecraft:gold_block")
     h.wait(12)
     assert "gold_block" in h.block(2, 66, 2).get("block", ""), "Gold block fill not placed"
 
-    # Scrub back and commit
     h.rreturn("scrub start")
     h.rreturn("scrub step -14.0")
     h.rreturn("scrub commit")
@@ -335,17 +305,14 @@ def test_97_scrub_weather_rain_and_thunder_rollback(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Baseline clear
     h.command("weather clear")
     h.wait(10)
     st_clear = _parse_res(h.rreturn("scrub status"))
     assert st_clear.get("rain_level", 0.0) < 0.1, f"Expected clear rain level: {st_clear}"
 
-    # Change to rain/thunder
     h.command("weather thunder")
     h.wait(15)
 
-    # Scrub back to clear
     h.rreturn("scrub start")
     h.rreturn("scrub step -15.0")
     h.rreturn("scrub commit")
@@ -363,7 +330,6 @@ def test_98_scrub_flying_arrow_trajectory_rollback(h):
     h.command("kill @e[tag=test98_arrow]")
     h.wait(2)
 
-    # Summon arrow shooting upwards
     h.command("summon minecraft:arrow 0.5 70.0 0.5 {Tags:['test98_arrow'],Motion:[0.0,0.6,0.0]}")
     h.wait(6)
     raw_mid = h.data_get_entity("@e[tag=test98_arrow,limit=1]", "Pos")
@@ -374,7 +340,6 @@ def test_98_scrub_flying_arrow_trajectory_rollback(h):
     raw_late = h.data_get_entity("@e[tag=test98_arrow,limit=1]", "Pos")
     pos_late = _parse_pos(raw_late)
 
-    # Scrub back to mid-flight
     h.rreturn("scrub start")
     h.rreturn("scrub step -8.0")
     h.rreturn("scrub commit")
@@ -384,7 +349,6 @@ def test_98_scrub_flying_arrow_trajectory_rollback(h):
     pos_rewound = _parse_pos(raw_rewound)
     assert pos_rewound is not None, f"Could not parse rewound arrow: {raw_rewound}"
 
-    # Position must be close to pos_mid rather than pos_late
     assert abs(pos_rewound[1] - pos_mid[1]) < 1.0, (
         f"Arrow trajectory did not rewind: rewound Y={pos_rewound[1]}, mid Y={pos_mid[1]}, late Y={pos_late[1] if pos_late else 'dead'}"
     )
@@ -404,13 +368,11 @@ def test_99_scrub_cursor_bounds_clamping(h):
     min_t = st.get("min_tick", 0)
     anchor_t = st.get("anchor_tick", 0)
 
-    # Over-step backwards: must clamp to min_tick
     h.rreturn("scrub step -9999.0")
     st_back = _parse_res(h.rreturn("scrub status"))
     curr_back = st_back.get("current_time", -1)
     assert abs(curr_back - min_t) < 0.1, f"Cursor did not clamp to min_tick: {curr_back} vs {min_t}"
 
-    # Over-step forwards: must clamp to anchor_tick
     h.rreturn("scrub step 9999.0")
     st_fwd = _parse_res(h.rreturn("scrub status"))
     curr_fwd = st_fwd.get("current_time", -1)
@@ -425,22 +387,18 @@ def test_100_scrub_rewind_subcommand_full_cycle(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Place diamond block
     h.command("setblock 1 65 1 minecraft:diamond_block")
     h.wait(16)
     assert "diamond_block" in h.block(1, 65, 1).get("block", ""), "Diamond block not placed"
 
-    # Break diamond block
     h.command("setblock 1 65 1 minecraft:air")
     h.wait(8)
     assert "air" in h.block(1, 65, 1).get("block", ""), "Diamond block was not broken"
 
-    # Use single-line /rreturn scrub rewind_ticks 14 command
     res = h.rreturn("scrub rewind_ticks 14")
     assert "scrubbed back" in str(res).lower(), f"Unexpected rewind response: {res}"
     h.wait(4)
 
-    # Block must be restored
     assert "diamond_block" in h.block(1, 65, 1).get("block", ""), "Diamond block was NOT restored by /rreturn scrub rewind_ticks!"
 
     h.command("setblock 1 65 1 minecraft:air")
@@ -452,7 +410,6 @@ def test_101_scrub_dispenser_prng_selection_determinism(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Place dispenser with emerald items
     h.command(
         "setblock 2 65 0 minecraft:dispenser[facing=north]{Items:["
         "{Slot:0b,id:'minecraft:emerald',count:5}"
@@ -460,7 +417,6 @@ def test_101_scrub_dispenser_prng_selection_determinism(h):
     )
     h.wait(15)
 
-    # Trigger dispenser with redstone
     h.command("setblock 2 66 0 minecraft:redstone_block")
     h.wait(6)
 
@@ -469,19 +425,16 @@ def test_101_scrub_dispenser_prng_selection_determinism(h):
     h.command("kill @e[type=item]")
     h.command("setblock 2 66 0 minecraft:air")
 
-    # Scrub back to before the redstone block was placed
     h.rreturn("scrub start")
     h.rreturn("scrub step -12.0")
     h.rreturn("scrub commit")
     h.wait(4)
 
-    # Verify dispenser item count was restored to 5
     raw_inv = str(h.data_get_block(2, 65, 0, "Items"))
     assert "count: 5" in raw_inv.lower() or "count: 5b" in raw_inv.lower(), (
         f"Dispenser items not restored: {raw_inv}"
     )
 
-    # Trigger dispenser again
     h.command("setblock 2 66 0 minecraft:redstone_block")
     h.wait(6)
 
@@ -490,7 +443,6 @@ def test_101_scrub_dispenser_prng_selection_determinism(h):
     h.command("setblock 2 65 0 minecraft:air")
     h.command("setblock 2 66 0 minecraft:air")
 
-    # The exact same item must be dispensed deterministically!
     assert dropped_1 == dropped_2, (
         f"Dispenser output deviated across scrub: {dropped_1} vs {dropped_2}"
     )
@@ -501,24 +453,20 @@ def test_102_scrub_chest_loot_table_seed_determinism(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Place chest with loot table and seed
     h.command("setblock 2 65 2 minecraft:chest{LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:133742L}")
     h.wait(12)
     loot_tag = str(h.data_get_block(2, 65, 2, "LootTable"))
     assert "simple_dungeon" in loot_tag, f"LootTable not set: {loot_tag}"
 
-    # Replace chest with gold block
     h.command("setblock 2 65 2 minecraft:gold_block")
     h.wait(10)
     assert "gold_block" in h.block(2, 65, 2).get("block", ""), "Gold block not placed"
 
-    # Scrub back and commit
     h.rreturn("scrub start")
     h.rreturn("scrub step -12.0")
     h.rreturn("scrub commit")
     h.wait(4)
 
-    # Chest and its exact loot table & seed must be restored deterministically
     loot_restored = str(h.data_get_block(2, 65, 2, "LootTable"))
     seed_restored = str(h.data_get_block(2, 65, 2, "LootTableSeed"))
     assert "simple_dungeon" in loot_restored, f"LootTable was not restored on rewind: {loot_restored}"
@@ -533,19 +481,16 @@ def test_103_scrub_tnt_fuse_and_deterministic_deflection(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Summon primed TNT
     h.command("kill @e[tag=test103_tnt]")
     h.command("summon minecraft:tnt 0.5 66.0 0.5 {Tags:['test103_tnt'],Fuse:100s,Motion:[0.1,0.2,0.1]}")
     h.wait(8)
     assert h.has_entity("@e[tag=test103_tnt]"), "Primed TNT did not spawn"
 
-    # Scrub back 12 steps before TNT was summoned
     h.rreturn("scrub start")
     h.rreturn("scrub step -12.0")
     h.rreturn("scrub commit")
     h.wait(4)
 
-    # TNT must be completely gone in the pre-ignition state
     assert not h.has_entity("@e[tag=test103_tnt]"), "Primed TNT remained after scrub rewind!"
 
 
@@ -554,20 +499,17 @@ def test_104_scrub_villager_ai_schedule_determinism(h):
     h.tp(0.5, 65, 0.5)
     h.wait(10)
 
-    # Summon villager with workstation
     h.command("kill @e[tag=test104_vil]")
     h.command("setblock 2 65 2 minecraft:lectern")
     h.command("summon minecraft:villager 0.5 65.0 2.0 {Tags:['test104_vil'],VillagerData:{profession:'minecraft:librarian',level:1}}")
     h.wait(15)
     assert h.has_entity("@e[tag=test104_vil]"), "Villager did not spawn"
 
-    # Scrub back to before lectern was placed
     h.rreturn("scrub start")
     h.rreturn("scrub step -14.0")
     h.rreturn("scrub commit")
     h.wait(4)
 
-    # Lectern must be air, and villager should not exist
     assert "air" in h.block(2, 65, 2).get("block", ""), "Lectern was not rolled back to air"
     assert not h.has_entity("@e[tag=test104_vil]"), "Villager was not rolled back"
 
@@ -581,7 +523,6 @@ def test_107_scrub_seamless_continuity_mobs_particles_and_cracks(h):
     h.command("kill @e[tag=test107_future]")
     h.wait(2)
 
-    # 1. Spawn persistent mob existing in the baseline frame
     h.command("summon minecraft:cow 1.5 65.0 1.5 {Tags:['test107_persistent'],NoAI:1b}")
     h.wait(10)
     assert h.has_entity("@e[tag=test107_persistent]"), "Persistent cow did not spawn"
@@ -589,24 +530,19 @@ def test_107_scrub_seamless_continuity_mobs_particles_and_cracks(h):
     cow_pos_before = _parse_pos(h.data_get_entity("@e[tag=test107_persistent,limit=1]", "Pos"))
     assert cow_pos_before is not None
 
-    # Spawn stone block and visual particles
     h.command("setblock 1 65 3 minecraft:stone")
     h.command("particle minecraft:flame 1.5 66.0 1.5 0.1 0.1 0.1 0.01 20")
     h.wait(10)
 
-    # 2. Spawn future mob (spawned later in timeline)
     h.command("summon minecraft:pig 2.5 65.0 2.5 {Tags:['test107_future'],NoAI:1b}")
     h.wait(8)
     assert h.has_entity("@e[tag=test107_future]"), "Future pig did not spawn"
 
-    # 3. Scrub backward to before the future pig spawned
     h.rreturn("scrub start")
     h.rreturn("scrub step -10.0")
     h.rreturn("scrub commit")
     h.wait(4)
 
-    # 4. Verify seamless continuity:
-    # - Persistent cow must continuously exist and not die or vanish
     assert h.has_entity("@e[tag=test107_persistent]"), "Persistent mob disappeared or died after scrub commit!"
     cow_pos_after = _parse_pos(h.data_get_entity("@e[tag=test107_persistent,limit=1]", "Pos"))
     assert cow_pos_after is not None
@@ -614,10 +550,8 @@ def test_107_scrub_seamless_continuity_mobs_particles_and_cracks(h):
         f"Cow position drifted unexpectedly: {cow_pos_after}"
     )
 
-    # - Future mob must be pruned cleanly
     assert not h.has_entity("@e[tag=test107_future]"), "Future mob was not pruned upon scrub commit!"
 
-    # 5. Clean up
     h.command("kill @e[tag=test107_persistent]")
     h.command("setblock 1 65 3 minecraft:air")
     h.wait(2)
@@ -631,43 +565,36 @@ def test_108_scrub_villager_profession_and_mass_tnt_continuity(h):
     h.command("kill @e[tag=test108_vil]")
     h.wait(2)
 
-    # 1. Spawn a baseline unemployed villager
     h.command("summon minecraft:villager 1.5 65.0 1.5 {VillagerData:{profession:\"minecraft:none\",level:1},Tags:['test108_vil'],NoAI:1b}")
     h.wait(30)
     assert h.has_entity("@e[tag=test108_vil]"), "Villager did not spawn"
     prof_before = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.profession")
     assert "none" in prof_before.lower(), f"Expected unemployed villager, got {prof_before}"
 
-    # 2. Villager takes a profession (farmer, level 2)
     h.command("data merge entity @e[tag=test108_vil,limit=1] {VillagerData:{profession:\"minecraft:farmer\",level:2}}")
     h.wait(10)
     prof_mid = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.profession")
     assert "farmer" in prof_mid.lower(), f"Expected farmer villager, got {prof_mid}"
 
-    # 3. Fill a mass region with TNT (10x10x10 blocks = 1000 blocks across sections)
     h.command("fill ~2 ~ ~2 ~11 ~9 ~11 minecraft:tnt")
     h.wait(10)
     tnt_block = h.block(2, 65, 2)
     assert "tnt" in tnt_block.get("block", "").lower(), f"Expected TNT block, got {tnt_block}"
 
-    # 4. Scrub backward to before TNT was placed and before villager took farmer profession
     h.rreturn("scrub start")
     h.rreturn("scrub step -18.0")
     h.rreturn("scrub commit")
     h.wait(4)
 
-    # 5. Verify villager profession is seamlessly reverted to none/unemployed
     assert h.has_entity("@e[tag=test108_vil]"), "Villager disappeared after scrub commit"
     prof_after = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.profession")
     assert "none" in prof_after.lower(), f"Expected villager profession reverted to none, got {prof_after}"
     lvl_after = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.level")
     assert "1" in lvl_after, f"Expected villager level 1, got {lvl_after}"
 
-    # 6. Verify TNT fill is cleanly rolled back without holes
     block_restored = h.block(2, 65, 2)
     assert "tnt" not in block_restored.get("block", "").lower(), f"Expected TNT block removed, got {block_restored}"
 
-    # 7. Clean up
     h.command("kill @e[tag=test108_vil]")
     h.command("fill ~2 ~ ~2 ~11 ~9 ~11 minecraft:air")
     h.wait(2)
@@ -683,7 +610,6 @@ def test_109_scrub_commit_no_sprint_effect(h):
     h.command("tp @s 0.5 65.0 0.5 0 0")
     h.wait(10)
 
-    # 1. Sprint forward to record sprinting state + expanded FOV into scrub timeline
     try:
         h.raw_send("key w down")
         h.raw_send("key ctrl down")
@@ -696,12 +622,10 @@ def test_109_scrub_commit_no_sprint_effect(h):
         h.raw_send("key w up")
     h.wait(6)
 
-    # 2. Scrub backwards into the active sprinting window
     res_s = h.rreturn("scrub start")
     assert "started" in str(res_s).lower(), f"Scrub did not start: {res_s}"
     h.rreturn("scrub step -10.0")
 
-    # 3. Commit scrub and verify sprint state, sprint speed modifier, and FOV modifier are reset immediately
     res_c = h.rreturn("scrub commit")
     assert "committed" in str(res_c).lower(), f"Scrub did not commit: {res_c}"
 
@@ -722,7 +646,6 @@ def test_109_scrub_commit_no_sprint_effect(h):
     spd = float(nums[-1]) if nums else 0.0
     assert spd <= 0.105, f"Server movement_speed still includes sprinting modifier: {attr_res}"
 
-    # 4. Also test committing at anchor after entering scrub while sprinting
     h.command("tp @s 0.5 65.0 0.5 0 0")
     h.wait(4)
     try:
@@ -740,7 +663,6 @@ def test_109_scrub_commit_no_sprint_effect(h):
         f"Expected normal FOV after anchor commit, got {p_anchor.get('fov_modifier')}"
     )
 
-    # Cleanup runway
     h.command("fill -2 64 -2 2 64 25 minecraft:air")
     h.tp(0.5, 65, 0.5)
     h.wait(2)
@@ -809,7 +731,6 @@ def test_110_scrub_commit_no_sound_channel_leak(h):
             f"Expected >=55 active minecart SoundEngine channels (audio enabled), got {sounds_before}"
         )
 
-        # Verify normal game sound starts cleanly before scrubbing
         ah.command("execute at @s run playsound minecraft:block.anvil.land master @s ~ ~ ~ 1.0 1.0")
         ah.wait(1)
         events_base = dict(ah.status().get("sounds", {}).get("events", []))
@@ -818,7 +739,6 @@ def test_110_scrub_commit_no_sound_channel_leak(h):
         )
         ah.wait(12)
 
-        # Perform 5 scrub rewind + commit cycles (at 62 minecarts, any duplication exhausts 247 static channels)
         for cycle in range(5):
             ah.wait(10)
             res_s = ah.rreturn("scrub start")
@@ -842,7 +762,6 @@ def test_110_scrub_commit_no_sound_channel_leak(h):
             f"Static SoundEngine channels grew abnormally (pool exhaustion risk): used={used_after}, sounds={sounds_after}"
         )
 
-        # Verify normal game sound STILL plays after 5 scrub commits
         ah.command("execute at @s run playsound minecraft:block.anvil.land master @s ~ ~ ~ 1.0 1.0")
         ah.wait(1)
         st_post = ah.status()
@@ -902,15 +821,12 @@ def test_123_scrub_mass_tnt_disk_persistence_on_reopen(h):
         h.rreturn("scrub on")
         h.command("gamerule send_command_feedback true")
 
-        # Prepare thick stone base spanning 4 chunks around (0, 0) and clear sky above
         h.command("fill -10 62 -10 20 64 20 minecraft:stone")
         h.command("fill -10 65 -10 20 90 20 minecraft:air")
         h.command("tp @s 0.5 78.0 -8.0")
         h.wait(10)
 
-        # Step 2: Fill 11x11x11 TNT cube across all 4 quadrant chunks (-1,-1), (0,-1), (-1,0), (0,0)
         h.command("fill -5 65 -5 5 75 5 minecraft:tnt")
-        # Also place a chest at (12, 65, 0) with 8 diamonds to cover BE-only dirty tracking
         h.command("setblock 12 65 0 minecraft:chest{Items:[{Slot:0b,id:\"minecraft:diamond\",count:8}]}")
         h.wait(25)
 
@@ -918,11 +834,9 @@ def test_123_scrub_mass_tnt_disk_persistence_on_reopen(h):
         assert "tnt" in h.block(0, 70, 0).get("block", ""), f"Center TNT missing at step 2: {h.block(0, 70, 0)}"
         assert "stone" in h.block(0, 64, 0).get("block", ""), f"Center floor missing at step 2: {h.block(0, 64, 0)}"
 
-        # Step 3: Empty chest (same block state, only BE changes) & ignite mass TNT cube
         h.command("data remove block 12 65 0 Items")
         h.command("setblock 0 76 0 minecraft:redstone_block")
 
-        # Step 4: Wait until chain explosion finishes (~80t initial fuse + chained waves)
         h.wait(90)
         for _ in range(15):
             if not h.has_entity("@e[type=minecraft:tnt]"):
@@ -936,11 +850,9 @@ def test_123_scrub_mass_tnt_disk_persistence_on_reopen(h):
             f"Center stone floor survived TNT blast: {h.block(0, 64, 0)}"
         )
 
-        # Flush cratered chunks & emptied chest to .mca on disk (same effect as save_chunks_eagerly / pause autosave)
         h.save()
         h.wait(6)
 
-        # Step 5: Scrub back to step 2 (before ignition & chest clear) and commit
         res_s = h.rreturn("scrub start")
         assert "started" in str(res_s).lower(), f"Failed to start scrub: {res_s}"
         st_scrub = _parse_res(h.rreturn("scrub status"))
@@ -954,7 +866,6 @@ def test_123_scrub_mass_tnt_disk_persistence_on_reopen(h):
         assert "committed" in str(res_c).lower(), f"Failed to commit scrub: {res_c}"
         h.wait(10)
 
-        # Step 6: Verify immediate RAM state looks completely restored across center & corners
         ram_checks = [
             ((0, 70, 0), "minecraft:tnt"),
             ((-5, 65, -5), "minecraft:tnt"),
@@ -973,12 +884,10 @@ def test_123_scrub_mass_tnt_disk_persistence_on_reopen(h):
         chest_ram = str(h.data_get_block(12, 65, 0, "Items"))
         assert "diamond" in chest_ram.lower(), f"Chest diamonds missing in RAM after commit: {chest_ram}"
 
-        # Step 7 & 8: Exit to title and reopen the exact same world from disk!
         assert h.exit_to_title(timeout=30), "Failed to exit world to title"
         h.open_world(w_test, seed=12345, mode="creative")
         h.wait(6)
 
-        # Step 9: Verify every restored chunk & block entity persisted to disk across reopen!
         for (bx, by, bz), want in ram_checks:
             got = h.block(bx, by, bz).get("block", "")
             assert want in got, f"Disk mismatch after reopen at {(bx, by, bz)}: expected {want}, got {got}"
@@ -1032,7 +941,6 @@ def test_128_scrub_live_tnt_preview_multi_chunk_block_restoration(h):
             got = h.block(bx, by, bz).get("block", "")
             assert want in got, f"Initial setup mismatch at {(bx, by, bz)}: expected {want}, got {got}"
 
-        # Ignite mass TNT cube and wait until explosion crater finishes
         h.command("setblock 0 76 0 minecraft:redstone_block")
         h.wait(90)
         for _ in range(15):
@@ -1054,7 +962,6 @@ def test_128_scrub_live_tnt_preview_multi_chunk_block_restoration(h):
             got = h.block(bx, by, bz).get("block", "")
             assert "air" in got, f"Expected crater air at {(bx, by, bz)} before scrub, got {got}"
 
-        # Enter scrub and rewind both via wheel steps and direct seek WITHOUT committing yet
         res_s = h.rreturn("scrub start")
         assert "started" in str(res_s).lower(), f"Failed to start scrub: {res_s}"
         st_scrub = _parse_res(h.rreturn("scrub status"))
@@ -1064,7 +971,6 @@ def test_128_scrub_live_tnt_preview_multi_chunk_block_restoration(h):
             f"Unexpectedly small rewind span {delta_ready} (t_tnt_ready={t_tnt_ready}, status={st_scrub})"
         )
 
-        # Step backward partly first, then seek precisely from current cursor to t_tnt_ready
         h.rreturn("scrub step -30.0")
         st_mid = _parse_res(h.rreturn("scrub status"))
         curr_mid = float(st_mid.get("current_time", anchor_tick))
@@ -1073,7 +979,6 @@ def test_128_scrub_live_tnt_preview_multi_chunk_block_restoration(h):
         h.wait(2)
         st_at_ready = _parse_res(h.rreturn("scrub status"))
 
-        # Assert live client preview BEFORE commit restores EVERY sampled block across all 4 chunks
         for (bx, by, bz), want in ready_checks:
             got = h.block(bx, by, bz).get("block", "")
             assert want in got, (
@@ -1082,7 +987,6 @@ def test_128_scrub_live_tnt_preview_multi_chunk_block_restoration(h):
         got_igniter = h.block(0, 76, 0).get("block", "")
         assert "air" in got_igniter, f"Igniter redstone block remained in preview: {got_igniter}"
 
-        # Scrub forward back to crater and confirm live preview re-explodes cleanly
         fwd_delta = anchor_tick - round(float(st_at_ready.get("current_time", t_tnt_ready)))
         h.rreturn(f"scrub seek_ticks {fwd_delta}")
         h.wait(2)
@@ -1090,7 +994,6 @@ def test_128_scrub_live_tnt_preview_multi_chunk_block_restoration(h):
             got = h.block(bx, by, bz).get("block", "")
             assert "air" in got, f"Forward scrub preview did not re-apply crater at {(bx, by, bz)}: got {got}"
 
-        # Scrub back to TNT cube again, verify preview, and commit
         st_crater = _parse_res(h.rreturn("scrub status"))
         back_delta2 = t_tnt_ready - round(float(st_crater.get("current_time", anchor_tick)))
         h.rreturn(f"scrub seek_ticks {back_delta2}")
@@ -1129,7 +1032,6 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         def _client_mobs(radius=24):
             return [e for e in h.entities(radius).get("entities", []) if e.get("kind") == "mob"]
 
-        # 1. Pre-populate distinct villagers in a far unloaded chunk (240, 240)
         h.command("forceload remove all")
         h.tp(240.5, 65.0, 236.5)
         h.command("fill 234 64 234 246 64 246 minecraft:stone")
@@ -1145,7 +1047,6 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         )
         h.wait(6)
 
-        # Return to origin, wait for far villager chunks to unload on client, summon sheep & pig
         h.command("fill -6 64 -6 8 64 8 minecraft:stone")
         h.command("fill -6 65 -6 8 72 8 minecraft:air")
         h.tp(0.5, 65.0, 0.5)
@@ -1162,7 +1063,6 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         )
         t_before_tp = _query_gametime(h)
 
-        # Teleport to villagers (streaming chunks/entities live while scrub records)
         h.tp(240.5, 65.0, 236.5)
         h.wait(12)
         t_at_villagers = _query_gametime(h)
@@ -1201,7 +1101,6 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
 
         _assert_villager_visuals(_client_mobs(24), "Baseline after TP")
 
-        # 2. Scrub back BEFORE TP, verify sheep+pig appear, then scrub FORWARD to villagers
         res_s = h.rreturn("scrub start")
         assert "started" in str(res_s).lower(), f"Failed to start scrub: {res_s}"
         anchor_tick = int(_parse_res(h.rreturn("scrub status")).get("anchor_tick", 0))
@@ -1220,7 +1119,6 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
             f"Scrub back before TP leaked villagers: {back_mobs}"
         )
 
-        # Scrub forward to villagers and verify ZERO species/profession/variant swap on client
         h.rreturn(f"scrub seek_ticks {t_at_villagers - t_before_tp}")
         h.wait(1)
         _assert_villager_visuals(_client_mobs(24), "Live forward scrub to villagers")
@@ -1229,7 +1127,6 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         assert "cancel" in str(res_can).lower(), f"Failed to cancel scrub: {res_can}"
         h.wait(4)
 
-        # 3. Dead mob resurrection during scrub (kill -> wait past death_time=20 -> scrub back)
         h.command('summon minecraft:cow 239.5 65.0 238.5 {NoAI:1b,Tags:["t129_cow"]}')
         h.wait(6)
         t_cow_alive = _query_gametime(h)
@@ -1256,7 +1153,6 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         )
         _assert_villager_visuals(resurrected_mobs, "Live scrub at cow resurrection")
 
-        # Commit while cow is alive & verify post-commit entity spawns cannot collide on ID
         res_c2 = h.rreturn("scrub commit")
         assert "committed" in str(res_c2).lower(), f"Failed to commit scrub 2: {res_c2}"
         h.wait(6)
@@ -1274,7 +1170,6 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
             and post_types.count("minecraft:villager") == 3
         ), f"Post-commit spawn/species collision detected: {_client_mobs(24)}"
 
-        # Scrub back before post-commit spawns and forward again to verify versioned templates hold
         h.rreturn("scrub start")
         anchor3 = int(_parse_res(h.rreturn("scrub status")).get("anchor_tick", 0))
         h.rreturn(f"scrub seek_ticks {t_cow_alive - anchor3}")

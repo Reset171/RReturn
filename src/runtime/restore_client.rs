@@ -42,10 +42,12 @@ pub fn apply_client_level_rollback(game: &mut Game<'_>, slot: &str) {
     game.mount_menu_reset();
     game.mount = Default::default();
     game.ender_open = None;
-    game.close_sign_editor();
+    game.rreturn_restore_sign_edit(None);
     game.close_dialogs();
-    game.close_book();
-    game.close_mod_screen();
+    game.rreturn_restore_book(None);
+    if game.screen == super::super::Screen::Mod {
+        game.close_mod_screen();
+    }
     game.kept_block_entities.get_mut().clear();
     close_client_container_local(game);
     game.carried = None;

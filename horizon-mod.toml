@@ -362,6 +362,15 @@ bindings = [
 ]
 
 [[native.mixin]]
+id = "render-frame-post"
+target = "horizon_client::game::native_hooks::render_frame_post::Game<'_>::native_render_frame_post"
+kind = "HEAD"
+helper = "src/hooks/hook_render_frame_post.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+]
+
+[[native.mixin]]
 id = "render-gui-post"
 target = "horizon_client::game::native_hooks::render_gui_post::Game<'_>::native_render_gui_post"
 kind = "HEAD"
@@ -449,6 +458,16 @@ bindings = [
   { name = "screen", ty = "&mod_api::ScreenView<'_>", value = "screen" },
   { name = "button", ty = "i32", value = "button" },
   { name = "modifiers", ty = "u32", value = "modifiers" },
+  { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
+]
+
+[[native.mixin]]
+id = "screen-mouse-dragged"
+target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_mouse_dragged_pre"
+kind = "HEAD"
+helper = "src/hooks/hook_screen_mouse_dragged.rs"
+bindings = [
+  { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
 ]
 

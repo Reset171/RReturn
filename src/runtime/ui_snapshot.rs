@@ -5,13 +5,16 @@ use super::super::{
 };
 use super::policy::RollbackPolicy;
 use super::scrub::is_scrubbing;
-use super::scrub_hud::get_scrub_virtual_cursor;
+use super::scrub_hud::{
+    clamp_virtual_cursor_to_gui, get_scrub_real_cursor, get_scrub_virtual_cursor,
+};
 use super::storage::slot_dir;
 use super::types::*;
 use horizon_client::{
     chat::{self, ChatSource},
     containers::BlockEntity,
     game_mode_switcher::GameModeSwitcher,
+    hud::HudBatch,
     items::ItemStack,
     text::Text,
 };
@@ -850,6 +853,13 @@ pub fn apply_client_ui_exact(
             let cur_mode = mode_from_id(game.mode_id());
             let selected_mode = ui.gamemode_switcher_selected.map(mode_from_id);
             let mut switcher = GameModeSwitcher::new(cur_mode, game.previous_mode);
+            if is_scrub_preview {
+                let (gw, gh) = game.gui_size();
+                let [cx, cy] = get_scrub_virtual_cursor()
+                    .map(|vc| clamp_virtual_cursor_to_gui(game, vc))
+                    .unwrap_or([game.cursor.0, game.cursor.1]);
+                switcher.hover(gw as i32, gh as i32, (cx as i32, cy as i32));
+            }
             if let Some(sel) = selected_mode {
                 switcher.selected = sel;
             }
@@ -893,6 +903,7 @@ pub fn restore_client_ui_on_rollback(
     ui: &ClientUiSnapshot,
     policy: &RollbackPolicy,
 ) {
+    let saved_cursor = get_scrub_real_cursor(game);
     arm_ui_mode_guard(6);
     let _ = game.poll_remote();
     let restore_items = policy.player_inventory;
@@ -927,6 +938,9 @@ pub fn restore_client_ui_on_rollback(
     if restore_items {
         game.rreturn_sync_hands_to_inventory();
         game.rreturn_sync_creative_cache();
+    }
+    if !game.rreturn_pointer_captured() {
+        game.rreturn_set_cursor_pos(saved_cursor[0], saved_cursor[1]);
     }
 }
 
@@ -1038,6 +1052,57 @@ pub fn ui_state_json(game: &Game<'_>) -> serde_json::Value {
     });
     if let Some(map) = out.as_object_mut() {
         let (vis_hands, _) = game.rreturn_hand_visual_state();
+        let real_cur = get_scrub_real_cursor(game);
+        let eff_cur = if is_scrubbing() {
+            get_scrub_virtual_cursor()
+                .map(|vc| clamp_virtual_cursor_to_gui(game, vc))
+                .unwrap_or(real_cur)
+        } else {
+            real_cur
+        };
+        let size = game.renderer.as_ref().map_or_else(
+            || {
+                game.window
+                    .as_ref()
+                    .map_or([1280, 720], |w| w.inner_size().into())
+            },
+            |r| [r.config.width, r.config.height],
+        );
+        let batch = HudBatch::new(size, game.settings.gui_scale_inputs());
+        let hovered_slot = if matches!(game.screen, Screen::Inventory | Screen::Creative) {
+            game.slot_at(&batch, eff_cur[0], eff_cur[1])
+        } else {
+            None
+        };
+        let hovered_stack = hovered_slot.and_then(|slot| {
+            if game.screen == Screen::Creative && !game.creative_screen.tab().inventory {
+                if slot >= horizon_client::creative::Creative::DISPLAY {
+                    let first = game.creative_screen.first_row(&game.pack.names);
+                    game.creative_screen.shown(
+                        &game.pack.names,
+                        first * 9 + slot - horizon_client::creative::Creative::DISPLAY,
+                    )
+                } else {
+                    game.inventory.get(slot).and_then(|st| st.clone())
+                }
+            } else {
+                game.ghost_stack(slot).or_else(|| game.slot_view(slot))
+            }
+        });
+        let hovered_creative_tab = if game.screen == Screen::Creative {
+            let (ox, oy) = Game::creative_origin(&batch);
+            let tabs = game.creative_screen.tab_headers();
+            horizon_client::creative::Creative::hovered_tab(
+                &tabs,
+                game.creative_screen.page,
+                (ox, oy),
+                (eff_cur[0], eff_cur[1]),
+            )
+            .and_then(|i| tabs.get(i))
+            .map(|t| t.id.clone())
+        } else {
+            None
+        };
         map.insert("perspective".into(), serde_json::json!(s.perspective));
         map.insert(
             "perspective_name".into(),
@@ -1047,8 +1112,26 @@ pub fn ui_state_json(game: &Game<'_>) -> serde_json::Value {
                 _ => "first_person",
             }),
         );
-        map.insert("cursor".into(), serde_json::json!([game.cursor.0, game.cursor.1]));
+        map.insert("cursor".into(), serde_json::json!(real_cur));
+        map.insert("effective_cursor".into(), serde_json::json!(eff_cur));
         map.insert("virtual_cursor".into(), serde_json::json!(get_scrub_virtual_cursor()));
+        map.insert(
+            "inv_drag_slots".into(),
+            serde_json::json!(game.inv_drag.as_ref().map(|(_, slots)| slots.clone())),
+        );
+        map.insert("hovered_slot".into(), serde_json::json!(hovered_slot));
+        map.insert(
+            "hovered_item".into(),
+            serde_json::json!(hovered_stack.as_ref().map(|st| st.item.to_string())),
+        );
+        map.insert(
+            "hovered_item_count".into(),
+            serde_json::json!(hovered_stack.as_ref().map(|st| st.count).unwrap_or(0)),
+        );
+        map.insert(
+            "hovered_creative_tab".into(),
+            serde_json::json!(hovered_creative_tab),
+        );
         map.insert(
             "visible_main_hand".into(),
             serde_json::json!(vis_hands[0].1.as_ref().map(|st| st.item.to_string())),

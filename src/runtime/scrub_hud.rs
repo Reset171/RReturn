@@ -24,6 +24,7 @@ struct ScrubHudState {
     pending_action: Option<ScrubHudAction>,
     suppress_next_release: bool,
     virtual_cursor: Option<[f32; 2]>,
+    real_cursor: Option<[f32; 2]>,
 }
 
 thread_local! {
@@ -158,7 +159,7 @@ pub fn sync_scrub_hud_drag(game: &Game<'_>) {
         });
         return;
     }
-    let [mx, _] = game.cursor();
+    let [mx, _] = get_scrub_real_cursor(game);
     hud_update_track_at(mx, true);
 }
 
@@ -221,7 +222,7 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
     if sw < 120.0 || sh < 90.0 {
         return;
     }
-    let [mx, my] = game.cursor();
+    let [mx, my] = get_scrub_real_cursor(game);
     let dragging = SCRUB_HUD_STATE.with(|c| c.borrow().dragging_track);
 
     let bar_w = (sw - 24.0).clamp(296.0, 520.0);
@@ -417,20 +418,80 @@ pub fn get_scrub_virtual_cursor() -> Option<[f32; 2]> {
     SCRUB_HUD_STATE.with(|c| c.borrow().virtual_cursor)
 }
 
-pub fn take_scrub_virtual_cursor() -> Option<[f32; 2]> {
-    SCRUB_HUD_STATE.with(|c| c.borrow_mut().virtual_cursor.take())
+pub fn clamp_virtual_cursor_to_gui(game: &Game<'_>, [vx, vy]: [f32; 2]) -> [f32; 2] {
+    if !vx.is_finite() || !vy.is_finite() {
+        return game.cursor();
+    }
+    let (gui_w, gui_h) = game.gui_size();
+    if gui_w > 0.0 && gui_h > 0.0 {
+        [
+            vx.clamp(0.0, (gui_w - 1.0).max(0.0)),
+            vy.clamp(0.0, (gui_h - 1.0).max(0.0)),
+        ]
+    } else {
+        [vx.max(0.0), vy.max(0.0)]
+    }
 }
 
-pub fn draw_virtual_cursor(game: &Game<'_>, draw: &mut HudBatch) {
+pub fn get_scrub_real_cursor(game: &Game<'_>) -> [f32; 2] {
+    SCRUB_HUD_STATE
+        .with(|c| c.borrow().real_cursor)
+        .unwrap_or_else(|| game.cursor())
+}
+
+pub fn resolve_screen_mouse_pos(game: &Game<'_>, fallback: [f32; 2]) -> [f32; 2] {
+    if is_scrubbing() {
+        get_scrub_real_cursor(game)
+    } else {
+        fallback
+    }
+}
+
+pub fn activate_scrub_virtual_cursor_for_render(game: &mut Game<'_>) {
+    if !is_scrubbing() || !with_state(|st| st.scrub_enabled) {
+        return;
+    }
     let Some([vx, vy]) = get_scrub_virtual_cursor() else {
         return;
     };
     if !vx.is_finite() || !vy.is_finite() {
         return;
     }
-    let (gui_w, gui_h) = game.gui_size();
-    let x = vx.clamp(0.0, (gui_w - 1.0).max(0.0));
-    let y = vy.clamp(0.0, (gui_h - 1.0).max(0.0));
+    let cur = game.cursor();
+    SCRUB_HUD_STATE.with(|c| {
+        let mut st = c.borrow_mut();
+        if st.real_cursor.is_none() {
+            st.real_cursor = Some(cur);
+        }
+    });
+    let [cx, cy] = clamp_virtual_cursor_to_gui(game, [vx, vy]);
+    game.rreturn_set_cursor_pos(cx, cy);
+    if game.screen == super::super::Screen::GameModeSwitcher {
+        let (gw, gh) = game.gui_size();
+        if let Some(switcher) = game.gamemode_switcher.as_mut() {
+            let sel = switcher.selected;
+            switcher.hover(gw as i32, gh as i32, (cx as i32, cy as i32));
+            switcher.selected = sel;
+        }
+    }
+}
+
+pub fn restore_scrub_real_cursor(game: &mut Game<'_>) {
+    let saved = SCRUB_HUD_STATE.with(|c| c.borrow_mut().real_cursor.take());
+    if let Some([rx, ry]) = saved {
+        game.rreturn_set_cursor_pos(rx, ry);
+    }
+}
+
+pub fn draw_virtual_cursor(game: &Game<'_>, draw: &mut HudBatch) {
+    let _ = horizon_client::widgets::take_cursor();
+    let Some([vx, vy]) = get_scrub_virtual_cursor() else {
+        return;
+    };
+    if !vx.is_finite() || !vy.is_finite() {
+        return;
+    }
+    let [x, y] = clamp_virtual_cursor_to_gui(game, [vx, vy]);
     if game.picture(
         draw,
         "rreturn:rreturn_icons/cursor_arrow",

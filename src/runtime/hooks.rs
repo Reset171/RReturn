@@ -11,8 +11,9 @@ use super::restore::rollback_checkpoint_on_server;
 use super::restore_client::{apply_client_level_rollback, apply_client_rollback_with_ui};
 use super::scrub::ensure_scrub_pointer_free;
 use super::scrub_hud::{
-    consume_scrub_hud_release, draw_scrub_hud, draw_virtual_cursor,
-    handle_scrub_hud_mouse_pressed, handle_scrub_hud_mouse_released,
+    activate_scrub_virtual_cursor_for_render, consume_scrub_hud_release, draw_scrub_hud,
+    draw_virtual_cursor, get_scrub_real_cursor, handle_scrub_hud_mouse_pressed,
+    handle_scrub_hud_mouse_released, restore_scrub_real_cursor,
 };
 use super::settings_ui::{
     close_global_settings_modal, flush_settings_ui_actions, handle_screen_char_typed,
@@ -217,13 +218,19 @@ pub fn handle_play_mouse_button(game: &mut Game<'_>, button: i32, pressed: bool)
         return false;
     }
     ensure_scrub_pointer_free(game);
+    let [mx, my] = get_scrub_real_cursor(game);
     if pressed {
-        let [mx, my] = game.cursor();
         let _ = handle_scrub_hud_mouse_pressed(button, mx, my);
     } else {
-        handle_scrub_hud_mouse_released(button, Some(game.cursor()[0]));
+        handle_scrub_hud_mouse_released(button, Some(mx));
     }
     true
+}
+
+pub fn handle_screen_mouse_dragged(_game: &Game<'_>, canceled: &mut bool) {
+    if is_scrubbing() && with_state(|st| st.scrub_enabled) {
+        *canceled = true;
+    }
 }
 
 pub fn handle_screen_render_post(
@@ -731,6 +738,7 @@ pub fn handle_frame_render_pre(
     world_partial: f32,
     partial: f32,
 ) {
+    restore_scrub_real_cursor(game);
     if is_global_modal_open() && game.screen != super::super::Screen::Options {
         close_global_settings_modal();
     }
@@ -744,6 +752,15 @@ pub fn handle_frame_render_pre(
         return;
     }
     on_frame_render_pre(game, world_partial, partial);
+    activate_scrub_virtual_cursor_for_render(game);
+}
+
+pub fn handle_frame_render_post(game: &mut Game<'_>) {
+    restore_scrub_real_cursor(game);
+    if is_scrubbing() && with_state(|st| st.scrub_enabled) {
+        let _ = horizon_client::widgets::take_cursor();
+        game.apply_cursor_icon();
+    }
 }
 
 pub fn should_override_wheel_for_scrub(game: &Game<'_>) -> bool {

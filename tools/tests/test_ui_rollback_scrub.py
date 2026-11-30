@@ -1058,7 +1058,7 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
 
 
 def test_133_virtual_cursor_scrub_and_commit_warp(h):
-    """During scrub virtual cursor shows historical GUI pointer position and commit warps real cursor there."""
+    """During scrub virtual cursor drives slot/item/tab highlight and carried item position, and on commit snaps carried item to real cursor."""
     setup_clean_env(h)
     try:
         h.command("gamemode creative")
@@ -1069,7 +1069,11 @@ def test_133_virtual_cursor_scrub_and_commit_warp(h):
         h.wait(3)
         ui_open = _ui(h)
         cb_pos = ui_open["creative_tabs"]["minecraft:colored_blocks"]
-        cx1, cy1 = int(round(cb_pos[0])), int(round(cb_pos[1]))
+        tab_x, tab_y = int(round(cb_pos[0])), int(round(cb_pos[1]))
+        h.raw_send(f"click-at {tab_x} {tab_y}")
+        h.wait(2)
+        slot0 = _ui(h)["creative_slot0"]
+        cx1, cy1 = int(round(slot0[0])), int(round(slot0[1]))
         h.raw_send(f"click-at {cx1} {cy1}")
         h.wait(2)
         t1_start = _tick(h)
@@ -1077,12 +1081,28 @@ def test_133_virtual_cursor_scrub_and_commit_warp(h):
         t1_end = _tick(h)
         ui_t1 = _ui(h)
         assert abs(ui_t1["cursor"][0] - cx1) <= 2.0 and abs(ui_t1["cursor"][1] - cy1) <= 2.0, ui_t1
+        expected_slot_t1 = ui_t1.get("hovered_slot")
+        expected_item_t1 = ui_t1.get("hovered_item")
+        expected_carried_t1 = ui_t1.get("carried")
+        assert expected_slot_t1 == 1000 and expected_item_t1 is not None, (
+            f"Expected slot 1000 hovered at T1: {ui_t1}"
+        )
+        assert expected_carried_t1 == expected_item_t1, (
+            f"Expected carried item {expected_item_t1} at T1: {ui_t1}"
+        )
 
-        cx2, cy2 = cx1 + 90, cy1 + 55
+        cx2, cy2 = cx1 + 18, cy1
         h.raw_send(f"scroll-at {cx2} {cy2} 0")
         h.wait(16)
         ui_t2 = _ui(h)
         assert abs(ui_t2["cursor"][0] - cx2) <= 2.0 and abs(ui_t2["cursor"][1] - cy2) <= 2.0, ui_t2
+        expected_slot_t2 = ui_t2.get("hovered_slot")
+        assert expected_slot_t2 == 1001 and expected_slot_t2 != expected_slot_t1, (
+            f"Expected slot 1001 hovered at T2 (away from screen center): {ui_t2}"
+        )
+        assert ui_t2.get("hovered_item") != expected_item_t1, (
+            f"Expected different hovered item at T2: {ui_t2}"
+        )
 
         t1_mid = (t1_start + t1_end) // 2
         h.raw_send("key u tap")
@@ -1093,24 +1113,48 @@ def test_133_virtual_cursor_scrub_and_commit_warp(h):
         ui_prev = _ui(h)
         assert ui_prev["scrubbing"] is True
         vc = ui_prev.get("virtual_cursor")
+        eff = ui_prev.get("effective_cursor")
+        real_c = ui_prev.get("cursor")
         assert isinstance(vc, list) and len(vc) == 2, f"Expected virtual_cursor during scrub: {ui_prev}"
         assert abs(vc[0] - cx1) <= 3.0 and abs(vc[1] - cy1) <= 3.0, (
             f"Virtual cursor mismatch: expected ~({cx1}, {cy1}), got {vc}"
         )
+        assert isinstance(eff, list) and abs(eff[0] - cx1) <= 3.0 and abs(eff[1] - cy1) <= 3.0, (
+            f"Effective UI cursor did not follow virtual cursor: {ui_prev}"
+        )
+        assert abs(real_c[0] - cx2) <= 3.0 and abs(real_c[1] - cy2) <= 3.0, (
+            f"Real cursor should stay at ({cx2}, {cy2}) while virtual cursor is at ({cx1}, {cy1}): {ui_prev}"
+        )
+        assert ui_prev.get("hovered_slot") == expected_slot_t1, (
+            f"Slot highlight stayed on real cursor instead of virtual cursor! expected {expected_slot_t1}, got {ui_prev}"
+        )
+        assert ui_prev.get("hovered_item") == expected_item_t1, (
+            f"Hovered item stayed on real cursor instead of virtual cursor! expected {expected_item_t1}, got {ui_prev}"
+        )
+        assert ui_prev.get("carried") == expected_carried_t1, (
+            f"Carried item on virtual cursor mismatch: {ui_prev}"
+        )
 
-        hud = h.rreturn("ui scrub_hud")
-        ax, ay = int(round(hud["apply_center"][0])), int(round(hud["apply_center"][1]))
-        assert abs(ax - cx1) > 10 or abs(ay - cy1) > 10, f"Apply pill too close to test coords: {hud}"
-        h.raw_send(f"click-at {ax} {ay}")
+        h.raw_send("key enter tap")
         h.wait(4)
 
         ui_done = _ui(h)
-        assert ui_done["scrubbing"] is False, f"Apply click did not commit scrub: {ui_done}"
+        assert ui_done["scrubbing"] is False, f"Enter did not commit scrub: {ui_done}"
         assert ui_done.get("virtual_cursor") is None, f"Virtual cursor stayed active after commit: {ui_done}"
         assert ui_done["pointer_captured"] is False, ui_done
         cur = ui_done["cursor"]
-        assert abs(cur[0] - cx1) <= 3.0 and abs(cur[1] - cy1) <= 3.0, (
-            f"Real cursor did not warp to virtual cursor position ({cx1}, {cy1}) on commit! got {cur}"
+        eff_done = ui_done["effective_cursor"]
+        assert abs(cur[0] - cx2) <= 3.0 and abs(cur[1] - cy2) <= 3.0, (
+            f"Real cursor should remain at real position ({cx2}, {cy2}) on commit! got {cur}"
+        )
+        assert abs(eff_done[0] - cx2) <= 3.0 and abs(eff_done[1] - cy2) <= 3.0, (
+            f"Effective cursor did not snap back to real cursor ({cx2}, {cy2}) on commit! got {eff_done}"
+        )
+        assert ui_done.get("carried") == expected_carried_t1, (
+            f"Carried item lost on commit: {ui_done}"
+        )
+        assert ui_done.get("hovered_slot") == expected_slot_t2, (
+            f"Committed focus did not snap to real cursor slot {expected_slot_t2}: {ui_done}"
         )
     finally:
         if _ui(h).get("scrubbing"):

@@ -6,11 +6,12 @@ fn hook_screen_mouse_button_pressed(
     canceled: &mut bool,
 ) {
     let _ = modifiers;
+    let [mx, my] = crate::game::autosave::rreturn::resolve_screen_mouse_pos(game, screen.mouse);
     crate::game::autosave::rreturn::handle_screen_mouse_pressed(
         game,
         button,
-        screen.mouse[0],
-        screen.mouse[1],
+        mx,
+        my,
         canceled,
     );
 }

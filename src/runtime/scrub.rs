@@ -624,6 +624,7 @@ pub fn start_scrub(game: &mut Game<'_>) {
     });
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
+    game.reset_inventory_clicks();
 
     game.stop_mining();
     if let Some(c) = game.audio.capture.as_mut() {
@@ -771,6 +772,8 @@ fn clear_sprint_on_commit(game: &mut Game<'_>) {
 }
 
 pub fn commit_scrub(game: &mut Game<'_>) {
+    restore_scrub_real_cursor(game);
+    let saved_real_cursor = game.cursor();
     let mut s = match session_lock().lock() {
         Ok(guard) => guard,
         Err(_) => return,
@@ -795,7 +798,6 @@ pub fn commit_scrub(game: &mut Game<'_>) {
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
 
-    let mut commit_virtual_cursor: Option<[f32; 2]> = None;
     if final_tick < anchor {
         let target_ui: Option<ClientUiSnapshot> = with_scrub_ring(|r| {
             r.frames
@@ -805,7 +807,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
         });
         let t_commit_start = std::time::Instant::now();
         apply_interpolated_poses_to_game(game, final_time);
-        commit_virtual_cursor = take_scrub_virtual_cursor();
+        set_scrub_virtual_cursor(None);
         game.extras.frame_partial_ticks = None;
         let preview_pose_us = t_commit_start.elapsed().as_micros() as u64;
 
@@ -1003,16 +1005,17 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             r.last_rollback_epoch = get_rollback_epoch();
         });
     }
+    game.reset_inventory_clicks();
     clear_sprint_on_commit(game);
     sync_pointer_capture_after_scrub(game);
-    if !game.rreturn_pointer_captured()
-        && let Some([vx, vy]) = commit_virtual_cursor
-    {
-        game.rreturn_warp_cursor(vx, vy);
+    if !game.rreturn_pointer_captured() {
+        game.rreturn_set_cursor_pos(saved_real_cursor[0], saved_real_cursor[1]);
     }
 }
 
 pub fn cancel_scrub(game: &mut Game<'_>) {
+    restore_scrub_real_cursor(game);
+    let saved_real_cursor = game.cursor();
     let mut s = match session_lock().lock() {
         Ok(guard) => guard,
         Err(_) => return,
@@ -1048,6 +1051,7 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
         apply_interpolated_poses_to_game(game, anchor as f64);
         game.extras.frame_partial_ticks = None;
     }
+    game.reset_inventory_clicks();
 
     with_scrub_ring_mut(|r| {
         r.reference_chunks = (&*game.world.chunks).clone();
@@ -1070,6 +1074,9 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
         });
     }
     sync_pointer_capture_after_scrub(game);
+    if !game.rreturn_pointer_captured() {
+        game.rreturn_set_cursor_pos(saved_real_cursor[0], saved_real_cursor[1]);
+    }
     mod_chat(game, &tr("message.rreturn.scrub.cancel"));
 }
 

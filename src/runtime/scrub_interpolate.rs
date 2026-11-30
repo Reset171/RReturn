@@ -490,6 +490,11 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
             }
         }
     }
+    if scrub_policy.player_inventory {
+        game.inv_drag = chosen_frame.inv_drag.clone();
+    } else {
+        game.inv_drag = None;
+    }
     if game.rreturn_camera_type() != chosen_frame.ui.perspective {
         game.rreturn_set_camera_type(chosen_frame.ui.perspective);
     }

@@ -425,33 +425,44 @@ pub fn draw_virtual_cursor(game: &Game<'_>, draw: &mut HudBatch) {
         return;
     }
     let (gui_w, gui_h) = game.gui_size();
-    let x = vx.clamp(0.0, (gui_w - 1.0).max(0.0)).round();
-    let y = vy.clamp(0.0, (gui_h - 1.0).max(0.0)).round();
-    const ARROW_ROWS: [(f32, f32, f32, f32, f32); 17] = [
-        (0.0, 0.0, 2.0, 0.0, 0.0),
-        (1.0, 0.0, 3.0, 1.0, 1.0),
-        (2.0, 0.0, 4.0, 1.0, 2.0),
-        (3.0, 0.0, 5.0, 1.0, 3.0),
-        (4.0, 0.0, 6.0, 1.0, 4.0),
-        (5.0, 0.0, 7.0, 1.0, 5.0),
-        (6.0, 0.0, 8.0, 1.0, 6.0),
-        (7.0, 0.0, 9.0, 1.0, 7.0),
-        (8.0, 0.0, 10.0, 1.0, 8.0),
-        (9.0, 0.0, 10.0, 1.0, 5.0),
-        (10.0, 0.0, 6.0, 1.0, 3.0),
-        (11.0, 0.0, 3.0, 1.0, 1.0),
-        (11.0, 5.0, 4.0, 6.0, 2.0),
-        (12.0, 0.0, 2.0, 0.0, 0.0),
-        (12.0, 5.0, 4.0, 6.0, 2.0),
-        (13.0, 6.0, 4.0, 7.0, 2.0),
-        (14.0, 7.0, 3.0, 0.0, 0.0),
-    ];
-    const BORDER: u32 = 0xFF0B_0F18;
-    const CORE: u32 = 0xFFF8_FAFC;
-    for &(dy, bx, bw, cx, cw) in &ARROW_ROWS {
-        game.native_fill(draw, [x + bx, y + dy, bw, 1.0], BORDER);
-        if cw > 0.0 {
-            game.native_fill(draw, [x + cx, y + dy, cw, 1.0], CORE);
-        }
+    let x = vx.clamp(0.0, (gui_w - 1.0).max(0.0));
+    let y = vy.clamp(0.0, (gui_h - 1.0).max(0.0));
+    if game.picture(
+        draw,
+        "rreturn:rreturn_icons/cursor_arrow",
+        [x - 1.25, y - 1.25, 16.0, 16.0],
+        0xFFFF_FFFF,
+    ) {
+        return;
     }
+    game.fill_quad(
+        draw,
+        [
+            [x + 0.5, y + 1.0],
+            [x + 7.2, y + 8.7],
+            [x + 5.7, y + 14.3],
+            [x + 0.5, y + 11.1],
+        ],
+        0x5500_0000,
+    );
+    game.fill_quad(
+        draw,
+        [
+            [x, y],
+            [x + 6.7, y + 7.7],
+            [x + 5.2, y + 13.3],
+            [x, y + 10.1],
+        ],
+        0xFFFF_FFFF,
+    );
+    game.fill_quad(
+        draw,
+        [
+            [x + 1.0, y + 1.8],
+            [x + 5.5, y + 7.4],
+            [x + 4.4, y + 11.6],
+            [x + 1.0, y + 9.4],
+        ],
+        0xFF3C_3C3E,
+    );
 }

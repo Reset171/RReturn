@@ -14,7 +14,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 
-// Dark theme color tokens
 pub const UI_SCRIM_TOP: u32 = 0x7A000000;
 pub const UI_SCRIM_BOT: u32 = 0x9E000000;
 pub const UI_WIN_BG: u32 = 0xFC0C0D13;

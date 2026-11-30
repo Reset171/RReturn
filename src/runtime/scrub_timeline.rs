@@ -1066,8 +1066,6 @@ impl ScrubHistoryRing {
             {
                 existing.new_section = swap.new_section;
             } else {
-                // Fold earlier per-block deltas in this section back into old_section so
-                // rewinding past `back` restores the exact pre-frame section state.
                 let mut pre_frame_sec = (*swap.old_section).clone();
                 let mut had_block_deltas = false;
                 back.block_deltas.retain(|d| {
@@ -1233,9 +1231,6 @@ impl ScrubHistoryRing {
                     self.last_dim = Some(game.dim);
                     self.last_rollback_epoch = current_epoch;
                 } else {
-                    // C::SetTime can rewind client game_time back toward server time while chunks
-                    // already hold received server edits; rewind reference_chunks across dropped
-                    // frames instead of overwriting the baseline with post-edit world chunks.
                     self.rewind_reference_for_dropped_future(game.dim, now);
                     self.frames.retain(|f| f.game_time < now);
                     self.unsealed_inline_frames = self

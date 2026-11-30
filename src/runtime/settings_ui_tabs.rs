@@ -263,7 +263,6 @@ fn draw_autosave_card<C: UiCanvas>(
         return total_h;
     }
 
-    // Schedule mode selector row
     canvas.fill(draw, [x + 12.0, y, w - 24.0, 1.0], UI_DIVIDER);
     let dock_w = if w < 330.0 { 150.0 } else { (w * 0.46).clamp(164.0, 224.0) };
     let dock = [x + w - dock_w - 12.0, y + 8.0, dock_w, 18.0];
@@ -562,7 +561,6 @@ pub fn draw_system_tab<C: UiCanvas>(
     y += draw_grouped_card_rows(canvas, draw, ui, &entries, x, y, w, list_bounds, mouse, regions);
     y += 8.0;
 
-    // Keybindings reference group (resolved from live mod key mappings)
     ui.section_offsets
         .insert("sys_keys".to_owned(), (y - start_y).max(0.0));
     if y + 16.0 >= ly - 2.0 && y <= ly + list_bounds[3] + 2.0 {
@@ -611,7 +609,6 @@ pub fn draw_system_tab<C: UiCanvas>(
     }
     y += kt_h + 8.0;
 
-    // Reset card
     ui.section_offsets
         .insert("sys_reset".to_owned(), (y - start_y).max(0.0));
     if y + 16.0 >= ly - 2.0 && y <= ly + list_bounds[3] + 2.0 {

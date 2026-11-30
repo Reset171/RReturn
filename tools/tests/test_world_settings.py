@@ -151,18 +151,14 @@ def test_23_weather_and_thunder_rollback(h):
 def test_105_dev_mode_chat_filtering(h):
     setup_clean_env(h)
 
-    # 1. Dev mode is currently ON (set by setup_clean_env).
-    # Commands should output chat messages.
     res_on = h.command("rreturn status")
     assert len(res_on.get("chat", [])) > 0, f"Expected chat messages when dev mode is ON: {res_on}"
 
-    # 2. Turn dev mode OFF. The dev command itself still reports its status in chat.
     res_dev_off = h.command("rreturn dev off")
     chat_off = res_dev_off.get("chat", [])
     assert len(chat_off) > 0, f"Expected dev toggle response in chat: {res_dev_off}"
     assert "off" in chat_off[0].lower() or "выкл" in chat_off[0].lower(), f"Unexpected dev off message: {chat_off}"
 
-    # 3. With dev mode OFF, subsequent commands must NOT output to chat.
     res_silent_status = h.command("rreturn status")
     chat_after_status = res_silent_status.get("chat", [])
     assert chat_after_status == chat_off, (
@@ -181,13 +177,11 @@ def test_105_dev_mode_chat_filtering(h):
         f"Scrub status was added to chat while dev mode was OFF: {chat_after_scrub}"
     )
 
-    # 4. Turn dev mode back ON.
     res_dev_on = h.command("rreturn dev on")
     chat_on = res_dev_on.get("chat", [])
     assert len(chat_on) > 0, f"Expected dev toggle response in chat: {res_dev_on}"
     assert "on" in chat_on[0].lower() or "вкл" in chat_on[0].lower(), f"Unexpected dev on message: {chat_on}"
 
-    # 5. Subsequent commands should output to chat again.
     res_after = h.command("rreturn status")
     assert len(res_after.get("chat", [])) > 0, f"Expected chat output after reenabling dev mode: {res_after}"
 
@@ -198,7 +192,6 @@ def test_106_logs_directory_structure(h):
     world_dir = default_saves_dir(h.instance) / h.world
     instance_dir = world_dir.parent.parent
 
-    # Clear old files if any existed from previous runs
     world_old_log = world_dir / "rreturn" / "benchmark.log"
     if world_old_log.exists():
         try:
@@ -212,16 +205,13 @@ def test_106_logs_directory_structure(h):
         except Exception:
             pass
 
-    # Trigger checkpoint creation which calls append_to_rreturn_log
     h.rreturn("set")
     h.wait(4)
 
-    # 1. World-level log must be under saves/<world>/logs/rreturn/benchmark.log
     world_new_log = world_dir / "logs" / "rreturn" / "benchmark.log"
     assert world_new_log.exists(), f"Expected world log at {world_new_log}, but it was not found"
     assert not world_old_log.exists(), f"Old world log at {world_old_log} should NOT exist"
 
-    # 2. Instance-level log must be under <instance>/logs/rreturn/rreturn.log
     if (instance_dir / "logs").is_dir():
         instance_new_log = instance_dir / "logs" / "rreturn" / "rreturn.log"
         assert instance_new_log.exists(), f"Expected instance log at {instance_new_log}, but it was not found"
@@ -238,7 +228,6 @@ def test_111_settings_ui_toggles_search_and_persistence(h):
     h.rreturn("anchor clear")
     h.wait(2)
 
-    # 1. Verify keybind K opens Screen::Mod and Esc closes back to Playing
     h.raw_send("key k tap")
     h.wait(2)
     assert h.screen().get("screen") == "mod", f"Expected K keybind to open mod screen, got: {h.screen()}"
@@ -246,13 +235,11 @@ def test_111_settings_ui_toggles_search_and_persistence(h):
     h.wait(2)
     assert h.screen().get("screen") == "playing", f"Expected Esc to close mod screen, got: {h.screen()}"
 
-    # 2. Re-open via /rreturn settings (split dark settings layout)
     h.rreturn("settings")
     h.wait(2)
     assert h.screen().get("screen") == "mod", f"Expected /rreturn settings to open mod screen, got: {h.screen()}"
 
     try:
-        # Query live rendered hitboxes (resolution/GUI-scale independent)
         def ui_pt(tag):
             controls = h.rreturn("ui bounds").get("controls", {})
             assert tag in controls, f"UI control '{tag}' not visible in {sorted(controls.keys())}"
@@ -273,7 +260,6 @@ def test_111_settings_ui_toggles_search_and_persistence(h):
         assert pol_rb.get("world_weather") is False, f"Rollback world_weather not toggled: {pol_rb}"
         assert pol_sc.get("world_weather") is True, f"Scrub policy leaked from rollback toggle: {pol_sc}"
 
-        # Clear search, search player_position, toggle scrub.player_position independently
         cx, cy = ui_pt("clear_search")
         h.raw_send(f"click-at {cx} {cy}")
         h.wait(1)
@@ -288,13 +274,11 @@ def test_111_settings_ui_toggles_search_and_persistence(h):
         assert pol_sc_after.get("player_position") is False, f"Scrub player_position not toggled: {pol_sc_after}"
         assert pol_rb_after.get("player_position") is True, f"Rollback player_position unexpectedly changed: {pol_rb_after}"
 
-        # Also toggle rollback player_position OFF to verify actual F6/F7 rollback below
         rpx, rpy = ui_pt("opt.player_position")
         h.raw_send(f"click-at {rpx} {rpy}")
         h.wait(2)
         assert h.rreturn("policy get").get("player_position") is False
 
-        # 3. Switch to Players tab and pin the live player in world
         ax, ay = ui_pt("tab.players")
         h.raw_send(f"click-at {ax} {ay}")
         h.wait(2)
@@ -307,8 +291,6 @@ def test_111_settings_ui_toggles_search_and_persistence(h):
             h.wait(2)
     assert h.screen().get("screen") == "playing"
 
-    # 4. Verify per-world settings.json persisted independent rollback, scrub policies, and pinned player
-    #    without overwriting global config/rreturn.json
     cfg_path = _world_settings_path(h)
     assert cfg_path.is_file(), f"Expected persistent world settings at {cfg_path}"
     saved_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -320,7 +302,6 @@ def test_111_settings_ui_toggles_search_and_persistence(h):
     global_after = global_cfg_path.read_text(encoding="utf-8") if global_cfg_path.is_file() else None
     assert global_after == global_before, "In-world K menu edits must not overwrite global config/rreturn.json"
 
-    # 5. Functional verification: blocks rewind, while weather and player position stay untouched on F6/F7 rollback
     h.tp(0.5, 65.0, 0.5)
     h.command("weather clear")
     h.command("setblock 0 65 3 minecraft:air")
@@ -359,7 +340,6 @@ def test_111_settings_ui_toggles_search_and_persistence(h):
         f"Player position rolled back despite player_position=false: {pos_after}"
     )
 
-    # Clean up defaults for subsequent tests
     h.rreturn("policy reset")
     h.rreturn("scrub policy reset")
     h.rreturn("anchor clear")
@@ -396,8 +376,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         return controls[tag]
 
     try:
-        # 1. Open RReturn Menu on Rollback tab; bottom card / quick action buttons must be removed,
-        # and autosave mode sliders must stay hidden while auto_save=false
         h.rreturn("menu rollback")
         h.wait(2)
         assert h.screen().get("screen") == "mod"
@@ -419,7 +397,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
             f"Autosave sliders should stay hidden while auto_save is OFF: {b0['controls'].keys()}"
         )
 
-        # Toggle auto_save ON (defaults to Adaptive 2x2 grid) and switch schedule modes cleanly
         ax, ay = ui_pt("opt.auto_save")
         h.raw_send(f"click-at {ax} {ay}")
         h.wait(2)
@@ -448,7 +425,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         )
         assert "slider.fixed_interval_sec" not in b_rand["controls"], b_rand["controls"].keys()
 
-        # Verify System tab omits jump icon buttons and shows real bound hotkeys (without F8)
         sys_x, sys_y = ui_pt("tab.system")
         h.raw_send(f"click-at {sys_x} {sys_y}")
         h.wait(2)
@@ -462,13 +438,11 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         assert "anchor_menu" not in hotkeys, hotkeys
         assert hotkeys == {"scrub": "U", "save": "F6", "load": "F7", "settings_menu": "K"}, hotkeys
 
-        # Return to Rollback tab, verify newcomer inventory policy defaults to True (enabled = rollback)
         assert h.rreturn("policy get").get("reset_new_player_inventory") is True
         rb_x, rb_y = ui_pt("tab.rollback")
         h.raw_send(f"click-at {rb_x} {rb_y}")
         h.wait(2)
 
-        # Verify reset_new_player_inventory shows up via search and can be searched cleanly
         sx0, sy0 = ui_pt("search")
         h.raw_send(f"click-at {sx0} {sy0}")
         h.wait(1)
@@ -481,7 +455,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         h.wait(2)
         assert h.screen().get("screen") == "mod"
 
-        # Click quick-jump icon to Player section -> must scroll cleanly below top
         jx, jy = ui_pt("jump.rb_player")
         h.raw_send(f"click-at {jx} {jy}")
         h.wait(3)
@@ -489,7 +462,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         assert b_jump["scroll_y"] > 50.0, f"Quick-jump icon did not scroll to Player section: {b_jump}"
         assert "opt.player_position" in b_jump["controls"], b_jump["controls"]
 
-        # Click cross-tab Players icon button -> opens Master-Detail Players view directly
         px, py = ui_pt("jump.open_players")
         h.raw_send(f"click-at {px} {py}")
         h.wait(3)
@@ -503,7 +475,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         h.raw_send(f"screenshot {scratch_dir / 'menu_players.png'}")
         h.wait(1)
 
-        # 2. Set @s player_position = Deny (No) for Rollback while Global stays True
         dx, dy = ui_pt("p_rule.player_position.deny")
         h.raw_send(f"click-at {dx} {dy}")
         h.wait(2)
@@ -512,7 +483,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         assert p_info_rb["data"]["overrides"]["player_position"] is False
         assert p_info_rb["data"]["effective"]["player_position"] is False
 
-        # Also set @s player_position = Deny (No) for Scrub scope
         sx, sy = ui_pt("p_scope.scrub")
         h.raw_send(f"click-at {sx} {sy}")
         h.wait(2)
@@ -523,14 +493,12 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         p_info_sc = h.rreturn("player get @s scrub")
         assert p_info_sc["data"]["overrides"]["player_position"] is False
 
-        # Enable Scrub via Scrub tab toggle in UI!
         sc_x, sc_y = ui_pt("tab.scrub")
         h.raw_send(f"click-at {sc_x} {sc_y}")
         h.wait(2)
         tsx, tsy = ui_pt("opt.scrub_enabled")
         h.raw_send(f"click-at {tsx} {tsy}")
         h.wait(2)
-        # Turn auto_save back off before gameplay rollback checks
         rbx, rby = ui_pt("tab.rollback")
         h.raw_send(f"click-at {rbx} {rby}")
         h.wait(2)
@@ -542,7 +510,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         h.wait(2)
         assert h.screen().get("screen") == "playing"
 
-        # 3. Verify persistence in <world>/rreturn/settings.json without touching config/rreturn.json
         cfg_path = _world_settings_path(h)
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         po = cfg.get("playerOverrides", {})
@@ -553,7 +520,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         global_after = global_cfg_path.read_text(encoding="utf-8") if global_cfg_path.is_file() else None
         assert global_after == global_before, "Per-player world edits must not mutate config/rreturn.json"
 
-        # 4. Functional Rollback test: Global player_position=true, @s=Deny -> blocks & inventory rewind, @s stays at new pos!
         h.tp(0.5, 65.0, 0.5)
         h.command("clear @s")
         h.command("give @s minecraft:apple 3")
@@ -576,7 +542,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
             f"Player position rewound despite per-player Deny override: {pos_rb}"
         )
 
-        # 5. Functional Override Allow > Global False: set Global=false, @s=Allow -> @s MUST rewind!
         h.rreturn("policy set player_position false")
         h.rreturn("player set @s player_position true rollback")
         h.wait(2)
@@ -587,7 +552,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
             f"Per-player Allow override did not beat Global=false: {pos_allow}"
         )
 
-        # 6. Functional Scrub test with @s Scrub player_position = Deny: blocks rewind, @s stays!
         h.rreturn("policy reset")
         h.command("setblock 0 65 4 minecraft:air")
         h.tp(0.5, 65.0, 0.5)
@@ -605,7 +569,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
             f"Scrub rewound position despite per-player scrub Deny override: {pos_sc}"
         )
 
-        # 7. Reset per-player overrides back to Global via UI across both Rollback and Scrub scopes
         h.rreturn("menu players")
         h.wait(2)
         rbx, rby = ui_pt("p_scope.rollback")
@@ -627,7 +590,6 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         assert cfg2.get("playerOverrides", {}) == {}, f"Expected empty playerOverrides after reset: {cfg2}"
         assert cfg2.get("death_rollback") is True, cfg2
 
-        # 8. Verify F8 keybinding is completely removed and no longer cycles anchor mode
         mode_before = h.rreturn("json").get("anchor_mode")
         h.raw_send("key f8 tap")
         h.wait(3)
@@ -711,7 +673,6 @@ def test_118_mods_global_vs_world_settings(h):
         time.sleep(0.2)
 
     try:
-        # Prepare custom per-world setting in World A via K menu: enable auto_save only in World A
         h.raw_send("key k tap")
         time.sleep(0.2)
         assert h.screen().get("screen") == "mod", f"Expected mod screen after K, got: {h.screen()}"
@@ -734,7 +695,6 @@ def test_118_mods_global_vs_world_settings(h):
         world_a_before = json.loads(world_a_cfg_path.read_text(encoding="utf-8"))
         assert world_a_before["autosave"]["auto_save"] is True, world_a_before
 
-        # 1. Pause/Options -> Mods -> Config opens custom dark RReturn Global menu (NOT vanilla Page::NativeMod)
         h.raw_send("options mods")
         time.sleep(0.2)
         assert h.screen().get("screen") == "options", f"Expected options screen, got: {h.screen()}"
@@ -749,7 +709,6 @@ def test_118_mods_global_vs_world_settings(h):
             assert forbidden not in bg["controls"], f"Players link '{forbidden}' must be hidden in Global mode"
         assert not any(k.startswith("jump.per_player.") for k in bg["controls"]), bg["controls"].keys()
 
-        # Verify Scrub tab in Global mode also hides per-player links
         sx, sy = ui_pt("tab.scrub")
         h.raw_send(f"click-at {sx} {sy}")
         time.sleep(0.15)
@@ -777,7 +736,6 @@ def test_118_mods_global_vs_world_settings(h):
         h.raw_send(f"screenshot {scratch_dir / 'global_mods_menu.png'}")
         time.sleep(0.15)
 
-        # Global changes must persist to config/rreturn.json and leave active World A completely untouched
         assert global_cfg_path.is_file(), f"Expected global settings at {global_cfg_path}"
         g_cfg = json.loads(global_cfg_path.read_text(encoding="utf-8"))
         assert g_cfg["death_rollback"] is False, g_cfg
@@ -792,7 +750,6 @@ def test_118_mods_global_vs_world_settings(h):
         assert h.rreturn("policy get").get("blocks") is True, "Global edit leaked blocks policy into live world"
         assert json.loads(world_a_cfg_path.read_text(encoding="utf-8")) == world_a_before
 
-        # Esc closes Global modal back to Mods screen, then Esc steps out via Main Options -> Paused -> Playing
         h.raw_send("key esc tap")
         time.sleep(0.2)
         bg_closed = ui_bounds()
@@ -810,7 +767,6 @@ def test_118_mods_global_vs_world_settings(h):
                 break
         assert h.screen().get("screen") == "playing", f"Expected playing after exiting Mods, got: {h.screen()}"
 
-        # 2. Brand-new World B must inherit Global defaults on first load
         world_b = f"rreturn_e2e_cfg_b_{int(time.time())}"
         h.open_world(world_b, seed=54321)
         live_b = h.rreturn("json")
@@ -821,7 +777,6 @@ def test_118_mods_global_vs_world_settings(h):
         world_b_cfg_path = _world_settings_path(h)
         assert world_b_cfg_path.is_file(), f"Expected frozen world settings at {world_b_cfg_path}"
 
-        # 3. Existing World A retains its own per-world settings when reopened
         h.open_world(orig_world, seed=12345)
         live_a2 = h.rreturn("json")
         assert live_a2.get("death_rollback") is True, f"Existing World A mutated by Global/World B: {live_a2}"
@@ -829,7 +784,6 @@ def test_118_mods_global_vs_world_settings(h):
         assert live_a2.get("auto_save") is True, f"Existing World A lost its auto_save=true: {live_a2}"
         assert h.rreturn("policy get").get("blocks") is True, "Existing World A lost blocks=true"
 
-        # 4. Title Screen -> Mods -> Config opens Global menu and closes cleanly via Close button
         assert h.exit_to_title(), "Failed to exit to title screen"
         title_btns = h.screen().get("buttons", [])
         mods_btn = next((b for b in title_btns if b.get("label") in ("Mods", "Mods...", "Моды")), None)
@@ -845,7 +799,6 @@ def test_118_mods_global_vs_world_settings(h):
         h.raw_send(f"screenshot {scratch_dir / 'global_title_mods_menu.png'}")
         time.sleep(0.15)
 
-        # Reset toggled global flags back to defaults inside Global UI on Title screen using cached hit coords
         dx, dy = rb_pts["opt.death_rollback"]
         h.raw_send(f"click-at {dx} {dy}")
         time.sleep(0.15)
@@ -935,13 +888,11 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
         return controls[tag]
 
     try:
-        # 1. save_on_boss_defeat defaults to False in a fresh world
         st_json = h.rreturn("json")
         assert st_json.get("save_on_boss_defeat") is False, (
             f"Expected save_on_boss_defeat to default to False: {st_json}"
         )
 
-        # 2. Check localization polish in both lang files
         root = Path(__file__).resolve().parents[2]
         for lang_name in ("ru_ru.json", "en_us.json"):
             lang_data = json.loads((root / "assets/rreturn/lang" / lang_name).read_text(encoding="utf-8"))
@@ -959,7 +910,6 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
                 f"Expected concise ender chest desc without '27' in {lang_name}: {ec_desc}"
             )
 
-        # 3. Players tab in K menu exposes 3 modes (Manual/Everyone/Rotating) & resolved player head icons
         h.raw_send("key k tap")
         h.wait(2)
         px, py = ui_pt("tab.players")
@@ -978,7 +928,6 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
             f"Missing resolved head sprite for selected player {sel_uuid}: {heads}"
         )
 
-        # Clicking each of the 3 mode buttons switches cleanly
         for seg, expected_mode in (
             ("anchor.mode.everyone", "everyone"),
             ("anchor.mode.rotating", "rotating"),
@@ -991,7 +940,6 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
                 f"Clicking {seg} did not set {expected_mode}: {h.rreturn('json')}"
             )
 
-        # Legacy CLI aliases fixed/multi map cleanly to manual
         h.rreturn("anchor mode fixed")
         assert h.rreturn("json").get("anchor_mode") == "manual"
         h.rreturn("anchor mode multi")
@@ -999,7 +947,6 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
         h.raw_send("key esc tap")
         h.wait(2)
 
-        # 4. Global modal has no global_badge and renders concise gray subtitle for new worlds
         h.raw_send("options mods")
         h.wait(2)
         btns = h.screen().get("buttons", [])

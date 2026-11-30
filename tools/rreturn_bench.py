@@ -9,9 +9,7 @@ from tools.rreturn_harness import RReturnHarness, default_saves_dir, purge_test_
 
 
 def print_banner(title):
-    print("\n" + "=" * 65)
-    print(f" 🔥 {title}")
-    print("=" * 65)
+    print(f"\n--- {title} ---")
 
 
 def print_benchmark_breakdown(bench_data, label):
@@ -30,14 +28,14 @@ def print_benchmark_breakdown(bench_data, label):
     p_player = (player / total * 100.0) if total > 0 else 0.0
     p_globals = (globals_ms / total * 100.0) if total > 0 else 0.0
 
-    print(f"\n📊 [{label}] Иерархия времени отката (Total: {total:.2f} ms):")
+    print(f"\n[{label}] Иерархия времени отката (Total: {total:.2f} ms):")
     if hydrate > 0.0:
-        print(f"  ├── 💾 Гидрация с диска (hydrate):     {hydrate:7.2f} ms ({p_hydrate:5.1f}%)")
-    print(f"  ├── 🧱 Блоки и чанки (apply_diff):     {blocks:7.2f} ms ({p_blocks:5.1f}%)")
-    print(f"  ├── 🐾 Сущности и мобы (entities):     {entities:7.2f} ms ({p_entities:5.1f}%)")
-    print(f"  ├── 📦 Блок-сущности и тайлы (BE):     {containers:7.2f} ms ({p_containers:5.1f}%)")
-    print(f"  ├── 👤 Игрок и сеть (player_sync):     {player:7.2f} ms ({p_player:5.1f}%)")
-    print(f"  └── 🌍 Глобалы, диск и погода:         {globals_ms:7.2f} ms ({p_globals:5.1f}%)")
+        print(f"  |-- Гидрация с диска (hydrate):     {hydrate:7.2f} ms ({p_hydrate:5.1f}%)")
+    print(f"  |-- Блоки и чанки (apply_diff):     {blocks:7.2f} ms ({p_blocks:5.1f}%)")
+    print(f"  |-- Сущности и мобы (entities):     {entities:7.2f} ms ({p_entities:5.1f}%)")
+    print(f"  |-- Блок-сущности и тайлы (BE):     {containers:7.2f} ms ({p_containers:5.1f}%)")
+    print(f"  |-- Игрок и сеть (player_sync):     {player:7.2f} ms ({p_player:5.1f}%)")
+    print(f"  +-- Глобалы, диск и погода:         {globals_ms:7.2f} ms ({p_globals:5.1f}%)")
 
 
 def bench_100k_blocks(h):
@@ -66,8 +64,8 @@ def bench_100k_blocks(h):
 
     bench_json = h.rreturn("json").get("last_benchmark", {})
     print_benchmark_breakdown(bench_json, "100K Blocks Rollback")
-    print(f"  ⚡ Команда /fill: {fill_res.get('chat', [''])[0]} за {fill_ms:.2f} ms")
-    print(f"  ⚡ Внешнее время отклика (Harness Wall Time): {wall_ms:.2f} ms")
+    print(f"  Команда /fill: {fill_res.get('chat', [''])[0]} за {fill_ms:.2f} ms")
+    print(f"  Внешнее время отклика (Harness Wall Time): {wall_ms:.2f} ms")
 
     h.command("fill 2975 65 2975 3025 105 3025 minecraft:air")
     h.wait(4)
@@ -103,9 +101,9 @@ def bench_200_mobs(h):
 
     bench_json = h.rreturn("json").get("last_benchmark", {})
     print_benchmark_breakdown(bench_json, "200 Mobs AI Purge")
-    print(f"  ⚡ Заспавнено мобов: {mobs_before} (время спавна: {summon_ms:.2f} ms)")
-    print(f"  ⚡ Мобы после отката: {mobs_after} (все мобы будущего аннулированы)")
-    print(f"  ⚡ Внешнее время отклика (Harness Wall Time): {wall_ms:.2f} ms")
+    print(f"  Заспавнено мобов: {mobs_before} (время спавна: {summon_ms:.2f} ms)")
+    print(f"  Мобы после отката: {mobs_after} (все мобы будущего аннулированы)")
+    print(f"  Внешнее время отклика (Harness Wall Time): {wall_ms:.2f} ms")
 
     h.command("kill @e[type=!player,distance=..64]")
     h.wait(4)
@@ -133,7 +131,7 @@ def bench_tnt_explosion(h):
 
     bench_json = h.rreturn("json").get("last_benchmark", {})
     print_benchmark_breakdown(bench_json, "100 TNT Detonation")
-    print(f"  ⚡ Восстановление после взрывной волны завершено за {wall_ms:.2f} ms")
+    print(f"  Восстановление после взрывной волны завершено за {wall_ms:.2f} ms")
     h.command("fill 4995 64 4995 5005 75 5005 minecraft:air")
     h.wait(4)
 
@@ -155,10 +153,10 @@ def bench_rapid_fire(h):
         h.wait(3)
 
     avg_t = sum(times) / len(times)
-    print(f"\n📊 [Rapid-Fire 5x] Замеры задержки по циклам:")
+    print(f"\n[Rapid-Fire 5x] Замеры задержки по циклам:")
     for i, t in enumerate(times, 1):
-        print(f"  • Цикл #{i}: {t:.2f} ms")
-    print(f"  🏆 Среднее время отклика: {avg_t:.2f} ms (стабильность 100%)")
+        print(f"  - Цикл {i}: {t:.2f} ms")
+    print(f"  Среднее время отклика: {avg_t:.2f} ms (стабильность 100%)")
 
 
 def bench_cold_disk_checkpoint(h):
@@ -227,12 +225,12 @@ def bench_cold_disk_checkpoint(h):
     bench_json = h.rreturn("json").get("last_benchmark") or {}
     print_benchmark_breakdown(bench_json, "Cold Disk Checkpoint Load")
     print(
-        f"  💾 Save: wall {save_wall_ms:.2f} ms | total {save_bench.get('total_ms', 0.0):.2f} ms "
+        f"  Save: wall {save_wall_ms:.2f} ms | total {save_bench.get('total_ms', 0.0):.2f} ms "
         f"| flush {save_bench.get('flush_ms', 0.0):.2f} ms | disk_write {save_bench.get('disk_write_ms', 0.0):.2f} ms "
         f"(chunks={save_bench.get('chunks', 0)}, mobs={save_bench.get('mobs', 0)})"
     )
-    print(f"  📁 Размер метаданных: {meta_total_bytes / 1024.0:.1f} KB ({', '.join(size_parts)})")
-    print(f"  ⚡ Холодный Load Wall Time: {load_wall_ms:.2f} ms")
+    print(f"  Размер метаданных: {meta_total_bytes / 1024.0:.1f} KB ({', '.join(size_parts)})")
+    print(f"  Холодный Load Wall Time: {load_wall_ms:.2f} ms")
 
     h.rreturn("slot select default")
     h.rreturn(f"slot delete {slot}")
@@ -260,7 +258,7 @@ def main():
 
         print_banner("ИТОГОВЫЙ ОТЧЕТ СЕРВЕРА")
         tick_res = h.command("tick query")
-        print("📈 Метрики тиков сервера:")
+        print("Метрики тиков сервера:")
         for line in tick_res.get("chat", []):
             print(f"   {line}")
 
@@ -268,8 +266,7 @@ def main():
         renderer = st.get("renderer", {})
         fps = st.get("fps", 0)
         vram_mb = renderer.get("gpu_allocated_bytes", 0) / (1024 * 1024)
-        print(f"\n🎮 Клиент рендера: FPS: {fps:.1f} | GPU VRAM: {vram_mb:.2f} MB")
-        print("=" * 65)
+        print(f"\nКлиент рендера: FPS: {fps:.1f} | GPU VRAM: {vram_mb:.2f} MB")
     finally:
         h.cleanup_worlds()
         if h.launched_new_process:

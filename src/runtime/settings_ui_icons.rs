@@ -146,7 +146,6 @@ impl<C: UiCanvas> VecCtx<'_, C> {
     }
 }
 
-/// Crisp geometric `fill_quad` fallback before `.hmod` picture assets mount on startup.
 fn draw_vector_fallback<C: UiCanvas>(vc: &mut VecCtx<'_, C>, icon: UiIcon) {
     match icon {
         UiIcon::RReturnLogo => {

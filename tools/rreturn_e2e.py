@@ -496,12 +496,10 @@ def main():
     workers = max(1, min(args.workers, len(selected)))
     fresh_worlds = not args.in_place
     use_default_socket = bool(args.attach_live)
-    print("\n=======================================================")
     print(
-        f"   RReturn Modular E2E Suite ({len(selected)} tests, workers={workers}, "
+        f"\n[RReturn E2E] Running {len(selected)} tests (workers={workers}, "
         f"isolated={not use_default_socket}, fresh_worlds={fresh_worlds})"
     )
-    print("=======================================================")
 
     total_start = time.time()
     if workers == 1:
@@ -537,11 +535,10 @@ def main():
     passed = sum(r.passed for r in runners)
     failed = sum(r.failed for r in runners)
 
-    print("\n=======================================================")
     print(
-        f" Total: {passed + failed} | Passed: \033[92m{passed}\033[0m | Failed: \033[91m{failed}\033[0m | Time: {total_duration:.2f}s"
+        f"\n[RReturn E2E] Total: {passed + failed} | Passed: \033[92m{passed}\033[0m | "
+        f"Failed: \033[91m{failed}\033[0m | Time: {total_duration:.2f}s"
     )
-    print("=======================================================")
 
     if failed > 0:
         sys.exit(1)

@@ -185,11 +185,9 @@ def test_44_disk_checkpoint_singleplayer_uuid_fallback(h):
     raw[48 : 48 + core_len] = core
     cp_file.write_bytes(bytes(raw))
 
-    # Очищаем память, заставляя мод гидрировать снапшот с изменённым UUID с диска
     h.rreturn("purge_memory")
     h.wait(3)
 
-    # Перемещаемся в другое место и наносим урон
     h.tp(600.5, 65.0, 600.5)
     h.command("damage @s 10 minecraft:generic")
     for _ in range(10):
@@ -201,7 +199,6 @@ def test_44_disk_checkpoint_singleplayer_uuid_fallback(h):
     assert abs(p_moved["position"][0] - 600.5) < 2.0, "Player did not move"
     assert p_moved["health"] < hp_saved, f"Player did not take damage: {p_moved['health']}"
 
-    # Выполняем откат с диска
     h.rreturn("load")
     h.wait(8)
 
@@ -230,7 +227,6 @@ def test_124_disk_checkpoint_reopen_entity_type_client_sync(h):
         h.tp(0.5, 65.0, -3.0)
         h.command("fill -6 64 -6 10 64 10 minecraft:stone")
         h.command("fill -6 65 -6 10 72 10 minecraft:air")
-        # Clear all ambient mobs, then reopen once so game.next_entity resets to 1 before F6
         h.command("kill @e[type=!player]")
         h.command("kill @e[type=!player]")
         h.wait(4)
@@ -244,7 +240,6 @@ def test_124_disk_checkpoint_reopen_entity_type_client_sync(h):
                 if e.get("kind") == "mob"
             ]
 
-        # Spawn 3 sheep + 1 pig -> low IDs starting right after player ID
         for i in range(3):
             h.command(f"summon minecraft:sheep {1.5 + i} 65.0 2.5 {{NoAI:1b,Tags:['t124_saved']}}")
         h.command("summon minecraft:pig 4.5 65.0 2.5 {NoAI:1b,Tags:['t124_saved']}")
@@ -258,7 +253,6 @@ def test_124_disk_checkpoint_reopen_entity_type_client_sync(h):
         saved_ids = {int(e["id"]) for e in saved_mobs if e.get("type") in ("minecraft:sheep", "minecraft:pig")}
         max_saved_id = max(saved_ids)
 
-        # F6 checkpoint + same-session F7 check
         h.rreturn("set")
         h.wait(4)
         h.rreturn("load")
@@ -268,8 +262,6 @@ def test_124_disk_checkpoint_reopen_entity_type_client_sync(h):
             f"Same-session F7 broke sheep+pig on client: {same_types}"
         )
 
-        # Replace sheep+pig with enough chickens + zombies before exiting
-        # so reopening assigns colliding entity IDs (covering saved_ids) to chickens & zombies!
         h.command("kill @e[type=!player]")
         h.command("kill @e[type=!player]")
         h.wait(4)
@@ -287,7 +279,6 @@ def test_124_disk_checkpoint_reopen_entity_type_client_sync(h):
             f"Client did not receive replacement chicken+zombie: {rep_mobs}"
         )
 
-        # Exit and reopen the world cleanly (fresh Server hub, replacement chickens+zombies take overlapping IDs)
         assert h.exit_to_title(timeout=30), "Failed to exit world to title"
         h.open_world(w_ent, seed=12345, mode="creative")
         h.wait(8)
@@ -299,15 +290,12 @@ def test_124_disk_checkpoint_reopen_entity_type_client_sync(h):
             f"Test setup failed to force full ID collision! saved_ids={sorted(saved_ids)}, reopen_ids={sorted(reopen_ids)}"
         )
 
-        # Now press F7 after reopen -> disk hydration + client entity sync
         h.rreturn("load")
         h.wait(10)
 
-        # Server must hold the restored sheep & pig
         assert h.has_entity("@e[type=minecraft:sheep,tag=t124_saved]"), "Server missing restored sheep"
         assert h.has_entity("@e[type=minecraft:pig,tag=t124_saved]"), "Server missing restored pig"
 
-        # Client must visually show sheep + pig, NEVER stale chicken + zombie!
         client_mobs = _client_nearby_mobs()
         client_types = [e.get("type") for e in client_mobs]
         client_remote = h.status().get("server", {}).get("entities", {})
@@ -318,7 +306,6 @@ def test_124_disk_checkpoint_reopen_entity_type_client_sync(h):
             f"Client kept chicken/zombie species after reopen F7! saved_mobs={saved_mobs}, reopen_mobs={reopen_mobs}, after_mobs={client_mobs}, remote={client_remote}"
         )
 
-        # Also test direct disk hydration after purge_memory in the same running session
         h.command("kill @e[type=!player]")
         h.command("summon minecraft:chicken 1.5 65.0 2.5 {NoAI:1b,Tags:['t124_purge_chk']}")
         h.command("summon minecraft:zombie 4.5 65.0 2.5 {NoAI:1b,Tags:['t124_purge_chk']}")

@@ -25,7 +25,6 @@ fn advance_trader_tick_delay(spawner: &mut Spawner, target_tick_delay: i32) {
     }
 }
 
-/// Extension helpers to inspect and deterministically restore `creatures.trader` state.
 pub trait WanderingTraderExt {
     fn rreturn_should_tick_trader(&self) -> bool;
     fn rreturn_restore_trader_disk(&mut self, tick_delay: i32);
@@ -65,8 +64,6 @@ impl WanderingTraderExt for Game<'_> {
         if let Some(raw) = effective {
             let (spawn_delay, chance) = extract_trader_pair(Some(raw));
             if dirty && spawn_delay > 0 && spawn_delay <= 22800 {
-                // Reloading with spawn_delay + 1200 and stepping 1200 dues restores the
-                // exact internal `dirty = true` flag cleanly via public APIs.
                 let pre = build_trader_data(spawn_delay + 1200, chance);
                 self.creatures.trader.load(Some(&pre));
                 for _ in 0..1200 {

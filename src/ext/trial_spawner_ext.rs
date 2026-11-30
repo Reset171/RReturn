@@ -1,6 +1,5 @@
 use super::*;
 
-/// Extension helper to run `tick_trial_spawner` with deterministic UUID allocation.
 pub trait TrialSpawnerDetExt {
     fn rreturn_det_tick_trial_spawner(&mut self, key: (i32, i32, i32)) -> Option<Result<()>>;
 }

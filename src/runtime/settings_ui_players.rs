@@ -118,7 +118,6 @@ fn draw_anchor_bar<C: UiCanvas>(
     if y + card_h >= ly - 4.0 && y <= ly + lh + 4.0 {
         draw_rounded_rect(canvas, draw, [x, y, w, card_h], 8.0, UI_CARD_BG);
 
-        // Row 1: Anchor mode label + segmented dock on right
         let dock_w = if w < 330.0 { 146.0 } else { (w * 0.48).clamp(160.0, 224.0) };
         let dock = [x + w - dock_w - 10.0, y + 5.0, dock_w, 18.0];
         let tmax = (dock[0] - x - 18.0).max(30.0);
@@ -140,7 +139,6 @@ fn draw_anchor_bar<C: UiCanvas>(
             push_clipped_region(regions, list_bounds, HitRegion { tag: format!("anchor.mode.{}", m.id()), rect: sr, action: HitAction::SetAnchorMode(m) });
         }
 
-        // Row 2: Death rollback cooldown + optional rotation interval
         let ry = y + mode_row_h;
         canvas.fill(draw, [x + 12.0, ry, w - 24.0, 1.0], UI_DIVIDER);
         let cd_spec = SliderSpec {
@@ -355,7 +353,6 @@ fn draw_player_rules_column<C: UiCanvas>(
         draw_rounded_rect(canvas, draw, [x, y, w, total_h], 8.0, UI_CARD_BG);
     }
 
-    // Compact Scope switcher + batch pills on single header bar
     if y + hdr_card_h >= ly - 2.0 && y <= ly + lh + 2.0 {
         let deny_lbl = tr("rreturn.ui.disable_all");
         let allow_lbl = tr("rreturn.ui.enable_all");

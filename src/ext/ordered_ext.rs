@@ -8,13 +8,9 @@ pub struct OrderedStateSnapshot {
     pub announced: JoinSeq,
 }
 
-/// Extension helpers to snapshot and restore entity tick-restart order (`OrderedTicks`).
 pub trait OrderedExt {
-    /// Captures the active dimension's `OrderedTicks` restart/order state.
     fn rreturn_capture_ordered_state(&self) -> OrderedStateSnapshot;
-    /// Restores the active dimension's `OrderedTicks` restart/order state cleanly.
     fn rreturn_restore_ordered_state(&mut self, snap: &OrderedStateSnapshot);
-    /// Clears stale `TickRestarts` and per-tick `OrderedTicks` progress across rollback.
     fn rreturn_clear_ordered_restarts(&mut self);
 }
 

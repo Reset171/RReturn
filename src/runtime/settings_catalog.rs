@@ -207,7 +207,6 @@ pub const PLAYER_OVERRIDE_SPECS: &[(&str, &str, &str)] = &[
 ];
 
 pub const SETTINGS_CATALOG: &[SettingEntry] = &[
-    // Rollback Autosave & Timing (13)
     opt_b("death_rollback", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.death_rollback", "rreturn.ui.opt.death_rollback.desc"),
     opt_b("auto_save", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.auto_save", "rreturn.ui.opt.auto_save.desc"),
     opt_b("adaptive_mode", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.adaptive_mode", "rreturn.ui.opt.adaptive_mode.desc"),
@@ -221,18 +220,15 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_s("relax_time_sec", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.relax_time_sec", "rreturn.ui.opt.relax_time_sec.desc", 1, 30, 1, SliderUnit::Sec),
     opt_s("post_combat_save_pct", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.post_combat_save_pct", "rreturn.ui.opt.post_combat_save_pct.desc", 0, 100, 5, SliderUnit::Pct),
     opt_s("rollback_cooldown_sec", UiTab::Players, UiGroup::RbAuto, "rreturn.ui.opt.rollback_cooldown_sec", "rreturn.ui.opt.rollback_cooldown_sec.desc", 0, 60, 1, SliderUnit::Sec),
-    // Rollback World (6)
     opt_b("blocks", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[0].1, POLICY_SPECS[0].2),
     opt_b("biomes", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[1].1, POLICY_SPECS[1].2),
     opt_b("block_entities", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[2].1, POLICY_SPECS[2].2),
     opt_b("block_ticks", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[3].1, POLICY_SPECS[3].2),
     opt_b("fluid_ticks", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[4].1, POLICY_SPECS[4].2),
     opt_b("block_events", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[5].1, POLICY_SPECS[5].2),
-    // Rollback Entities (3)
     opt_b("entities_presence", UiTab::Rollback, UiGroup::RbEntities, POLICY_SPECS[6].1, POLICY_SPECS[6].2),
     opt_b("dropped_items", UiTab::Rollback, UiGroup::RbEntities, POLICY_SPECS[7].1, POLICY_SPECS[7].2),
     opt_b("experience_orbs", UiTab::Rollback, UiGroup::RbEntities, POLICY_SPECS[8].1, POLICY_SPECS[8].2),
-    // Rollback Player (14)
     opt_b("player_position", UiTab::Rollback, UiGroup::RbPlayer, POLICY_SPECS[9].1, POLICY_SPECS[9].2),
     opt_b("player_motion", UiTab::Rollback, UiGroup::RbPlayer, POLICY_SPECS[10].1, POLICY_SPECS[10].2),
     opt_b("player_health", UiTab::Rollback, UiGroup::RbPlayer, POLICY_SPECS[11].1, POLICY_SPECS[11].2),
@@ -247,7 +243,6 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_b("player_spawn_point", UiTab::Rollback, UiGroup::RbPlayer, POLICY_SPECS[20].1, POLICY_SPECS[20].2),
     opt_b("player_stats", UiTab::Rollback, UiGroup::RbPlayer, POLICY_SPECS[21].1, POLICY_SPECS[21].2),
     opt_b("reset_new_player_inventory", UiTab::Rollback, UiGroup::RbPlayer, POLICY_SPECS[22].1, POLICY_SPECS[22].2),
-    // Rollback Rules (12)
     opt_b("world_time", UiTab::Rollback, UiGroup::RbRules, POLICY_SPECS[23].1, POLICY_SPECS[23].2),
     opt_b("world_weather", UiTab::Rollback, UiGroup::RbRules, POLICY_SPECS[24].1, POLICY_SPECS[24].2),
     opt_b("world_raids", UiTab::Rollback, UiGroup::RbRules, POLICY_SPECS[25].1, POLICY_SPECS[25].2),
@@ -260,25 +255,20 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_b("server_forced_chunks", UiTab::Rollback, UiGroup::RbRules, POLICY_SPECS[32].1, POLICY_SPECS[32].2),
     opt_b("server_world_border", UiTab::Rollback, UiGroup::RbRules, POLICY_SPECS[33].1, POLICY_SPECS[33].2),
     opt_b("server_game_rules", UiTab::Rollback, UiGroup::RbRules, POLICY_SPECS[34].1, POLICY_SPECS[34].2),
-
-    // Scrub Own Behavior Settings (5)
     opt_b("scrub_enabled", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_enabled", "rreturn.ui.opt.scrub_enabled.desc"),
     opt_b("scrub_reverse_audio", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_reverse_audio", "rreturn.ui.opt.scrub_reverse_audio.desc"),
     opt_b("scrub_show_hud", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_show_hud", "rreturn.ui.opt.scrub_show_hud.desc"),
     opt_s("scrub_history_seconds", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_history_seconds", "rreturn.ui.opt.scrub_history_seconds.desc", 30, 1200, 30, SliderUnit::Sec),
     opt_s("scrub_wheel_sensitivity", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_wheel_sensitivity", "rreturn.ui.opt.scrub_wheel_sensitivity.desc", 5, 40, 1, SliderUnit::TenthsX),
-    // Scrub World (6)
     opt_b("scrub.blocks", UiTab::Scrub, UiGroup::ScrubWorld, POLICY_SPECS[0].1, POLICY_SPECS[0].2),
     opt_b("scrub.biomes", UiTab::Scrub, UiGroup::ScrubWorld, POLICY_SPECS[1].1, POLICY_SPECS[1].2),
     opt_b("scrub.block_entities", UiTab::Scrub, UiGroup::ScrubWorld, POLICY_SPECS[2].1, POLICY_SPECS[2].2),
     opt_b("scrub.block_ticks", UiTab::Scrub, UiGroup::ScrubWorld, POLICY_SPECS[3].1, POLICY_SPECS[3].2),
     opt_b("scrub.fluid_ticks", UiTab::Scrub, UiGroup::ScrubWorld, POLICY_SPECS[4].1, POLICY_SPECS[4].2),
     opt_b("scrub.block_events", UiTab::Scrub, UiGroup::ScrubWorld, POLICY_SPECS[5].1, POLICY_SPECS[5].2),
-    // Scrub Entities (3)
     opt_b("scrub.entities_presence", UiTab::Scrub, UiGroup::ScrubEntities, POLICY_SPECS[6].1, POLICY_SPECS[6].2),
     opt_b("scrub.dropped_items", UiTab::Scrub, UiGroup::ScrubEntities, POLICY_SPECS[7].1, POLICY_SPECS[7].2),
     opt_b("scrub.experience_orbs", UiTab::Scrub, UiGroup::ScrubEntities, POLICY_SPECS[8].1, POLICY_SPECS[8].2),
-    // Scrub Player (14)
     opt_b("scrub.player_position", UiTab::Scrub, UiGroup::ScrubPlayer, POLICY_SPECS[9].1, POLICY_SPECS[9].2),
     opt_b("scrub.player_motion", UiTab::Scrub, UiGroup::ScrubPlayer, POLICY_SPECS[10].1, POLICY_SPECS[10].2),
     opt_b("scrub.player_health", UiTab::Scrub, UiGroup::ScrubPlayer, POLICY_SPECS[11].1, POLICY_SPECS[11].2),
@@ -293,7 +283,6 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_b("scrub.player_spawn_point", UiTab::Scrub, UiGroup::ScrubPlayer, POLICY_SPECS[20].1, POLICY_SPECS[20].2),
     opt_b("scrub.player_stats", UiTab::Scrub, UiGroup::ScrubPlayer, POLICY_SPECS[21].1, POLICY_SPECS[21].2),
     opt_b("scrub.reset_new_player_inventory", UiTab::Scrub, UiGroup::ScrubPlayer, POLICY_SPECS[22].1, POLICY_SPECS[22].2),
-    // Scrub Rules (12)
     opt_b("scrub.world_time", UiTab::Scrub, UiGroup::ScrubRules, POLICY_SPECS[23].1, POLICY_SPECS[23].2),
     opt_b("scrub.world_weather", UiTab::Scrub, UiGroup::ScrubRules, POLICY_SPECS[24].1, POLICY_SPECS[24].2),
     opt_b("scrub.world_raids", UiTab::Scrub, UiGroup::ScrubRules, POLICY_SPECS[25].1, POLICY_SPECS[25].2),
@@ -306,8 +295,6 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_b("scrub.server_forced_chunks", UiTab::Scrub, UiGroup::ScrubRules, POLICY_SPECS[32].1, POLICY_SPECS[32].2),
     opt_b("scrub.server_world_border", UiTab::Scrub, UiGroup::ScrubRules, POLICY_SPECS[33].1, POLICY_SPECS[33].2),
     opt_b("scrub.server_game_rules", UiTab::Scrub, UiGroup::ScrubRules, POLICY_SPECS[34].1, POLICY_SPECS[34].2),
-
-    // System & Diagnostics (3)
     opt_b("f3_loop_hitboxes", UiTab::System, UiGroup::SysDiag, "rreturn.ui.opt.f3_loop_hitboxes", "rreturn.ui.opt.f3_loop_hitboxes.desc"),
     opt_b("logs", UiTab::System, UiGroup::SysDiag, "rreturn.ui.opt.logs", "rreturn.ui.opt.logs.desc"),
     opt_b("dev_mode", UiTab::System, UiGroup::SysDiag, "rreturn.ui.opt.dev_mode", "rreturn.ui.opt.dev_mode.desc"),

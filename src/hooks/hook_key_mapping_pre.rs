@@ -6,8 +6,6 @@ fn hook_key_mapping_pre(
 ) {
     let _ = game;
     if pressed && crate::game::autosave::rreturn::is_scrubbing() {
-        // Block gameplay actions that mutate inventory, combat, or containers,
-        // plus chat/command keys, without blocking navigation, Esc, Enter, or scrub keys.
         let block = mapping.starts_with("key.hotbar.")
             || matches!(
                 mapping,

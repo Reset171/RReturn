@@ -196,14 +196,11 @@ def test_130_mass_tnt_fill_11x11_chain_determinism(h):
             f"Expected 121 TNT blocks from /fill ~ ~ ~ ~10 ~ ~10 minecraft:tnt, got {init_vol['counts_high']}"
         )
 
-        # Freeze at exact tick before ignition so every run starts from identical server tick & RNG stream,
-        # then let the live explosion cascade finish unfrozen!
         h.command("tick freeze")
         h.wait(2)
         h.rreturn("save tnt11_base")
         h.wait(2)
 
-        # Run 1: baseline forward explosion
         run1 = _run_tnt11_chain_and_capture(h, "run1_baseline")
         init_stone = init_vol["counts_low"].get("minecraft:stone", 0) + init_vol["counts_high"].get("minecraft:stone", 0)
         final_stone = run1["final_blocks"]["counts_low"].get("minecraft:stone", 0) + run1["final_blocks"]["counts_high"].get("minecraft:stone", 0)
@@ -211,13 +208,11 @@ def test_130_mass_tnt_fill_11x11_chain_determinism(h):
             f"11x11 TNT sheet did not carve expected stone crater: before={init_stone}, after={final_stone}"
         )
 
-        # Run 2: RAM F7 rollback -> full replay
         h.rreturn("load tnt11_base")
         h.wait(2)
         run2 = _run_tnt11_chain_and_capture(h, "run2_ram_load")
         _assert_run_matches("RAM load", run2, run1)
 
-        # Run 3: Disk rollback after purge_memory -> full replay
         h.rreturn("purge_memory")
         h.wait(2)
         h.rreturn("load tnt11_base")
@@ -225,7 +220,6 @@ def test_130_mass_tnt_fill_11x11_chain_determinism(h):
         run3 = _run_tnt11_chain_and_capture(h, "run3_disk_load")
         _assert_run_matches("Disk load", run3, run1)
 
-        # Run 4: Scrub mid-explosion back BEFORE ignition, commit, then ignite again!
         h.rreturn("load tnt11_base")
         h.wait(2)
         h.rreturn("scrub on")

@@ -24,7 +24,6 @@ def deploy_to_instance(
         else:
             targets.append(data_home / "horizon" / "instances" / instance / "horizon-native-mods")
     else:
-        # Check launcher's selected instance or default to global
         selected_dir = None
         try:
             out = subprocess.check_output(
@@ -47,7 +46,6 @@ def deploy_to_instance(
     deployed: list[Path] = []
     for d in targets:
         d.mkdir(parents=True, exist_ok=True)
-        # Clean retired formats and old versions
         for old in d.glob(f"{mod_id}*.hnmod"):
             try:
                 old.unlink()
@@ -91,7 +89,6 @@ def build_package(
     if not native_cfg:
         raise ValueError("Missing [native] section in horizon-mod.toml")
 
-    # Read native pins directly from horizon-mod.toml (Single Source of Truth)
     game_pin = native_cfg.get("game")
     horizon_pin = native_cfg.get("horizon")
     if not game_pin:
@@ -108,11 +105,9 @@ def build_package(
 
     files: dict[str, bytes] = {}
 
-    # Root files
     files["horizon-mod.toml"] = manifest_path.read_bytes()
     cargo_text = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
     if "horizon-mod-api" not in cargo_text:
-        # Launcher requires horizon-mod-api in native mod Cargo.toml
         if "[dependencies]" in cargo_text:
             cargo_text = cargo_text.replace(
                 "[dependencies]",
@@ -131,7 +126,6 @@ def build_package(
     if icon_path.is_file():
         files["icon.png"] = icon_path.read_bytes()
 
-    # Source files under src/
     src_dir = ROOT / "src"
     for path in sorted(src_dir.rglob("*")):
         if not path.is_file():
@@ -143,7 +137,6 @@ def build_package(
             continue
         files[rel] = path.read_bytes()
 
-    # Assets & data
     for dname in ("assets", "data"):
         dpath = ROOT / dname
         if dpath.is_dir():
@@ -289,13 +282,11 @@ impl mod_api::Hooks for Mod {
 """
             files["src/lib.rs"] = lib_text.encode("utf-8")
 
-    # Validate against forbidden paths
     for name in files:
         first = name.split("/")[0]
         if first in ("horizon-native.json", "horizon-mixin.toml", "mixins", "native", "rust"):
             raise ValueError(f"Disallowed path inside package: {name}")
 
-    # Validate required modules and mixin helpers
     for mod in native_cfg.get("module", []):
         src_file = mod.get("source")
         if src_file not in files:
@@ -306,7 +297,6 @@ impl mod_api::Hooks for Mod {
         if helper_file not in files:
             raise FileNotFoundError(f"Missing mixin helper: {helper_file}")
 
-    # Build deterministic flat .hmod archive
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, content in sorted(files.items()):

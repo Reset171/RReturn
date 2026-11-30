@@ -624,7 +624,6 @@ pub struct DiskMobExtra {
 }
 
 impl DiskMobExtra {
-    /// Captures transient runtime fields of `Mob` lost across NBT serialization.
     pub fn from_mob(m: &Mob) -> Self {
         Self {
             prev_bits: [m.previous.x.to_bits(), m.previous.y.to_bits(), m.previous.z.to_bits()],
@@ -790,12 +789,10 @@ impl DiskMobExtra {
         }
     }
 
-    /// Restores transient runtime fields onto a hydrated `Mob`.
     pub fn apply_to_mob(&self, m: &mut Mob) {
         self.apply_to_mob_with_orig(m, m.id);
     }
 
-    /// Restores transient runtime fields onto a hydrated `Mob` using its pre-load ID for brain seeds.
     pub fn apply_to_mob_with_orig(&self, m: &mut Mob, orig_id: u32) {
         m.previous = Vec3::new(
             f64::from_bits(self.prev_bits[0]),
@@ -951,7 +948,6 @@ impl DiskMobExtra {
         }
     }
 
-    /// Remaps and restores entity-ID-bearing AI/memory references after all mobs are hydrated.
     pub fn apply_id_refs(&self, m: &mut Mob, map_id: &dyn Fn(u32) -> Option<u32>) {
         if let Some(target) = self.target {
             m.ai.target = target.to_who(map_id);
@@ -1019,7 +1015,6 @@ pub struct DiskItemExtra {
 }
 
 impl DiskItemExtra {
-    /// Captures transient physics fields of `ItemEntity` lost across NBT serialization.
     pub fn from_item(d: &ItemEntity) -> Self {
         Self {
             prev_bits: [d.previous.x.to_bits(), d.previous.y.to_bits(), d.previous.z.to_bits()],
@@ -1039,7 +1034,6 @@ impl DiskItemExtra {
         }
     }
 
-    /// Restores transient physics fields onto a hydrated `ItemEntity`.
     pub fn apply_to_item(&self, d: &mut ItemEntity) {
         d.previous = Vec3::new(
             f64::from_bits(self.prev_bits[0]),
@@ -1400,8 +1394,6 @@ std::thread_local! {
     static DIM_HIGH_ENTITY_ID: RefCell<HashMap<Dim, u32>> = RefCell::new(HashMap::new());
 }
 
-/// Records the upper bound of entity IDs issued or assigned to live players
-/// during the current integrated server session (per dimension and globally).
 pub fn observe_session_entity_ids(game: &Game<'_>) {
     let mut hi = game.next_entity;
     if let Some(host) = &game.lan {

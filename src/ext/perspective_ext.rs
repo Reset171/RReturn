@@ -1,10 +1,7 @@
 use super::*;
 
-/// Extension helpers to read and apply camera perspective (`F5` / `CameraType`).
 pub trait PerspectiveExt {
-    /// Returns the active camera perspective (`0 = FirstPerson`, `1 = ThirdPersonBack`, `2 = ThirdPersonFront`).
     fn rreturn_camera_type(&self) -> u8;
-    /// Sets the camera perspective through Horizon's own transition helper.
     fn rreturn_set_camera_type(&mut self, mode: u8);
 }
 

@@ -16,9 +16,6 @@ use std::{
     sync::Arc,
 };
 
-/// Congruence stride applied to hydrated disk entity IDs and `next_entity` so
-/// periodic engine checks (`% 2, 4, 10, 20, 40, 120, 300, 1200`) stay identical
-/// while preventing ID collisions across loads in the same session.
 const DISK_ID_MOD_STRIDE: u32 = 24_000;
 
 pub fn hydrate_level_from_disk(

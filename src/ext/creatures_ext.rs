@@ -1,7 +1,6 @@
 use super::*;
 use horizon_client::mobs::conversion;
 
-/// Extension helper to run `convert_event` with deterministic creation RNG.
 pub trait CreaturesDetExt {
     fn rreturn_det_convert_event(
         &mut self,
@@ -113,7 +112,6 @@ impl CreaturesDetExt for Game<'_> {
     }
 }
 
-/// Extension helpers for deterministic mob creation through `creatures::Game::spawn_mob*`.
 pub trait CreaturesSpawnDetExt {
     fn rreturn_det_spawn_mob(
         &mut self,

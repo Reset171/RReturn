@@ -1,6 +1,5 @@
 use super::*;
 
-/// Extension helpers for deterministic entity UUID generation and loading in `world::persist`.
 pub trait PersistDetExt {
     fn rreturn_det_uuid_for(&mut self, id: u32) -> Option<[i32; 4]>;
     fn rreturn_det_saved_uuid_or_random(&self, id: u32) -> Option<[i32; 4]>;

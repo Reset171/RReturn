@@ -206,10 +206,10 @@ use std::{
         .expect("Could not read assets/rreturn/lang/en_us.json");
     let ru_json = fs::read_to_string("assets/rreturn/lang/ru_ru.json")
         .expect("Could not read assets/rreturn/lang/ru_ru.json");
-    out.push_str(&format!(
-        "\npub const LANG_EN_US_JSON: &str = {:?};\npub const LANG_RU_RU_JSON: &str = {:?};\n",
-        en_json, ru_json
-    ));
+    let en_entries = parse_flat_json_str_map(&en_json, "assets/rreturn/lang/en_us.json");
+    let ru_entries = parse_flat_json_str_map(&ru_json, "assets/rreturn/lang/ru_ru.json");
+    emit_lang_lookup_fn(&mut out, "lookup_lang_en", &en_entries);
+    emit_lang_lookup_fn(&mut out, "lookup_lang_ru", &ru_entries);
 
     for file_name in RUNTIME_FILES {
         let path = runtime_dir.join(file_name);
@@ -245,6 +245,100 @@ use std::{
 
     let target = src_dir.join("runtime.rs");
     write_if_changed(&target, out.as_bytes());
+}
+
+fn emit_lang_lookup_fn(out: &mut String, fn_name: &str, entries: &[(String, String)]) {
+    out.push_str(&format!(
+        "\npub fn {fn_name}(key: &str) -> Option<&'static str> {{\n    match key {{\n"
+    ));
+    for (k, v) in entries {
+        out.push_str(&format!("        {k:?} => Some({v:?}),\n"));
+    }
+    out.push_str("        _ => None,\n    }\n}\n");
+}
+
+fn parse_flat_json_str_map(src: &str, label: &str) -> Vec<(String, String)> {
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    let skip_ws = |idx: &mut usize| {
+        while *idx < bytes.len() && bytes[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+    };
+    let parse_str = |idx: &mut usize| -> String {
+        assert!(
+            *idx < bytes.len() && bytes[*idx] == b'"',
+            "Expected '\"' in {label} at byte {idx}"
+        );
+        *idx += 1;
+        let mut s = String::new();
+        while *idx < bytes.len() {
+            let b = bytes[*idx];
+            if b == b'"' {
+                *idx += 1;
+                return s;
+            }
+            if b == b'\\' {
+                *idx += 1;
+                assert!(*idx < bytes.len(), "Unexpected EOF in escape in {label}");
+                match bytes[*idx] {
+                    b'"' => s.push('"'),
+                    b'\\' => s.push('\\'),
+                    b'/' => s.push('/'),
+                    b'b' => s.push('\u{0008}'),
+                    b'f' => s.push('\u{000C}'),
+                    b'n' => s.push('\n'),
+                    b'r' => s.push('\r'),
+                    b't' => s.push('\t'),
+                    b'u' => {
+                        let hex = std::str::from_utf8(&bytes[*idx + 1..*idx + 5])
+                            .unwrap_or_else(|_| panic!("Invalid unicode escape in {label}"));
+                        let code = u32::from_str_radix(hex, 16)
+                            .unwrap_or_else(|_| panic!("Invalid hex escape in {label}"));
+                        s.push(char::from_u32(code).expect("Invalid char codepoint"));
+                        *idx += 4;
+                    }
+                    other => panic!("Unsupported escape \\{} in {label}", other as char),
+                }
+                *idx += 1;
+            } else {
+                let ch = src[*idx..].chars().next().expect("Invalid UTF-8");
+                s.push(ch);
+                *idx += ch.len_utf8();
+            }
+        }
+        panic!("Unterminated string in {label}");
+    };
+
+    skip_ws(&mut i);
+    assert!(
+        i < bytes.len() && bytes[i] == b'{',
+        "Expected '{{' at start of {label}"
+    );
+    i += 1;
+    let mut out = Vec::new();
+    loop {
+        skip_ws(&mut i);
+        assert!(i < bytes.len(), "Unexpected EOF in {label}");
+        if bytes[i] == b'}' {
+            break;
+        }
+        let key = parse_str(&mut i);
+        skip_ws(&mut i);
+        assert!(
+            i < bytes.len() && bytes[i] == b':',
+            "Expected ':' after key {key} in {label}"
+        );
+        i += 1;
+        skip_ws(&mut i);
+        let val = parse_str(&mut i);
+        out.push((key, val));
+        skip_ws(&mut i);
+        if i < bytes.len() && bytes[i] == b',' {
+            i += 1;
+        }
+    }
+    out
 }
 
 fn resolve_target_dir() -> PathBuf {

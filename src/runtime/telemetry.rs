@@ -13,7 +13,6 @@ fn fnv_mix_bytes(h: &mut u64, bytes: &[u8]) {
     }
 }
 
-/// Computes an entity-ID-independent FNV-1a digest over server mobs, drops, and primed TNT.
 fn server_entities_digest(game: &Game<'_>) -> String {
     let mut item_hashes: Vec<u64> = Vec::with_capacity(game.mobs.len() + game.dropped.len() + game.tnts.len());
     for m in game.mobs.iter() {

@@ -80,8 +80,6 @@ pub fn apply_client_level_rollback(game: &mut Game<'_>, slot: &str) {
     game.water_plane_memo.set(None);
     game.adv.toasts.clear();
     if !is_scrub {
-        // Keep cart sound handles when scrubbing because surviving carts remain in `game.carts`
-        // and clearing them makes `start_cart_sounds()` allocate duplicate permanent channels.
         game.cart_sounds.clear();
         game.riding_cart_sounds = None;
     }

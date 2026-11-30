@@ -1,6 +1,3 @@
-#!/usr/bin/env python3
-"""Detailed performance profiling and trace script for RReturn scrubbing and timeline."""
-
 import json
 import time
 from rreturn_harness import RReturnHarness
@@ -47,10 +44,8 @@ def main():
         print(f"[Bench] Scrub commit: {res_commit}")
         h.wait(10)
 
-        print("\n" + "=" * 60)
         perf_report = h.rreturn("perf")
         print(perf_report)
-        print("=" * 60 + "\n")
 
         perf_json = h.rreturn("perf json")
         try:

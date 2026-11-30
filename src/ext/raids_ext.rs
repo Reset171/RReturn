@@ -4,7 +4,6 @@ use horizon_gameplay::{
     village_siege::SiegeLevel,
 };
 
-/// Serializable snapshot of `horizon_gameplay::village_siege::VillageSiege`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VillageSiegeSnapshot {
     pub tonight: bool,
@@ -14,7 +13,6 @@ pub struct VillageSiegeSnapshot {
     pub spot: [i32; 3],
 }
 
-/// Lossless snapshot of Horizon's `Raiding` runtime caches & per-dimension load flags.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RaidRuntimeSnapshot {
     pub present: bool,
@@ -26,7 +24,6 @@ pub struct RaidRuntimeSnapshot {
     pub homes: Vec<(i32, i64, std::sync::Arc<Vec<[i32; 3]>>)>,
 }
 
-/// Captures private `Raiding` runtime fields from either live `game.raiding` or a parked level.
 pub(in crate::game) fn capture_raiding_runtime(
     raiding: &super::Raiding,
     dim: Dim,
@@ -51,7 +48,6 @@ pub(in crate::game) fn capture_raiding_runtime(
     }
 }
 
-/// Extension helpers for `PatrolSpawner`, `VillageSiege`, and `Raiding` runtime state.
 pub trait RaidsExt {
     fn rreturn_patrol_next_tick(&self) -> i32;
     fn rreturn_set_patrol_next_tick(&mut self, value: i32);

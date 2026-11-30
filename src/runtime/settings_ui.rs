@@ -337,7 +337,6 @@ fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game_tim
 
     let mut regions: Vec<HitRegion> = Vec::with_capacity(112);
 
-    // Sidebar compact RReturn header + Search pill
     draw_ui_icon(canvas, draw, UiIcon::RReturnLogo, win_x + 10.0, win_y + 9.5, UI_BLUE);
     canvas.text(draw, "RReturn", [win_x + 25.0, win_y + 11.5], UI_TEXT_PRI, false);
 
@@ -372,7 +371,6 @@ fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game_tim
         regions.push(HitRegion { tag: "clear_search".to_owned(), rect: clr_rect, action: HitAction::ClearSearch });
     }
 
-    // Sidebar tabs (Global mode omits Players tab)
     let tabs: &[UiTab] = if mode == SettingsUiMode::Global {
         &UiTab::GLOBAL
     } else {
@@ -438,7 +436,6 @@ fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game_tim
         tab_y += tab_h + tab_gap;
     }
 
-    // Right Viewing Header + Close X
     let right_x = win_x + side_w + 12.0;
     let right_w = (win_w - side_w - 22.0).max(80.0);
     let close_rect = [win_x + win_w - 26.0, win_y + 10.0, 16.0, 16.0];
@@ -468,7 +465,6 @@ fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game_tim
     canvas.text(draw, &fit_hdr, [right_x, win_y + 10.0], UI_TEXT_PRI, false);
     canvas.text(draw, &fit_text(canvas, draw, &hdr_sub, hdr_text_max), [right_x, win_y + 22.0], UI_TEXT_MUTED, false);
 
-    // Quick-Jump Icon Bar only on multi-section Rollback / Scrub tabs
     let mut list_top_off = 38.0;
     let mut jump_tooltip: Option<([f32; 2], String)> = None;
     if !searching && matches!(active_tab, UiTab::Rollback | UiTab::Scrub) {
@@ -486,7 +482,6 @@ fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game_tim
         list_top_off = 61.0;
     }
 
-    // Clipped settings list area
     let list_x = right_x;
     let list_y = win_y + list_top_off;
     let list_w = (right_w - 8.0).max(60.0);
@@ -550,7 +545,6 @@ fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game_tim
         ui.hit_regions = regions;
     });
 
-    // Draw tooltip last so it renders crisply above everything inside the quick-jump dock
     if let Some(([tx, ty], tip)) = jump_tooltip {
         let tw = canvas.text_width(draw, &tip) + 12.0;
         let rx = tx.min(win_x + win_w - tw - 6.0).max(win_x + 6.0);

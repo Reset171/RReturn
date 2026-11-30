@@ -683,7 +683,6 @@ pub fn get_perf_report_tree() -> String {
     let mut out = String::new();
     out.push_str("=== RReturn Scrubbing & Timeline Performance Trace Tree ===\n\n");
 
-    // 1. Server Tick
     let s_tot = s.server_tick.total.avg_ms();
     let s_budget_pct = (s_tot / 50.0) * 100.0;
     out.push_str(&format!(
@@ -739,7 +738,6 @@ pub fn get_perf_report_tree() -> String {
         pct(unl_ms, s_tot)
     ));
 
-    // 2. Client Tick
     let c_tot = s.client_tick.total.avg_ms();
     out.push_str(&format!(
         "[Phase 2] Live Client Tick (Rate: 20 Hz)\n\
@@ -780,7 +778,6 @@ pub fn get_perf_report_tree() -> String {
         pct(misc_ms, c_tot)
     ));
 
-    // 3. Frame Render
     let f_tot = s.frame_render.total.avg_ms();
     let f_budget_144 = (f_tot / 6.94) * 100.0;
     out.push_str(&format!(

@@ -13,30 +13,17 @@ use std::{
 pub const MOD_ID: &str = "rreturn";
 pub const MOD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-static LANG_MAPS: OnceLock<(HashMap<String, String>, HashMap<String, String>)> = OnceLock::new();
-
-fn lang_maps() -> &'static (HashMap<String, String>, HashMap<String, String>) {
-    LANG_MAPS.get_or_init(|| {
-        let en: HashMap<String, String> =
-            serde_json::from_str(LANG_EN_US_JSON).unwrap_or_default();
-        let ru: HashMap<String, String> =
-            serde_json::from_str(LANG_RU_RU_JSON).unwrap_or_default();
-        (en, ru)
-    })
-}
-
 pub fn is_ru_locale() -> bool {
     lang::code().to_ascii_lowercase().starts_with("ru")
 }
 
 pub fn tr(key: &str) -> String {
-    let (en, ru) = lang_maps();
-    if is_ru_locale() {
-        if let Some(val) = ru.get(key) {
-            return val.clone();
-        }
+    if is_ru_locale()
+        && let Some(val) = lookup_lang_ru(key)
+    {
+        return val.to_owned();
     }
-    en.get(key).cloned().unwrap_or_else(|| key.to_owned())
+    lookup_lang_en(key).unwrap_or(key).to_owned()
 }
 
 pub fn tr_args(key: &str, args: &[&str]) -> String {

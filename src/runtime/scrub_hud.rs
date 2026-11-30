@@ -162,15 +162,19 @@ pub fn sync_scrub_hud_drag(game: &Game<'_>) {
     hud_update_track_at(mx, true);
 }
 
-fn hud_context_label(screen_id: &str, has_container: bool, has_station: bool) -> Option<String> {
+fn hud_context_label(
+    screen: UiScreenKind,
+    has_container: bool,
+    has_station: bool,
+) -> Option<String> {
     let key = if has_container || has_station {
         "rreturn.scrub_hud.ctx_container"
     } else {
-        match screen_id {
-            "creative" => "rreturn.scrub_hud.ctx_creative",
-            "inventory" => "rreturn.scrub_hud.ctx_inventory",
-            "chat" => "rreturn.scrub_hud.ctx_chat",
-            "command_block" => "rreturn.scrub_hud.ctx_editor",
+        match screen {
+            UiScreenKind::Creative => "rreturn.scrub_hud.ctx_creative",
+            UiScreenKind::Inventory => "rreturn.scrub_hud.ctx_inventory",
+            UiScreenKind::Chat => "rreturn.scrub_hud.ctx_chat",
+            UiScreenKind::CommandBlock => "rreturn.scrub_hud.ctx_editor",
             _ => return None,
         }
     };
@@ -278,7 +282,7 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
                 .min_by_key(|f| (f.game_time - target_tick).abs())
                 .and_then(|f| {
                     hud_context_label(
-                        &f.ui.screen,
+                        f.ui.screen,
                         f.ui.container.is_some()
                             || f.ui.ender_open.is_some()
                             || f.ui.craft_table.is_some(),

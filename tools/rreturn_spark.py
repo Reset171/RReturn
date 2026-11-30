@@ -76,7 +76,7 @@ def format_tree_node(node, depth, total_samples, min_pct):
 
     clean_name = node.name.replace("<", "").replace(">", "").strip()
     if depth == 0:
-        print(f"📦 \033[1;36m{node.name}\033[0m ({pct:5.2f}%) [{node.count} samples]")
+        print(f"\033[1;36m{node.name}\033[0m ({pct:5.2f}%) [{node.count} samples]")
     else:
         if "rreturn" in clean_name.lower():
             color = "\033[1;33m"
@@ -166,12 +166,9 @@ def analyze_and_print_spark_tree(profile_file, bin_path, min_pct=1.0):
             curr = curr.children[fn]
             curr.count += 1
 
-    print("\n" + "=" * 75)
-    print(f"🌲 \033[1mRRETURN SPARK-TREE PROFILER (Horizon Engine)\033[0m")
-    print(f"   Поток: {thread_name} | Выборка: {total_samples} сэмплов (100.0%)")
-    print("=" * 75)
+    print(f"\n\033[1mRRETURN SPARK-TREE PROFILER (Horizon Engine)\033[0m")
+    print(f"Поток: {thread_name} | Выборка: {total_samples} сэмплов (100.0%)")
     format_tree_node(root, 0, total_samples, min_pct)
-    print("=" * 75)
 
 
 def record_live_profile(duration_sec):

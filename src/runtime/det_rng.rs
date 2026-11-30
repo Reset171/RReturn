@@ -55,7 +55,6 @@ pub fn det_rng_step_count() -> u64 {
     DET_RNG_STEPS.with(|c| c.get())
 }
 
-/// Clears transient per-run entity caches/stacks so rolled-back runs never inherit stale IDs.
 pub fn clear_det_rng_transient_caches() {
     DET_MOB_MARK_STACK.with(|s| s.borrow_mut().clear());
     DET_LOAD_MOB_STACK.with(|s| s.borrow_mut().clear());
@@ -227,12 +226,10 @@ thread_local! {
     static DET_PENDING_CREAKING_IDS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Records a newly created Creaking mob ID so its heart link receives a deterministic UUID.
 pub fn mark_det_creaking_mob(id: u32) {
     DET_PENDING_CREAKING_IDS.with(|s| s.borrow_mut().push(id));
 }
 
-/// Replaces non-deterministic `HeartHost::uuid_for` UUIDs on newly spawned Creakings.
 pub fn flush_pending_creaking_uuids(game: &mut Game<'_>) {
     let pending = DET_PENDING_CREAKING_IDS.with(|s| std::mem::take(&mut *s.borrow_mut()));
     if pending.is_empty() || !det_rng_active() {
@@ -273,7 +270,6 @@ pub fn mark_det_mob_preseeded(id: u32) {
     });
 }
 
-/// Captures pre-load NBT flags before `load_mob_transferred` moves `tag`.
 pub fn push_det_load_mob_mark(game: &Game<'_>, tag: &horizon_core::nbt::Tag) {
     use horizon_core::nbt::Tag;
     let uuid_missing = horizon_client::entity_nbt::uuid(tag).is_none();
@@ -291,7 +287,6 @@ pub fn push_det_load_mob_mark(game: &Game<'_>, tag: &horizon_core::nbt::Tag) {
     });
 }
 
-/// Reseeds any newly constructed mob from `load_mob_transferred` deterministically.
 pub fn pop_det_load_mob_and_reseed(res: Option<u32>, game: &mut Game<'_>) -> Option<u32> {
     let Some(pre) = DET_LOAD_MOB_STACK.with(|s| s.borrow_mut().pop()) else {
         return res;
@@ -346,7 +341,6 @@ fn is_det_mob_uuid_assigned(id: u32) -> bool {
     DET_UUID_ASSIGNED.with(|s| s.borrow().contains(&id))
 }
 
-/// Applies deterministic `EntityRandom`, species brain seed, and returns deterministic UUID.
 pub fn det_seed_new_mob(mob: &mut Mob) -> Option<[i32; 4]> {
     let seed = step_det_rng_uniquifier()?;
     let mut random = LegacyRandom::new(seed);
@@ -358,12 +352,10 @@ pub fn det_seed_new_mob(mob: &mut Mob) -> Option<[i32; 4]> {
     Some(uuid)
 }
 
-/// Records the current `game.mobs` length before a batch load/release call.
 pub fn push_det_rng_mob_mark(from: usize) {
     DET_MOB_MARK_STACK.with(|s| s.borrow_mut().push(from));
 }
 
-/// Deterministically reseeds all newly appended mobs since the matching mark.
 pub fn pop_det_rng_mob_mark_and_reseed(game: &mut Game<'_>) {
     let Some(from) = DET_MOB_MARK_STACK.with(|s| s.borrow_mut().pop()) else {
         return;

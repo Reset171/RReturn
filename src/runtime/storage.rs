@@ -31,7 +31,7 @@ pub fn has_disk_checkpoint(world_root: &Path) -> bool {
 }
 
 pub fn has_disk_slot(world_root: &Path, slot: &str) -> bool {
-    slot_dir(world_root, slot).join("meta.json").is_file()
+    slot_dir(world_root, slot).join("checkpoint.rrsn").is_file()
 }
 
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> usize {
@@ -214,7 +214,7 @@ pub fn restore_disk_files_for_slot_report(
         return rep;
     }
     let cp_dir = slot_dir(world_root, slot);
-    if !cp_dir.join("meta.json").is_file() {
+    if !cp_dir.join("checkpoint.rrsn").is_file() {
         return rep;
     }
     let cp_level = cp_dir.join("level.dat");
@@ -289,16 +289,14 @@ pub fn restore_disk_files_on_rollback(world_root: &Path) {
 
 pub fn list_disk_slots(world_root: &Path) -> Vec<serde_json::Value> {
     let mut list = Vec::new();
-    let def_meta = checkpoint_dir(world_root).join("meta.json");
-    if let Ok(s) = fs::read_to_string(&def_meta) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&s) {
-            list.push(serde_json::json!({
-                "slot": "default",
-                "game_time": val.get("game_time"),
-                "saved_at_unix": val.get("saved_at_unix"),
-                "guests_count": val.get("guests").and_then(|g| g.as_array()).map(|a| a.len()).unwrap_or(0)
-            }));
-        }
+    let def_file = checkpoint_dir(world_root).join("checkpoint.rrsn");
+    if let Some(hdr) = read_rrsn_header(&def_file) {
+        list.push(serde_json::json!({
+            "slot": "default",
+            "game_time": hdr.game_time,
+            "saved_at_unix": hdr.saved_at_unix,
+            "guests_count": hdr.guests_count,
+        }));
     }
 
     let slots_base = world_root.join("rreturn").join("slots");
@@ -310,16 +308,13 @@ pub fn list_disk_slots(world_root: &Path) -> Vec<serde_json::Value> {
                 if !is_valid_slot_name(&name) {
                     continue;
                 }
-                let meta_f = p.join("meta.json");
-                if let Ok(s) = fs::read_to_string(&meta_f) {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&s) {
-                        list.push(serde_json::json!({
-                            "slot": name,
-                            "game_time": val.get("game_time"),
-                            "saved_at_unix": val.get("saved_at_unix"),
-                            "guests_count": val.get("guests").and_then(|g| g.as_array()).map(|a| a.len()).unwrap_or(0)
-                        }));
-                    }
+                if let Some(hdr) = read_rrsn_header(&p.join("checkpoint.rrsn")) {
+                    list.push(serde_json::json!({
+                        "slot": name,
+                        "game_time": hdr.game_time,
+                        "saved_at_unix": hdr.saved_at_unix,
+                        "guests_count": hdr.guests_count,
+                    }));
                 }
             }
         }

@@ -259,11 +259,22 @@ impl Default for AnchorSettings {
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RollbackBenchmark {
     pub total_ms: f64,
+    #[serde(default)]
+    pub hydrate_ms: f64,
     pub globals_ms: f64,
     pub blocks_ms: f64,
     pub containers_ms: f64,
     pub entities_ms: f64,
     pub player_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct SaveBenchmark {
+    pub total_ms: f64,
+    pub flush_ms: f64,
+    pub disk_write_ms: f64,
+    pub chunks: usize,
+    pub mobs: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,6 +322,7 @@ pub struct RReturnState {
     pub pending_save_request: bool,
     pub pending_load_request: bool,
     pub last_benchmark: Option<RollbackBenchmark>,
+    pub last_save_benchmark: Option<SaveBenchmark>,
     pub f3_loop_hitboxes: bool,
     pub dev_mode: bool,
     pub scrub_enabled: bool,
@@ -356,6 +368,7 @@ impl Default for RReturnState {
             pending_save_request: false,
             pending_load_request: false,
             last_benchmark: None,
+            last_save_benchmark: None,
             f3_loop_hitboxes: true,
             dev_mode: std::env::var_os("RRETURN_DEV").is_some_and(|v| v == "1" || v == "true"),
         }
@@ -366,6 +379,7 @@ static SCRUB_MAX_TICKS_ATOMIC: AtomicUsize = AtomicUsize::new(24_000);
 static SCRUB_WHEEL_SENS_ATOMIC: AtomicI32 = AtomicI32::new(15);
 static SCRUB_REVERSE_AUDIO_ATOMIC: AtomicBool = AtomicBool::new(true);
 static SCRUB_SHOW_HUD_ATOMIC: AtomicBool = AtomicBool::new(true);
+static DIAG_LOGS_ATOMIC: AtomicBool = AtomicBool::new(false);
 
 pub fn sync_scrub_atomics_from_state(st: &RReturnState) {
     let ticks = (st.scrub_history_seconds.clamp(30, 1200) as usize) * 20;
@@ -373,6 +387,7 @@ pub fn sync_scrub_atomics_from_state(st: &RReturnState) {
     SCRUB_WHEEL_SENS_ATOMIC.store(st.scrub_wheel_sensitivity.clamp(5, 40), Ordering::Relaxed);
     SCRUB_REVERSE_AUDIO_ATOMIC.store(st.scrub_reverse_audio, Ordering::Relaxed);
     SCRUB_SHOW_HUD_ATOMIC.store(st.scrub_show_hud, Ordering::Relaxed);
+    DIAG_LOGS_ATOMIC.store(st.logs, Ordering::Relaxed);
 }
 
 pub fn scrub_max_history_ticks() -> usize {
@@ -389,6 +404,10 @@ pub fn scrub_reverse_audio_enabled() -> bool {
 
 pub fn scrub_show_hud_enabled() -> bool {
     SCRUB_SHOW_HUD_ATOMIC.load(Ordering::Relaxed)
+}
+
+pub fn diag_logs_enabled() -> bool {
+    DIAG_LOGS_ATOMIC.load(Ordering::Relaxed)
 }
 
 pub fn collect_online_players(game: &Game<'_>) -> Vec<OnlinePlayerInfo> {

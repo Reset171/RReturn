@@ -83,7 +83,7 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
   - Client/UI/network: `remote_ext.rs`, `lan_menus_ext.rs`, `hand_ext.rs`, `perspective_ext.rs`, `pointer_capture_ext.rs`, `books_ext.rs`, `command_blocks_ext.rs`, `mount_menu_ext.rs`, `recipe_book_ext.rs`, `sign_edit_ext.rs`, `stations_ext.rs`, `startup_menu_ext.rs`.
 - `src/runtime/` — Modular runtime:
   - Core & config: `types.rs`, `policy.rs`, `snapshots.rs`, `ui.rs`, `commands.rs`, `telemetry.rs`, `hooks.rs`, `adaptive.rs`, `tracker.rs`, `benchmark.rs`.
-  - Persistence & hydration: `capture.rs`, `storage.rs`, `persistence.rs`, `load_disk.rs`, `hydration.rs`, `hydration_chunks.rs`, `hydration_entities.rs`, `mob_disk_extra.rs`, `det_rng.rs`.
+  - Persistence & hydration: `capture.rs`, `storage.rs`, `rrbin.rs`, `disk_schema.rs`, `persistence.rs`, `load_disk.rs`, `hydration.rs`, `hydration_chunks.rs`, `hydration_entities.rs`, `mob_disk_extra.rs`, `det_rng.rs`.
   - Restoration: `restore.rs`, `restore_level.rs`, `restore_players.rs`, `restore_client.rs`, `ui_snapshot.rs`.
   - Scrubbing & RRTL: `rrtl.rs`, `scrub_server_types.rs`, `scrub_server_journal.rs`, `scrub_server_diff.rs`, `scrub_server.rs`, `scrub_audio.rs`, `scrub_timeline.rs`, `scrub_interpolate.rs`, `scrub_hud.rs`, `scrub.rs`, `scrub_perf.rs`.
   - Custom menu UI: `settings_catalog.rs`, `settings_ui_icons.rs`, `settings_ui_draw.rs`, `settings_ui_tabs.rs`, `settings_ui_players.rs`, `settings_ui.rs`.

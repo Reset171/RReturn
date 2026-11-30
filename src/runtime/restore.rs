@@ -65,7 +65,7 @@ pub fn rollback_slot_checkpoint_on_server(game: &mut Game<'_>, slot: &str) -> bo
             snap = hydrated;
         }
     }
-    bench_accum(Phase::HydrateSnapshot, t_hydrate);
+    bench_stage_hydrate(t_hydrate, t_hydrate.elapsed().as_nanos() as u64);
 
     apply_timeline_snapshot_on_server(game, &snap, RollbackOrigin::DiskSlot(slot))
 }
@@ -841,7 +841,8 @@ pub fn apply_timeline_snapshot_on_server(
     }
     bench_accum(Phase::PlayersOnline, t_player);
     let player_ms = (std::time::Instant::now() - t_player).as_secs_f64() * 1000.0;
-    let total_ms = (std::time::Instant::now() - t_start).as_secs_f64() * 1000.0;
+    let hydrate_ms = bench_phase_ms(Phase::HydrateSnapshot);
+    let total_ms = (std::time::Instant::now() - t_start).as_secs_f64() * 1000.0 + hydrate_ms;
 
     with_state_mut(|st| {
         st.last_save_tick = snap.game_time;
@@ -851,6 +852,7 @@ pub fn apply_timeline_snapshot_on_server(
         st.relax_ticks = 0;
         st.last_benchmark = Some(RollbackBenchmark {
             total_ms,
+            hydrate_ms,
             globals_ms,
             blocks_ms: acc_blocks_ms,
             containers_ms: acc_containers_ms,

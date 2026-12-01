@@ -685,17 +685,24 @@ pub fn restore_players_on_rollback(
                         }));
                     }
 
-                    if let Some(active_snap_chunks) = snap.levels.get(&game.dim).map(|l| &l.chunks)
+                    if !is_scrub
+                        && let Some(active_snap_chunks) = snap.levels.get(&game.dim).map(|l| &l.chunks)
                     {
+                        let mut forgot_any = false;
                         let forget: Vec<_> = g.sent_chunks.iter().copied().collect();
                         for (x, z) in forget {
                             let in_snap = active_snap_chunks.contains_key(&(x, z));
                             if !in_snap {
                                 g.sent_chunks.remove(&(x, z));
+                                g.far_sent_chunks.remove(&(x, z));
                                 g.send(&C::ForgetLevelChunk(play::ForgetLevelChunk {
                                     pos: [x, z],
                                 }));
+                                forgot_any = true;
                             }
+                        }
+                        if forgot_any {
+                            g.center = None;
                         }
                     }
 

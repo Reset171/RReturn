@@ -70,7 +70,7 @@ pub fn rollback_slot_checkpoint_on_server(game: &mut Game<'_>, slot: &str) -> bo
     apply_timeline_snapshot_on_server(game, &snap, RollbackOrigin::DiskSlot(slot))
 }
 
-fn sync_streaming_lit_from_world(game: &mut Game<'_>) {
+pub fn sync_streaming_lit_from_world(game: &mut Game<'_>) {
     let missing_lit: Vec<(i32, i32)> = game
         .world
         .chunks

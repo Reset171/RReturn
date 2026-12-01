@@ -57,12 +57,26 @@ pub trait GameRemoteContainerExt {
     fn rreturn_set_remote_chat_lines(&mut self, lines: &[String]);
     fn rreturn_sync_creative_cache(&mut self);
     fn rreturn_drain_remote_until_fence(&mut self, fence_nonce: Option<u64>, discard_world_updates: bool);
+    fn rreturn_is_world_loading(&self) -> bool;
+    fn rreturn_remote_backlog_empty(&self) -> bool;
 }
 
 impl GameRemoteContainerExt for super::Game<'_> {
     fn rreturn_remote_close_local_only(&mut self) {
         clear_remote_craft_table_pos();
         self.remote_close_local();
+    }
+
+    fn rreturn_is_world_loading(&self) -> bool {
+        self.player.is_none()
+            || self.remote_screen_up()
+            || self.remote.as_ref().is_some_and(|r| {
+                r.reconfiguring.is_some() || !r.loaded_sent || r.level_load.is_active()
+            })
+    }
+
+    fn rreturn_remote_backlog_empty(&self) -> bool {
+        self.remote.as_ref().is_none_or(|r| r.backlog.is_empty())
     }
 
     fn rreturn_on_remote_open_screen_pre(&self, p: &OpenScreen) {

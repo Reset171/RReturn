@@ -999,7 +999,7 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
                 return tr("command.rreturn.scrub.disabled");
             }
             let val: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(-1.0);
-            on_mouse_scroll(game, [0.0, val], [0, val.round() as i32]);
+            apply_scrub_step_command(val);
             snap_scrub_time_to_target();
             on_frame_render_pre(game, 0.0, 0.0);
             if let Some((curr, min_t, max_t)) = get_scrub_info() {

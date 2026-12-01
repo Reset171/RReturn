@@ -602,13 +602,13 @@ pub fn start_scrub(game: &mut Game<'_>) {
     let client_now_tick = game.world.game_time;
     let client_range = with_scrub_ring(|r| r.time_range());
 
-    let (min_tick, max_tick) = match (client_range, server_range) {
-        (Some((cmin, _cmax)), Some((smin, smax))) => (cmin.max(smin), smax),
-        (Some(cr), None) => cr,
-        (None, Some((_smin, smax))) => (smax, smax),
+    let (min_tick, max_tick, client_max_tick) = match (client_range, server_range) {
+        (Some((cmin, cmax)), Some((smin, smax))) => (cmin.max(smin), smax, Some(cmax)),
+        (Some((cmin, cmax)), None) => (cmin, cmax, Some(cmax)),
+        (None, Some((_smin, smax))) => (smax, smax, None),
         (None, None) => {
             let t = srv_now_tick.unwrap_or(client_now_tick);
-            (t, t)
+            (t, t, None)
         }
     };
 
@@ -623,7 +623,7 @@ pub fn start_scrub(game: &mut Game<'_>) {
     s.last_scroll_time = None;
     s.jog_accel = 1.0;
     s.start_time = Some(Instant::now());
-    s.applied_block_tick = s.anchor_tick;
+    s.applied_block_tick = client_max_tick.unwrap_or(s.anchor_tick).max(s.anchor_tick);
     s.was_frozen_before_scrub = game.clock.frozen();
     s.server_was_frozen_before_scrub = srv_frozen;
     let anchor_tick_for_ring = s.anchor_tick;
@@ -693,6 +693,28 @@ pub fn apply_scrub_wheel_delta(wheel_y: f64) -> bool {
     s.last_scroll_time = Some(now);
 
     let step = wheel_y * s.jog_accel * scrub_wheel_sens_factor();
+    s.target_time = (s.target_time + step).clamp(s.min_tick as f64, s.anchor_tick as f64);
+    true
+}
+
+/// Apply a programmatic `/rreturn scrub step` delta without wall-clock scroll acceleration.
+pub fn apply_scrub_step_command(delta: f64) -> bool {
+    if !with_state(|st| st.scrub_enabled) {
+        return false;
+    }
+    let mut s = match session_lock().lock() {
+        Ok(guard) => guard,
+        Err(_) => return false,
+    };
+    if !s.active {
+        return false;
+    }
+    s.last_scroll_time = None;
+    s.jog_accel = 1.0;
+    if delta.abs() <= 1e-6 {
+        return true;
+    }
+    let step = delta * scrub_wheel_sens_factor();
     s.target_time = (s.target_time + step).clamp(s.min_tick as f64, s.anchor_tick as f64);
     true
 }

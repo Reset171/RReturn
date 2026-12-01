@@ -1152,6 +1152,19 @@ impl ScrubHistoryRing {
         if deltas.is_empty() && swaps.is_empty() && biome_deltas.is_empty() {
             return;
         }
+        if self.frames.len() >= 2
+            && let Some(back) = self.frames.back()
+            && back.dim == game.dim
+            && game.world.game_time <= back.game_time
+        {
+            self.merge_chunk_deltas_into_back(
+                game.world.shape.min_y,
+                deltas,
+                swaps,
+                biome_deltas,
+            );
+            return;
+        }
         let Some(mut delta_frame) = self.frames.back().cloned() else {
             return;
         };

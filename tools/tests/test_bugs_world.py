@@ -266,21 +266,33 @@ def test_64_nether_spawn_determinism(h):
 
 def test_65_bow_arrow_spread_determinism(h):
     setup_clean_env(h)
-    h.tp(0.5, 65.0, 0.5)
-    h.command("kill @e[type=arrow]")
-    h.rreturn("set")
-    h.wait(2)
-    h.command("summon arrow 0.5 67.0 0.5 {Motion:[0.5,0.2,0.0]}")
-    h.wait(25)
-    pos1 = h.data_get_entity("@e[type=arrow,limit=1]", "Pos")
-    h.command("kill @e[type=arrow]")
-    h.rreturn("load")
-    h.wait(2)
-    h.command("summon arrow 0.5 67.0 0.5 {Motion:[0.5,0.2,0.0]}")
-    h.wait(25)
-    pos2 = h.data_get_entity("@e[type=arrow,limit=1]", "Pos")
-    h.command("kill @e[type=arrow]")
-    assert pos1 == pos2, f"Arrow landing deviated across rollbacks: {pos1} vs {pos2}"
+    try:
+        h.tp(0.5, 65.0, 0.5)
+        h.command("fill -3 64 -3 16 64 3 minecraft:stone")
+        h.command("fill -3 65 -3 16 70 3 minecraft:air")
+        h.command("kill @e[type=arrow]")
+        h.command("tick freeze")
+        h.wait(2)
+        h.rreturn("set")
+        h.wait(2)
+        h.command("summon arrow 0.5 67.0 0.5 {Motion:[0.5,0.2,0.0]}")
+        h.command("tick step 25")
+        h.wait(4)
+        assert h.has_entity("@e[type=arrow]"), "Arrow disappeared before pos1 check"
+        pos1 = h.data_get_entity("@e[type=arrow,limit=1]", "Pos")
+        h.command("kill @e[type=arrow]")
+        h.rreturn("load")
+        h.wait(2)
+        h.command("summon arrow 0.5 67.0 0.5 {Motion:[0.5,0.2,0.0]}")
+        h.command("tick step 25")
+        h.wait(4)
+        assert h.has_entity("@e[type=arrow]"), "Arrow disappeared before pos2 check"
+        pos2 = h.data_get_entity("@e[type=arrow,limit=1]", "Pos")
+        assert pos1 == pos2, f"Arrow landing deviated across rollbacks: {pos1} vs {pos2}"
+    finally:
+        h.command("tick unfreeze")
+        h.command("kill @e[type=arrow]")
+        h.command("fill -3 65 -3 16 70 3 minecraft:air")
 
 
 def test_66_tnt_fuse_deflection_determinism(h):

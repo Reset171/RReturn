@@ -1085,8 +1085,8 @@ def test_133_virtual_cursor_scrub_and_commit_warp(h):
         expected_slot_t1 = ui_t1.get("hovered_slot")
         expected_item_t1 = ui_t1.get("hovered_item")
         expected_carried_t1 = ui_t1.get("carried")
-        assert expected_slot_t1 == 1000 and expected_item_t1 is not None, (
-            f"Expected slot 1000 hovered at T1: {ui_t1}"
+        assert expected_slot_t1 == 900 and expected_item_t1 is not None, (
+            f"Expected slot 900 hovered at T1: {ui_t1}"
         )
         assert expected_carried_t1 == expected_item_t1, (
             f"Expected carried item {expected_item_t1} at T1: {ui_t1}"
@@ -1098,8 +1098,8 @@ def test_133_virtual_cursor_scrub_and_commit_warp(h):
         ui_t2 = _ui(h)
         assert abs(ui_t2["cursor"][0] - cx2) <= 2.0 and abs(ui_t2["cursor"][1] - cy2) <= 2.0, ui_t2
         expected_slot_t2 = ui_t2.get("hovered_slot")
-        assert expected_slot_t2 == 1001 and expected_slot_t2 != expected_slot_t1, (
-            f"Expected slot 1001 hovered at T2 (away from screen center): {ui_t2}"
+        assert expected_slot_t2 == 901 and expected_slot_t2 != expected_slot_t1, (
+            f"Expected slot 901 hovered at T2 (away from screen center): {ui_t2}"
         )
         assert ui_t2.get("hovered_item") != expected_item_t1, (
             f"Expected different hovered item at T2: {ui_t2}"

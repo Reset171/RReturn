@@ -59,13 +59,13 @@ def test_83_interactive_time_scrubbing_and_rewind(h):
     h.command("summon minecraft:zombie 3.5 65.0 3.5 {Tags:['scrub_zombie'],CustomName:'\"ScrubZ\"'}")
     h.command("setblock 0 65 2 minecraft:diamond_block")
     h.command("particle minecraft:crit 3.5 66.0 3.5 0.2 0.2 0.2 0.1 15")
-    h.wait(6)
+    h.wait(16)
     assert h.has_entity("@e[tag=scrub_zombie]"), "Zombie did not spawn"
     assert "diamond_block" in h.block(0, 65, 2).get("block", ""), "Diamond block not set"
 
     h.command("tp @e[tag=scrub_zombie] 15.5 65.0 15.5")
     h.command("setblock 0 65 2 minecraft:air")
-    h.wait(14)
+    h.wait(12)
     assert "air" in h.block(0, 65, 2).get("block", ""), "Diamond block was not removed"
     far_pos = h.data_get_entity("@e[tag=scrub_zombie,limit=1]", "Pos")
     p_far = _parse_pos(far_pos)

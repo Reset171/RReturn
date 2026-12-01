@@ -434,6 +434,12 @@ def main():
         help="Run 5 fast representative smoke tests instead of the full suite",
     )
     parser.add_argument(
+        "--shard",
+        type=str,
+        default=None,
+        help="Run balanced shard I/N (e.g. 1/4) for CI matrix parallelization",
+    )
+    parser.add_argument(
         "--workers",
         type=int,
         default=1,
@@ -498,6 +504,25 @@ def main():
             file=sys.stderr,
         )
         sys.exit(2)
+
+    if args.shard:
+        try:
+            idx_s, total_s = args.shard.split("/", 1)
+            shard_idx, shard_total = int(idx_s), int(total_s)
+            if not (1 <= shard_idx <= shard_total):
+                raise ValueError
+        except ValueError:
+            print(f"[FAIL] Invalid --shard {args.shard!r}; expected I/N with 1 <= I <= N", file=sys.stderr)
+            sys.exit(2)
+        # Distribute heavy groups round-robin across shards while keeping per-test order deterministic.
+        ordered = sorted(
+            selected,
+            key=lambda t: (0 if t[2] == "determinism" else (1 if t[2] in HEAVY_WORLD_GROUPS or t[0] == 130 else 2), t[0]),
+        )
+        selected = sorted(
+            (t for i, t in enumerate(ordered) if (i % shard_total) == (shard_idx - 1)),
+            key=lambda t: t[0],
+        )
 
     workers = max(1, min(args.workers, len(selected)))
     fresh_worlds = not args.in_place

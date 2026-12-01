@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from tools.rreturn_harness import LAUNCHER_BIN, RReturnHarness, default_saves_dir
+from tools.rreturn_harness import LAUNCHER_BIN, RReturnHarness, default_saves_dir, launch_game
 from . import setup_clean_env as _base_clean_env
 
 
@@ -675,32 +675,14 @@ def test_110_scrub_commit_no_sound_channel_leak(h):
         sock.unlink()
     player_dir = Path(tempfile.mkdtemp(prefix="rreturn_player_audio_"))
     world = f"rreturn_e2e_audio_110_{int(time.time())}"
-    cmd = [LAUNCHER_BIN, "play"]
-    if h.instance:
-        cmd += ["--instance", h.instance]
-    cmd += [
-        "--world",
-        world,
-        "--arg",
-        "--offscreen",
-        "--arg",
-        "--control-socket",
-        "--arg",
-        str(sock),
-        "--arg",
-        "--player-dir",
-        "--arg",
-        str(player_dir),
-    ]
-    env = dict(os.environ)
-    env.pop("HORIZON_NO_AUDIO", None)
-    env["HORIZON_AUDIO"] = "1"
-    env["HORIZON_TELEMETRY_URL"] = "off"
-    env["WGPU_BACKEND"] = "vulkan"
-    env["RRETURN_DEV"] = "1"
-    env["HORIZON_CONTROL"] = str(sock)
-
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = launch_game(
+        instance=h.instance,
+        world=world,
+        offscreen=True,
+        socket_path=sock,
+        player_dir=player_dir,
+        audio=True,
+    )
     ah = RReturnHarness(socket_path=sock, instance=h.instance, world=world)
     ah.proc = proc
     ah.player_dir = player_dir

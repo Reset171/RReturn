@@ -1,0 +1,172 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  HORIZON_SDK_BASE: https://horizon-mirror.nikitagrimm.de
+  HORIZON_TELEMETRY_URL: off
+  WGPU_BACKEND: vulkan
+  VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+
+jobs:
+  preflight:
+    name: Pre-flight, Clippy & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run pre-flight checks and unit tests
+        run: |
+          python3 tools/pr_ready.py --quick
+          python3 tools/package.py
+
+  build:
+    name: Bootstrap Horizon & Native Mod Build
+    needs: preflight
+    runs-on: ubuntu-latest
+    outputs:
+      native_version: ${{ steps.discover.outputs.native_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read toolchain version from SDK mirror
+        id: sdk
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, tomllib, urllib.request
+          pins = tomllib.loads(open("horizon-mod.toml", "rb").read().decode())["native"]
+          sdk_base = os.environ["HORIZON_SDK_BASE"].rstrip("/")
+          sdk = json.loads(urllib.request.urlopen(
+              f"{sdk_base}/sdk-{pins['horizon']}/sdk.json", timeout=60
+          ).read())
+          print(f"horizon_commit={pins['horizon']}")
+          print(f"mixins_commit={pins['mixins']}")
+          print(f"game_version={pins['game']}")
+          print(f"rust_version={sdk['toolchain']['rust']}")
+          PY
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.sdk.outputs.rust_version }}
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libudev-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libvulkan-dev libasound2-dev patchelf xz-utils
+      - name: Restore Horizon CI cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/horizon-ci/downloads
+            /tmp/horizon-ci/mojang
+            /tmp/horizon-ci/bin
+            ~/.local/share/horizon-launcher/rust
+            ~/.local/share/horizon-launcher/native/tools
+            ~/.local/share/horizon-launcher/native/sdk
+            ~/.local/share/horizon-launcher/native/prebuilt
+            ~/.local/share/horizon-launcher/versions
+          key: horizon-ci-${{ runner.os }}-${{ steps.sdk.outputs.horizon_commit }}-${{ steps.sdk.outputs.mixins_commit }}-${{ steps.sdk.outputs.game_version }}-v1
+      - name: Bootstrap Horizon tools, JDK assets & prepared resources
+        run: |
+          python3 tools/ci/bootstrap_horizon.py \
+            --work-dir /tmp/horizon-ci \
+            --data-home ~/.local/share \
+            --instance ci
+          echo "/tmp/horizon-ci/bin" >> "$GITHUB_PATH"
+      - name: Package & Native Build RReturn
+        run: |
+          python3 tools/package.py --deploy ci --native-build
+      - name: Discover native build version
+        id: discover
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          from pathlib import Path
+          inst = json.loads((Path.home() / ".local/share/horizon-launcher/instances.json").read_text())
+          ver = inst["instances"]["ci"]["version"]
+          print(f"native_version={ver}")
+          PY
+      - name: Package CI runtime artifact for E2E shards
+        run: |
+          mkdir -p /tmp/rreturn-ci-bundle
+          VER="${{ steps.discover.outputs.native_version }}"
+          cp -a ~/.local/share/horizon-launcher/versions/"$VER" /tmp/rreturn-ci-bundle/version
+          mkdir -p /tmp/rreturn-ci-bundle/resources
+          NIGHTLY=$(ls -1 ~/.local/share/horizon-launcher/versions | grep '^nightly-' | head -n1)
+          cp -a ~/.local/share/horizon-launcher/versions/"$NIGHTLY"/.local/horizon-client/${{ steps.sdk.outputs.game_version }}/. /tmp/rreturn-ci-bundle/resources/
+          cp -a ~/.local/share/horizon/instances/ci/horizon-native-mods /tmp/rreturn-ci-bundle/horizon-native-mods
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rreturn-native-bundle
+          path: /tmp/rreturn-ci-bundle
+          retention-days: 1
+
+  e2e:
+    name: E2E Shard ${{ matrix.shard }}/4
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rreturn-native-bundle
+          path: /tmp/rreturn-ci-bundle
+      - name: Install headless Vulkan and PulseAudio runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers libvulkan1 xvfb x11-utils \
+            libx11-6 libxcursor1 libxrandr2 libxi6 libxinerama1 \
+            libxkbcommon0 libxkbcommon-x11-0 libgl1 libegl1 \
+            libfontconfig1 libwayland-client0 libudev1 \
+            pulseaudio libasound2-plugins
+      - name: Configure Xvfb, PulseAudio null sink & client paths
+        run: |
+          chmod +x /tmp/rreturn-ci-bundle/version/horizon-* /tmp/rreturn-ci-bundle/version/*.so* || true
+          mkdir -p ~/.local/share/horizon/instances/ci
+          cp -a /tmp/rreturn-ci-bundle/horizon-native-mods ~/.local/share/horizon/instances/ci/horizon-native-mods
+          cat <<'EOF' > ~/.asoundrc
+          pcm.!default {
+            type pulse
+          }
+          ctl.!default {
+            type pulse
+          }
+          EOF
+          pulseaudio --start --exit-idle-time=-1 || true
+          pactl load-module module-null-sink sink_name=rreturn_null || true
+          Xvfb :90 -screen 0 1280x720x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+          sleep 2
+          {
+            echo "DISPLAY=:90"
+            if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+              echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
+            fi
+            echo "HORIZON_INSTANCE=ci"
+            echo "HORIZON_HOME=$HOME/.local/share/horizon/instances/ci"
+            echo "HORIZON_GAME_DIR=$HOME/.local/share/horizon/instances/ci"
+            echo "HORIZON_CLIENT_BIN=/tmp/rreturn-ci-bundle/version/horizon-client"
+            echo "HORIZON_RESOURCES=/tmp/rreturn-ci-bundle/resources"
+          } >> "$GITHUB_ENV"
+      - name: Run RReturn E2E Shard ${{ matrix.shard }}/4
+        run: python3 -u tools/rreturn_e2e.py --shard ${{ matrix.shard }}/4 --workers 1

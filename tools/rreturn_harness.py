@@ -13,6 +13,9 @@ LAUNCHER_BIN = shutil.which("horizon-launcher") or "/usr/lib/horizon-launcher/ho
 
 
 def default_saves_dir(instance=DEFAULT_INSTANCE):
+    horizon_home = os.environ.get("HORIZON_HOME")
+    if horizon_home:
+        return Path(horizon_home) / "saves"
     data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
     if not instance:
         try:
@@ -399,30 +402,60 @@ def launch_game(
     offscreen=True,
     socket_path=None,
     player_dir=None,
+    audio=False,
 ):
-    cmd = [
-        LAUNCHER_BIN,
-        "play",
-    ]
-    if instance:
-        cmd += ["--instance", instance]
-    cmd += [
-        "--world",
-        world,
-    ]
-    if offscreen:
-        cmd += ["--arg", "--offscreen"]
-    if socket_path is not None:
-        cmd += ["--arg", "--control-socket", "--arg", str(socket_path)]
+    client_bin = os.environ.get("HORIZON_CLIENT_BIN")
+    resources_dir = os.environ.get("HORIZON_RESOURCES")
+    if client_bin and resources_dir:
+        horizon_home = os.environ.get("HORIZON_HOME") or str(default_saves_dir(instance).parent)
+        game_dir = os.environ.get("HORIZON_GAME_DIR") or horizon_home
+        cmd = [
+            client_bin,
+            "--resources",
+            resources_dir,
+            "--game-dir",
+            game_dir,
+            "--home",
+            horizon_home,
+            "--world",
+            world,
+        ]
+        if offscreen:
+            cmd.append("--offscreen")
+        if socket_path is not None:
+            cmd += ["--control-socket", str(socket_path)]
+        else:
+            cmd += ["--control"]
+        if player_dir is not None:
+            cmd += ["--player-dir", str(player_dir)]
     else:
-        cmd += ["--arg", "--control"]
-    if player_dir is not None:
-        cmd += ["--arg", "--player-dir", "--arg", str(player_dir)]
+        cmd = [
+            LAUNCHER_BIN,
+            "play",
+        ]
+        if instance:
+            cmd += ["--instance", instance]
+        cmd += [
+            "--world",
+            world,
+        ]
+        if offscreen:
+            cmd += ["--arg", "--offscreen"]
+        if socket_path is not None:
+            cmd += ["--arg", "--control-socket", "--arg", str(socket_path)]
+        else:
+            cmd += ["--arg", "--control"]
+        if player_dir is not None:
+            cmd += ["--arg", "--player-dir", "--arg", str(player_dir)]
 
     env = dict(os.environ)
-    env["HORIZON_NO_AUDIO"] = "1"
+    if audio:
+        env.pop("HORIZON_NO_AUDIO", None)
+        env["HORIZON_AUDIO"] = "1"
+    else:
+        env["HORIZON_NO_AUDIO"] = "1"
     env["HORIZON_TELEMETRY_URL"] = "off"
-    env["WGPU_BACKEND"] = "vulkan"
+    env.setdefault("WGPU_BACKEND", "vulkan")
     env["RRETURN_DEV"] = "1"
     if socket_path is not None:
         env["HORIZON_CONTROL"] = str(socket_path)

@@ -79,6 +79,7 @@ from tools.tests.test_ui_rollback_scrub import (
     test_132_creative_hotbar_direct_place_clears_hand_on_scrub,
     test_133_virtual_cursor_scrub_and_commit_warp,
     test_137_scrub_commit_camera_turn_and_world_load_gate,
+    test_138_scrub_commit_chunk_streaming_and_no_lod_holes,
 )
 from tools.tests.test_portals import (
     test_24_nether_portal_cold_chunk,
@@ -356,6 +357,7 @@ def build_test_catalog():
         (135, "Test 135: Trial Spawner, Creaking Heart, and Raid Determinism", "determinism", test_135_trial_spawner_creaking_and_raid_determinism),
         (136, "Test 136: Custom Spawner Schedules Rollback Determinism", "determinism", test_136_custom_spawner_schedules_rollback_determinism),
         (137, "Test 137: Scrub Commit Camera Turn and World Load Gate", "scrubbing", test_137_scrub_commit_camera_turn_and_world_load_gate),
+        (138, "Test 138: Scrub Commit Chunk Streaming and No LOD Holes", "scrubbing", test_138_scrub_commit_chunk_streaming_and_no_lod_holes),
     ]
 
 

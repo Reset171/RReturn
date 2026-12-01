@@ -1334,3 +1334,123 @@ def test_137_scrub_commit_camera_turn_and_world_load_gate(h):
         except Exception:
             pass
         h.open_world(orig_world, seed=12345)
+
+
+def test_138_scrub_commit_chunk_streaming_and_no_lod_holes(h):
+    """Scrub commit after world creation/chunk growth must neither wipe outer chunks nor stall future chunk streaming."""
+    setup_clean_env(h)
+    orig_world = h.world
+    fresh_world = f"{orig_world}_fresh_chunks_{h.current_test_id}"
+    try:
+        def _start_flying():
+            for _ in range(5):
+                if h.state().get("player", {}).get("flying"):
+                    return True
+                h.raw_send("key space down")
+                h.wait(1)
+                h.raw_send("key space up")
+                h.wait(2)
+                h.raw_send("key space down")
+                h.wait(1)
+                h.raw_send("key space up")
+                h.wait(2)
+            return bool(h.state().get("player", {}).get("flying"))
+
+        h.open_world(fresh_world, seed=12345, mode="creative")
+        h.rreturn("dev on")
+        h.command("gamemode creative")
+        h.wait(3)
+        st_init = h.state()
+        p0 = st_init.get("player", {}).get("position", [0.5, 80.0, 0.5])
+        h.tp(p0[0], 185.0, p0[2])
+        h.wait(3)
+        assert h.state().get("player", {}).get("position", [0, 0, 0])[1] >= 165.0, (
+            f"Initial tp above terrain failed: {h.state()}"
+        )
+        assert _start_flying(), f"Could not toggle creative flight before scrub on: {h.state()}"
+        h.rreturn("scrub on")
+
+        # Let initial + outer chunks stream over several ticks before rewinding to start
+        h.wait(45)
+        chunks_before_stay = h.entities(32).get("loaded_chunks", 0)
+        assert chunks_before_stay > 0, chunks_before_stay
+
+        h.raw_send("key u tap")
+        h.wait(2)
+        assert _ui(h)["scrubbing"] is True, _ui(h)
+        h.rreturn("scrub seek_ticks -10000")
+        h.wait(2)
+        h.raw_send("key enter tap")
+        h.wait(3)
+        assert _ui(h)["scrubbing"] is False, _ui(h)
+
+        chunks_after_stay = h.entities(32).get("loaded_chunks", 0)
+        assert chunks_after_stay >= max(81, chunks_before_stay - 4), (
+            f"Scrub commit wiped outer chunks (LOD hole trigger)! before={chunks_before_stay}, after={chunks_after_stay}"
+        )
+
+        # Now fly forward across unvisited chunks and verify movement + chunk streaming work cleanly
+        pos_stay = h.state().get("player", {}).get("position", p0)
+        h.raw_send("look 0.0 0.0")
+        assert _start_flying(), f"Could not toggle creative flight after scrub commit: {h.state()}"
+        h.raw_send("key w down")
+        h.wait(60)
+        h.raw_send("key w up")
+        h.wait(10)
+
+        pos_stay_flew = h.state().get("player", {}).get("position", pos_stay)
+        dist_stay = ((pos_stay_flew[0] - pos_stay[0]) ** 2 + (pos_stay_flew[2] - pos_stay[2]) ** 2) ** 0.5
+        assert dist_stay >= 20.0, (
+            f"Player blocked flying forward after fresh-world scrub commit! pos_before={pos_stay}, pos_after={pos_stay_flew}, dist={dist_stay:.2f}, state={h.state()}"
+        )
+        dest_blk1 = h.block(int(pos_stay_flew[0]), int(pos_stay_flew[1]), int(pos_stay_flew[2]) + 16)
+        assert dest_blk1.get("loaded") is True, (
+            f"Forward chunks stopped loading after scrub commit! pos={pos_stay_flew}, dest={dest_blk1}"
+        )
+
+        # Case B: teleport far away so client forgets origin chunks, then scrub all the way back
+        h.command("tp @s 600.5 185.0 600.5")
+        h.wait(30)
+        h.raw_send("key u tap")
+        h.wait(2)
+        h.rreturn("scrub seek_ticks -10000")
+        h.wait(2)
+        h.raw_send("key enter tap")
+        h.wait(3)
+        assert _ui(h)["scrubbing"] is False, _ui(h)
+
+        st_after = h.state()
+        pos_after = st_after.get("player", {}).get("position", pos_stay)
+        chunks_after_commit = h.entities(32).get("loaded_chunks", 0)
+        assert chunks_after_commit >= 81, (
+            f"Scrub commit after far tp wiped chunks around player! after={chunks_after_commit}"
+        )
+
+        h.raw_send("look 0.0 0.0")
+        assert _start_flying(), f"Could not toggle creative flight after far-tp scrub commit: {h.state()}"
+        h.raw_send("key w down")
+        h.wait(60)
+        h.raw_send("key w up")
+        h.wait(10)
+
+        pos_flew = h.state().get("player", {}).get("position", pos_after)
+        dist_moved = ((pos_flew[0] - pos_after[0]) ** 2 + (pos_flew[2] - pos_after[2]) ** 2) ** 0.5
+        assert dist_moved >= 20.0, (
+            f"Player blocked flying forward after far-tp scrub commit! pos_after={pos_after}, pos_flew={pos_flew}, dist={dist_moved:.2f}"
+        )
+        dest_blk2 = h.block(int(pos_flew[0]), int(pos_flew[1]), int(pos_flew[2]) + 16)
+        assert dest_blk2.get("loaded") is True, (
+            f"Forward chunks stopped loading after far-tp scrub commit! pos={pos_flew}, dest={dest_blk2}"
+        )
+    finally:
+        try:
+            h.raw_send("key w up")
+        except Exception:
+            pass
+        try:
+            if _ui(h).get("scrubbing"):
+                h.rreturn("scrub cancel")
+            h.rreturn("scrub off")
+        except Exception:
+            pass
+        h.open_world(orig_world, seed=12345)

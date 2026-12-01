@@ -9,7 +9,7 @@ use super::scrub_server::{clear_server_scrub, record_initial_server_tick};
 use super::scrub_timeline::with_scrub_ring_mut;
 use super::storage::{global_settings_path, world_settings_path};
 use super::types::*;
-use super::ui_snapshot::resolve_ui_world_root;
+use super::ui_snapshot::{is_scrub_recordable_client, resolve_ui_world_root};
 use std::{collections::BTreeMap, fs, path::Path};
 
 pub fn sync_scrub_runtime(game: &mut Game<'_>, enabled: bool) {
@@ -29,7 +29,10 @@ pub fn sync_scrub_runtime(game: &mut Game<'_>, enabled: bool) {
             game.audio.capture = Some(Vec::new());
         }
         game.audio.record_heard = true;
-        if !game.world.chunks.is_empty() && game.native_window() {
+        if !game.world.chunks.is_empty()
+            && game.native_window()
+            && is_scrub_recordable_client(game)
+        {
             with_scrub_ring_mut(|r| r.record_initial_tick(game));
         }
     }

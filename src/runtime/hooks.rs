@@ -107,6 +107,7 @@ pub fn handle_screen_key_pressed_any(
     if game.title.is_some()
         || game.player.is_none()
         || game.screen == super::super::Screen::Dead
+        || (!is_scrubbing() && game.rreturn_is_world_loading())
     {
         return false;
     }
@@ -332,6 +333,7 @@ pub fn handle_key(game: &mut Game<'_>, key: &str, action: mod_api::KeyAction) {
     if game.title.is_some()
         || game.player.is_none()
         || game.screen == super::super::Screen::Dead
+        || (!is_scrubbing() && game.rreturn_is_world_loading())
     {
         return;
     }
@@ -433,6 +435,8 @@ pub fn handle_server_started(game: &mut Game<'_>) {
     set_player_head_skins(Default::default());
     with_scrub_ring_mut(|r| r.clear());
     clear_server_scrub();
+    reset_client_load_settle();
+    reset_server_load_settle();
     clear_reverse_audio_cache();
     let scrub_en = with_state(|st| st.scrub_enabled);
     game.audio.record_heard = scrub_en;
@@ -491,6 +495,8 @@ pub fn handle_lifecycle(game: &mut Game<'_>, phase: WorldPhase) {
             clear_client_snapshots();
             with_scrub_ring_mut(|r| r.clear());
             clear_server_scrub();
+            reset_client_load_settle();
+            reset_server_load_settle();
             clear_reverse_audio_cache();
             game.audio.capture = None;
             game.audio.record_heard = false;
@@ -503,6 +509,7 @@ pub fn handle_lifecycle(game: &mut Game<'_>, phase: WorldPhase) {
 }
 
 pub fn handle_tick(game: &mut Game<'_>) {
+    update_client_load_settle(game);
     tick_ui_mode_guard();
     flush_pending_screen_hotkey(game);
     flush_settings_ui_actions(game);
@@ -585,6 +592,7 @@ pub fn handle_tick(game: &mut Game<'_>) {
 pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
     mark_det_rng_server_thread(true);
     observe_session_entity_ids(game);
+    update_server_load_settle(game);
     if game.world.game_time % 20 == 0 || with_state(|st| st.online_players.is_empty()) {
         let players = collect_online_players(game);
         if !players.is_empty() {

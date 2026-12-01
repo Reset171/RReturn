@@ -494,6 +494,8 @@ pub struct ScrubHistoryRing {
     pub last_dim: Option<Dim>,
     pub reference_chunks: FxHashMap<(i32, i32), Arc<Chunk>>,
     pub dim_snapshots: HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>>,
+    pub dim_visuals: HashMap<Dim, ClientDimVisualState>,
+    pub dim_snapshot_ticks: HashMap<Dim, i64>,
     pub carried_sounds: Vec<SoundRecord>,
     pub entity_pool: PreviewEntityPool,
     pub particle_templates: Vec<Particle>,
@@ -668,6 +670,8 @@ impl ScrubHistoryRing {
             last_dim: None,
             reference_chunks: FxHashMap::default(),
             dim_snapshots: HashMap::new(),
+            dim_visuals: HashMap::new(),
+            dim_snapshot_ticks: HashMap::new(),
             carried_sounds: Vec::new(),
             entity_pool: PreviewEntityPool::default(),
             particle_templates: Vec::new(),
@@ -711,6 +715,8 @@ impl ScrubHistoryRing {
         self.last_dim = None;
         self.reference_chunks.clear();
         self.dim_snapshots.clear();
+        self.dim_visuals.clear();
+        self.dim_snapshot_ticks.clear();
         self.carried_sounds.clear();
         self.entity_pool.clear();
         self.particle_templates.clear();
@@ -1169,6 +1175,27 @@ impl ScrubHistoryRing {
         self.maybe_seal_client_segment();
     }
 
+    pub fn prune_dim_snapshots_to_frames(&mut self, active_dim: Dim) {
+        self.dim_snapshot_ticks.retain(|dim, tick| {
+            if *dim == active_dim {
+                return false;
+            }
+            if let Some(last_t) = self
+                .frames
+                .iter()
+                .rev()
+                .find(|f| f.dim == *dim)
+                .map(|f| f.game_time)
+            {
+                *tick = last_t;
+                true
+            } else {
+                self.dim_snapshots.remove(dim);
+                false
+            }
+        });
+    }
+
     pub fn record_tick(&mut self, game: &mut Game<'_>) {
         self.record_tick_inner(game, false);
     }
@@ -1245,6 +1272,7 @@ impl ScrubHistoryRing {
                     self.damage_markers.retain(|&t| t < now);
                     force_extract = true;
                 }
+                self.prune_dim_snapshots_to_frames(game.dim);
             }
         }
 
@@ -1252,6 +1280,15 @@ impl ScrubHistoryRing {
             if let Some(prev_dim) = self.last_dim {
                 self.dim_snapshots
                     .insert(prev_dim, self.reference_chunks.clone());
+                if let Some(prev_t) = self
+                    .frames
+                    .iter()
+                    .rev()
+                    .find(|f| f.dim == prev_dim)
+                    .map(|f| f.game_time)
+                {
+                    self.dim_snapshot_ticks.insert(prev_dim, prev_t);
+                }
                 self.dim_markers.push((now, game.dim));
             }
             self.reference_chunks = (&*game.world.chunks).clone();
@@ -1260,6 +1297,11 @@ impl ScrubHistoryRing {
             self.last_dim = Some(game.dim);
             self.last_rollback_epoch = current_epoch;
             force_extract = false;
+        }
+        if !self.dim_visuals.contains_key(&game.dim) && !game.rreturn_needs_dim_visual_sync(game.dim)
+        {
+            self.dim_visuals
+                .insert(game.dim, game.rreturn_capture_dim_visual());
         }
 
         let t_deltas_0 = std::time::Instant::now();

@@ -99,6 +99,8 @@ pub struct AnchorClientState {
     pub previous_game_mode: Option<i32>,
     pub experience: Experience,
     pub acting_abilities: Option<PlayerAbilities>,
+    pub dim_visual: ClientDimVisualState,
+    pub portal_overlay: (f32, f32),
 }
 
 thread_local! {
@@ -224,21 +226,24 @@ fn capture_anchor_client_state(game: &mut Game<'_>) -> AnchorClientState {
         previous_game_mode: game.previous_mode.map(|m| m.id()),
         experience: game.experience,
         acting_abilities: game.acting_abilities,
+        dim_visual: game.rreturn_capture_dim_visual(),
+        portal_overlay: game.rreturn_portal_overlay_state(),
     }
 }
 
 fn restore_anchor_client_state(game: &mut Game<'_>, anchor: AnchorClientState) {
-    if game.dim != anchor.dim {
-        game.dim = anchor.dim;
-        game.world.chunks = Default::default();
-        let num_sections = game.world.layout().sections() as i32;
-        for ((cx, cz), chunk) in anchor.chunks {
-            game.world.chunks.insert((cx, cz), chunk);
-            for s in 0..num_sections {
-                game.world.dirty_sections.insert((cx, s, cz));
-            }
-        }
-        game.world.revision = game.world.revision.wrapping_add(1);
+    if game.dim != anchor.dim || game.rreturn_needs_dim_visual_sync(anchor.dim) {
+        let center_pos = anchor
+            .player
+            .as_ref()
+            .map(|p| [p.position.x, p.position.y, p.position.z]);
+        game.rreturn_switch_client_dim_and_chunks(
+            anchor.dim,
+            Some(&anchor.dim_visual),
+            Some(anchor.chunks),
+            center_pos,
+            false,
+        );
     }
     game.world.day_time = anchor.day_time;
     game.world.weather = anchor.weather;
@@ -371,6 +376,7 @@ fn restore_anchor_client_state(game: &mut Game<'_>, anchor: AnchorClientState) {
     game.snap_player_model_pitch();
     restore_client_ui_on_rollback(game, &anchor.ui, &RollbackPolicy::default());
     game.rreturn_set_hand_visual_state(anchor.visible_hands, anchor.hands_replaced);
+    game.rreturn_set_portal_overlay_state(anchor.portal_overlay);
 }
 
 pub struct ScrubSession {
@@ -620,11 +626,20 @@ pub fn start_scrub(game: &mut Game<'_>) {
     s.applied_block_tick = s.anchor_tick;
     s.was_frozen_before_scrub = game.clock.frozen();
     s.server_was_frozen_before_scrub = srv_frozen;
+    let anchor_tick_for_ring = s.anchor_tick;
     let start_t = s.current_time;
     SCRUB_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
     drop(s);
 
     let anchor_snapshot = capture_anchor_client_state(game);
+    with_scrub_ring_mut(|r| {
+        r.dim_snapshots
+            .insert(anchor_snapshot.dim, anchor_snapshot.chunks.clone());
+        r.dim_visuals
+            .insert(anchor_snapshot.dim, anchor_snapshot.dim_visual.clone());
+        r.dim_snapshot_ticks
+            .insert(anchor_snapshot.dim, anchor_tick_for_ring);
+    });
     ANCHOR_STATE.with(|cell| {
         *cell.borrow_mut() = Some(anchor_snapshot);
     });
@@ -738,14 +753,27 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
     s.applied_block_tick = new_applied;
     drop(s);
 
+    let prev_dim = game.dim;
     let t_frame_start = std::time::Instant::now();
     apply_interpolated_poses_to_game(game, target_t);
+    let new_dim = game.dim;
     let mut block_rewind_us = 0;
-    if old_applied != new_applied {
+    if old_applied != new_applied || prev_dim != new_dim {
+        let effective_from = if prev_dim != new_dim {
+            with_scrub_ring(|ring| {
+                ring.dim_snapshot_ticks
+                    .get(&new_dim)
+                    .copied()
+                    .or_else(|| ring.frames.iter().rfind(|f| f.dim == new_dim).map(|f| f.game_time))
+            })
+            .unwrap_or(new_applied)
+        } else {
+            old_applied
+        };
         let t_br_0 = std::time::Instant::now();
-        apply_block_rewind_to_game(game, old_applied, new_applied);
+        apply_block_rewind_to_game(game, effective_from, new_applied);
         block_rewind_us = t_br_0.elapsed().as_micros() as u64;
-        if scrub_reverse_audio_enabled() {
+        if scrub_reverse_audio_enabled() && old_applied != new_applied {
             apply_timeline_sounds_to_game(game, old_applied, new_applied, accel);
         }
     }
@@ -801,6 +829,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
 
     game.extras.frame_partial_ticks = None;
     let saved_anchor = ANCHOR_STATE.with(|cell| cell.borrow_mut().take());
+    let anchor_dim = saved_anchor.as_ref().map(|a| a.dim);
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
 
@@ -906,7 +935,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             }
             fence_drain_us = t_fd.elapsed().as_micros() as u64;
             let t_crb_0 = std::time::Instant::now();
-            apply_client_level_rollback(game, "scrub");
+            apply_client_level_rollback_with_origin(game, "scrub", anchor_dim);
             crb_us = t_crb_0.elapsed().as_micros() as u64;
             SCRUB_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
             let t_ui_0 = std::time::Instant::now();
@@ -971,6 +1000,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             r.last_chunks_membership_rev = game.world.chunks.membership_revision();
             r.last_dim = Some(game.dim);
             r.last_rollback_epoch = get_rollback_epoch();
+            r.prune_dim_snapshots_to_frames(game.dim);
         });
         rrtl_truncate_client_after(final_tick);
         horizon_threads::release_free_memory();
@@ -1050,7 +1080,12 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
 
     game.extras.frame_partial_ticks = None;
 
-    if applied != anchor {
+    let same_dim_as_anchor = ANCHOR_STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|anchor_state| anchor_state.dim == game.dim)
+    });
+    if applied != anchor && same_dim_as_anchor {
         apply_block_rewind_to_game(game, applied, anchor);
     }
 

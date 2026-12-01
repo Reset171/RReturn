@@ -1,9 +1,33 @@
 use super::*;
+use crate::game::potions::rreturn_potions::{PotionStateExt, ThrownPotionsSnapshot};
 use horizon_client::items::ItemStack;
 use horizon_protocol::packets::play::OpenScreen;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+pub struct RemoteDimVisualState {
+    pub level: String,
+    pub level_key: mod_api::DimensionKey,
+    pub dimension: horizon_protocol::registry::DimensionType,
+    pub level_facts: Option<Arc<horizon_world::dimension_type::DimensionFacts>>,
+    pub dimension_json: Option<serde_json::Value>,
+    pub chunk_format: Arc<super::ChunkFormat>,
+    pub hashed_seed: i64,
+    pub flat: bool,
+    pub heard_level: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct ClientDimVisualState {
+    pub dim: Dim,
+    pub shape: horizon_client::chunk::LevelShape,
+    pub sky_light: bool,
+    pub nether_shading: bool,
+    pub biome_zoom: horizon_core::biome::BiomeZoom,
+    pub remote: Option<RemoteDimVisualState>,
+}
 
 const SCRUB_FENCE_CHANNEL: &str = "rreturn:fence";
 const SCRUB_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
@@ -60,6 +84,26 @@ pub trait GameRemoteContainerExt {
     fn rreturn_drain_remote_until_fence(&mut self, fence_nonce: Option<u64>, discard_world_updates: bool);
     fn rreturn_is_world_loading(&self) -> bool;
     fn rreturn_remote_backlog_empty(&self) -> bool;
+    fn rreturn_nether_lighting(&self) -> bool;
+    fn rreturn_overworld_skybox(&self) -> bool;
+    fn rreturn_ambient_light(&self) -> f32;
+    fn rreturn_remote_level(&self) -> Option<String>;
+    fn rreturn_lightmap_sky15_rgb(&self) -> Option<[u8; 3]>;
+    fn rreturn_capture_dim_visual(&self) -> ClientDimVisualState;
+    fn rreturn_needs_dim_visual_sync(&self, target_dim: Dim) -> bool;
+    fn rreturn_switch_client_dim_and_chunks(
+        &mut self,
+        target_dim: Dim,
+        visual: Option<&ClientDimVisualState>,
+        new_chunks: Option<horizon_client::fast_hash::FxHashMap<(i32, i32), Arc<Chunk>>>,
+        center_pos: Option<[f64; 3]>,
+        clear_portal_fx: bool,
+    );
+    fn rreturn_clear_remote_entities_for_dim_switch(&mut self);
+    fn rreturn_finish_seamless_level_load(&mut self);
+    fn rreturn_portal_overlay_state(&self) -> (f32, f32);
+    fn rreturn_set_portal_overlay_state(&mut self, state: (f32, f32));
+    fn rreturn_forget_extra_chunks(&mut self, gone_keys: &[(i32, i32)]);
 }
 
 impl GameRemoteContainerExt for super::Game<'_> {
@@ -78,6 +122,271 @@ impl GameRemoteContainerExt for super::Game<'_> {
 
     fn rreturn_remote_backlog_empty(&self) -> bool {
         self.remote.as_ref().is_none_or(|r| r.backlog.is_empty())
+    }
+
+    fn rreturn_nether_lighting(&self) -> bool {
+        self.nether_lighting()
+    }
+
+    fn rreturn_overworld_skybox(&self) -> bool {
+        self.overworld_skybox()
+    }
+
+    fn rreturn_ambient_light(&self) -> f32 {
+        self.dimension_type().ambient_light
+    }
+
+    fn rreturn_remote_level(&self) -> Option<String> {
+        self.remote.as_ref().map(|r| r.level.clone())
+    }
+
+    fn rreturn_lightmap_sky15_rgb(&self) -> Option<[u8; 3]> {
+        let i = 15 * 16 * 4;
+        self.renderer
+            .as_ref()
+            .filter(|r| r.lightmap_pixels[i + 3] == 255)
+            .map(|r| [r.lightmap_pixels[i], r.lightmap_pixels[i + 1], r.lightmap_pixels[i + 2]])
+    }
+
+    fn rreturn_capture_dim_visual(&self) -> ClientDimVisualState {
+        let remote = self.remote.as_ref().map(|r| {
+            let dimension_json = if r.level_environment.is_some() {
+                r.registries
+                    .id("minecraft:dimension_type", &r.dimension.name)
+                    .and_then(|idx| r.registries.dimension_json(idx))
+                    .map(|(_, json)| json)
+            } else {
+                None
+            };
+            RemoteDimVisualState {
+                level: r.level.clone(),
+                level_key: r.level_key,
+                dimension: r.dimension.clone(),
+                level_facts: r.level_facts.clone(),
+                dimension_json,
+                chunk_format: r.chunk_format.clone(),
+                hashed_seed: r.hashed_seed,
+                flat: r.flat,
+                heard_level: r.heard_level.clone(),
+            }
+        });
+        ClientDimVisualState {
+            dim: self.dim,
+            shape: self.world.shape,
+            sky_light: self.streaming.sky_light,
+            nether_shading: self.streaming.nether_shading,
+            biome_zoom: self.streaming.biome_zoom,
+            remote,
+        }
+    }
+
+    fn rreturn_needs_dim_visual_sync(&self, target_dim: Dim) -> bool {
+        self.dim != target_dim
+            || self.world.shape != target_dim.shape()
+            || self.streaming.nether_shading != self.nether_lighting()
+            || self.remote.as_ref().is_some_and(|r| {
+                r.level != target_dim.id() || r.heard_level.as_deref() != Some(target_dim.id())
+            })
+    }
+
+    fn rreturn_switch_client_dim_and_chunks(
+        &mut self,
+        target_dim: Dim,
+        visual: Option<&ClientDimVisualState>,
+        new_chunks: Option<horizon_client::fast_hash::FxHashMap<(i32, i32), Arc<Chunk>>>,
+        center_pos: Option<[f64; 3]>,
+        clear_portal_fx: bool,
+    ) {
+        if new_chunks.is_some() {
+            let old_keys: horizon_client::fast_hash::FxHashSet<(i32, i32)> =
+                self.world.chunks.keys().copied().collect();
+            self.world.chunks.clear();
+            self.streaming.forget_columns(&mut self.world, &old_keys);
+            self.streaming.free(std::mem::take(&mut self.pending_uploads));
+        }
+        self.clear_lod();
+
+        let (
+            level_id,
+            target_shape,
+            target_sky_light,
+            target_nether_shading,
+            target_biome_zoom,
+        ) = if let Some(v) = visual.filter(|v| v.dim == target_dim) {
+            let base_env = self.res.environment();
+            let lid = if let (Some(r), Some(rv)) = (self.remote.as_mut(), v.remote.as_ref()) {
+                r.level = rv.level.clone();
+                r.level_key = rv.level_key;
+                r.dimension = rv.dimension.clone();
+                r.level_facts = rv.level_facts.clone();
+                r.level_environment = rv.dimension_json.as_ref().and_then(|json| {
+                    horizon_client::environment::Environment::with_type(base_env, json)
+                });
+                r.chunk_format = rv.chunk_format.clone();
+                r.hashed_seed = rv.hashed_seed;
+                r.flat = rv.flat;
+                r.heard_level = rv.heard_level.clone().or_else(|| Some(rv.level.clone()));
+                r.resolve_clocks();
+                rv.level.clone()
+            } else {
+                target_dim.id().to_owned()
+            };
+            (lid, v.shape, v.sky_light, v.nether_shading, v.biome_zoom)
+        } else {
+            let lid = target_dim.id().to_owned();
+            let key_parsed = horizon_core::LevelKey::parse(&lid)
+                .unwrap_or(horizon_core::LevelKey::OVERWORLD);
+            let facts = horizon_world::dimension_type::DimensionFacts::of_level(key_parsed);
+            let shape = target_dim.shape();
+            let sky_light = shape.sky_light;
+            let nether_shading = facts.cardinal_light
+                == horizon_world::dimension_type::CardinalLight::Nether;
+            let biome_zoom = self.streaming.biome_zoom;
+            let base_env = self.res.environment();
+            if let Some(r) = self.remote.as_mut() {
+                let dim_type = r
+                    .registries
+                    .id("minecraft:dimension_type", &lid)
+                    .map(|idx| r.registries.dimension(idx))
+                    .unwrap_or_else(|| horizon_protocol::registry::DimensionType::vanilla(&lid));
+                let chunk_format =
+                    Arc::new(r.chunk_format.with_dimension(&dim_type).in_column(shape.column()));
+                r.dimension = dim_type;
+                r.level_facts = Some(Arc::new(facts.clone()));
+                r.level_environment = if matches!(
+                    lid.as_str(),
+                    "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end"
+                ) {
+                    None
+                } else {
+                    r.registries
+                        .id("minecraft:dimension_type", &r.dimension.name)
+                        .and_then(|idx| r.registries.dimension_json(idx))
+                        .and_then(|(_, json)| {
+                            horizon_client::environment::Environment::with_type(base_env, &json)
+                        })
+                };
+                r.chunk_format = chunk_format;
+                r.level = lid.clone();
+                r.level_key = mod_api::__private::dimension_key(&lid);
+                r.heard_level = Some(lid.clone());
+                r.resolve_clocks();
+            }
+            (lid, shape, sky_light, nether_shading, biome_zoom)
+        };
+
+        let dim_changed = self.dim != target_dim;
+        self.dim = target_dim;
+        self.world.shape = target_shape;
+        self.streaming.sky_light = target_sky_light;
+        self.streaming.nether_shading = target_nether_shading;
+        self.streaming.biome_zoom = target_biome_zoom;
+        self.streaming.relight_resent = self.remote.as_ref().is_some_and(|r| r.quiet_commands);
+        self.audio.set_world(&level_id);
+        if dim_changed {
+            self.ambience.moodiness = 0.0;
+            let (music, _) = self.situational_music();
+            self.music.stop_playing(music.as_ref(), &mut self.audio);
+            if clear_portal_fx {
+                self.screen_fx.o_portal = 0.0;
+                self.screen_fx.portal = 0.0;
+                self.portals.player = Default::default();
+            }
+        }
+
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.clear_sections(self.world.layout());
+        }
+
+        let center = center_pos
+            .map(|p| ((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4))
+            .or_else(|| {
+                self.player
+                    .as_ref()
+                    .map(|p| ((p.position.x.floor() as i32) >> 4, (p.position.z.floor() as i32) >> 4))
+            })
+            .unwrap_or((0, 0));
+        self.streaming.center = center;
+        if let Some(r) = self.remote.as_mut() {
+            r.chunk_center = center;
+        }
+
+        if let Some(chunks) = new_chunks {
+            let prev_generated = self.streaming.generated_total;
+            for (_, chunk_arc) in chunks {
+                self.streaming
+                    .insert_remote(&mut self.world, Arc::unwrap_or_clone(chunk_arc));
+            }
+            self.streaming.generated_total = prev_generated;
+        }
+        self.streaming.reload_sections(&mut self.world);
+        self.world.revision = self.world.revision.wrapping_add(1);
+    }
+
+    fn rreturn_clear_remote_entities_for_dim_switch(&mut self) {
+        self.mobs.clear();
+        self.mob_index = Default::default();
+        self.dropped.clear();
+        self.orbs.clear();
+        self.tnts.clear();
+        self.falling.clear();
+        self.boats.clear();
+        self.carts.clear();
+        self.creatures.projectiles.clear();
+        self.crystals.clear();
+        self.paintings.clear();
+        self.item_frames.clear();
+        self.armor_stands.clear();
+        self.cushions.clear();
+        self.others.clear();
+        self.dragon.discard();
+        self.tridents.clear();
+        self.rockets.clear();
+        self.breath_clouds.clear();
+        self.fangs.list.clear();
+        self.potions
+            .rreturn_restore_thrown(&ThrownPotionsSnapshot::default());
+        self.clear_remote_objects();
+        self.clear_remote_projectiles();
+        self.clear_client_particles();
+        if let Some(r) = self.remote.as_mut() {
+            r.entities.clear();
+            r.passenger_vehicles.clear();
+            r.lerps.clear();
+            r.cart_lerps.clear();
+            r.stepped.clear();
+            r.head_lerps.clear();
+            r.pending_items.clear();
+            r.predictions.clear();
+        }
+    }
+
+    fn rreturn_finish_seamless_level_load(&mut self) {
+        if let Some(r) = self.remote.as_mut() {
+            r.level_load.finish();
+            if !r.loaded_sent {
+                r.loaded_sent = true;
+                self.send(S::PlayerLoaded(Empty));
+            }
+        }
+    }
+
+    fn rreturn_portal_overlay_state(&self) -> (f32, f32) {
+        (self.screen_fx.o_portal, self.screen_fx.portal)
+    }
+
+    fn rreturn_set_portal_overlay_state(&mut self, state: (f32, f32)) {
+        self.screen_fx.o_portal = state.0;
+        self.screen_fx.portal = state.1;
+    }
+
+    fn rreturn_forget_extra_chunks(&mut self, gone_keys: &[(i32, i32)]) {
+        if gone_keys.is_empty() {
+            return;
+        }
+        let mut gone: horizon_client::fast_hash::FxHashSet<(i32, i32)> =
+            gone_keys.iter().copied().collect();
+        self.forget_remote_columns(&mut gone, false);
     }
 
     fn rreturn_on_remote_open_screen_pre(&self, p: &OpenScreen) {

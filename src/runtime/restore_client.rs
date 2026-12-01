@@ -1,6 +1,7 @@
 use super::scrub_timeline::with_scrub_ring;
 use super::super::Game;
 use super::benchmark::*;
+use super::restore::sync_streaming_lit_from_world;
 use super::snapshots::*;
 use super::types::*;
 use super::ui_snapshot::*;
@@ -192,6 +193,8 @@ pub fn apply_client_level_rollback(game: &mut Game<'_>, slot: &str) {
                 }
                 game.world.revision = game.world.revision.wrapping_add(1);
             }
+            sync_streaming_lit_from_world(game);
+            game.streaming.center = (px, pz);
             let dirty_marked = game.world.dirty_sections.len().saturating_sub(dirty_before);
             let elapsed_ms = (t_start.elapsed().as_nanos() as f64) / 1_000_000.0;
 
@@ -347,6 +350,10 @@ pub fn apply_client_level_rollback(game: &mut Game<'_>, slot: &str) {
                     }
                 }
             }
+        } else {
+            let chunk_clone = (**snap_chunk).clone();
+            game.streaming.insert_remote(&mut game.world, chunk_clone);
+            chunks_evaluated += 1;
         }
     }
     for (&(cx, cz), live_chunk) in old_chunks.iter() {
@@ -424,6 +431,8 @@ pub fn apply_client_level_rollback(game: &mut Game<'_>, slot: &str) {
         }
         game.world.revision = game.world.revision.wrapping_add(1);
     }
+    sync_streaming_lit_from_world(game);
+    game.streaming.center = (px, pz);
     let dirty_marked = game.world.dirty_sections.len().saturating_sub(dirty_before);
     let set_ms = (t_set.elapsed().as_nanos() as f64) / 1_000_000.0;
     let elapsed_ms = (t_start.elapsed().as_nanos() as f64) / 1_000_000.0;

@@ -26,7 +26,8 @@ fn should_keep_discarded_event(ev: &Event) -> bool {
             | Event::PackPop(_)
     ) || matches!(
         ev,
-        Event::Packet(pkt) if matches!(&**pkt, C::Ping(_) | C::Disconnect(_))
+        Event::Packet(pkt)
+            if matches!(&**pkt, C::Ping(_) | C::Disconnect(_) | C::ChunkBatchFinished(_))
     )
 }
 

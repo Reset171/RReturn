@@ -5,6 +5,7 @@ use super::super::{
 };
 use super::policy::RollbackPolicy;
 use super::scrub::is_scrubbing;
+use super::scrub_timeline::with_scrub_ring;
 use super::scrub_hud::{
     clamp_virtual_cursor_to_gui, get_scrub_real_cursor, get_scrub_virtual_cursor,
 };
@@ -20,7 +21,7 @@ use horizon_client::{
 };
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
@@ -406,11 +407,50 @@ pub fn client_screen_id(screen: Screen) -> &'static str {
     UiScreenKind::from_screen(screen).as_str()
 }
 
+const POST_LOAD_SETTLE_TICKS: u32 = 3;
+
+thread_local! {
+    static CLIENT_POST_LOAD_SETTLE: Cell<u32> = const { Cell::new(0) };
+}
+
+pub fn reset_client_load_settle() {
+    CLIENT_POST_LOAD_SETTLE.with(|c| c.set(0));
+}
+
+pub fn update_client_load_settle(game: &Game<'_>) {
+    if game.title.is_some() || game.rreturn_is_world_loading() {
+        reset_client_load_settle();
+        return;
+    }
+    CLIENT_POST_LOAD_SETTLE.with(|c| {
+        let cur = c.get();
+        if cur == 0 && !game.rreturn_remote_backlog_empty() {
+            return;
+        }
+        if cur < POST_LOAD_SETTLE_TICKS {
+            c.set(cur + 1);
+        }
+    });
+}
+
+pub fn is_client_post_load_settling(game: &Game<'_>) -> bool {
+    game.rreturn_is_world_loading()
+        || CLIENT_POST_LOAD_SETTLE.with(|c| c.get() < POST_LOAD_SETTLE_TICKS)
+}
+
+pub fn is_scrub_initial_sync_pending(game: &Game<'_>) -> bool {
+    with_scrub_ring(|r| r.frames.is_empty() || r.last_dim != Some(game.dim))
+        && !game.rreturn_remote_backlog_empty()
+}
+
 pub fn is_scrub_recordable_client(game: &Game<'_>) -> bool {
     game.title.is_none()
         && game.player.is_some()
         && !game.pauses_game()
         && game.screen != Screen::Dead
+        && !game.rreturn_is_world_loading()
+        && !is_client_post_load_settling(game)
+        && !is_scrub_initial_sync_pending(game)
 }
 
 pub fn is_text_input_focused(game: &Game<'_>) -> bool {
@@ -1140,6 +1180,13 @@ pub fn ui_state_json(game: &Game<'_>) -> serde_json::Value {
             "visible_off_hand".into(),
             serde_json::json!(vis_hands[1].1.as_ref().map(|st| st.item.to_string())),
         );
+        map.insert(
+            "world_loading".into(),
+            serde_json::json!(game.rreturn_is_world_loading()),
+        );
+        map.insert("yaw".into(), serde_json::json!(game.yaw));
+        map.insert("pitch".into(), serde_json::json!(game.pitch));
+        map.insert("mobs_count".into(), serde_json::json!(game.mobs.len()));
     }
     out
 }

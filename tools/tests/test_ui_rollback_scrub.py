@@ -2,6 +2,7 @@
 
 import re
 import tempfile
+import time
 from pathlib import Path
 from . import setup_clean_env
 
@@ -1164,3 +1165,172 @@ def test_133_virtual_cursor_scrub_and_commit_warp(h):
         h.command("clear @s")
         h.command("gamemode survival")
         h.wait(2)
+
+
+def test_137_scrub_commit_camera_turn_and_world_load_gate(h):
+    """Commit scrub must never snap camera back on immediate turn, and scrub must wait until loading finishes and mobs sync."""
+    setup_clean_env(h)
+    orig_world = h.world
+    h.tp(0.5, 65.0, 0.5)
+    h.rreturn("scrub on")
+
+    def ang_diff(a, b):
+        return abs((float(a) - float(b) + 180.0) % 360.0 - 180.0)
+
+    try:
+        h.raw_send("look 15.0 5.0")
+        h.wait(12)
+        h.raw_send("look 45.0 -15.0")
+        h.wait(14)
+
+        h.raw_send("key u tap")
+        h.wait(2)
+        assert _ui(h)["scrubbing"] is True, _ui(h)
+        h.rreturn("scrub seek_ticks -16")
+        h.wait(1)
+        ui_preview_enter = _ui(h)
+        yaw_restored_1 = ui_preview_enter["yaw"]
+
+        h.raw_send("key enter tap")
+        h.wait(1)
+        ui_post_enter = _ui(h)
+        assert ui_post_enter["scrubbing"] is False, ui_post_enter
+        assert ui_post_enter["pointer_captured"] is True, ui_post_enter
+
+        h.raw_send("mouse-move 420 -120")
+        h.wait(1)
+        h.raw_send("mouse-move 320 -90")
+        h.wait(2)
+        ui_turned_1 = _ui(h)
+        yaw_turned_1 = ui_turned_1["yaw"]
+        pitch_turned_1 = ui_turned_1["pitch"]
+        assert ang_diff(yaw_turned_1, yaw_restored_1) >= 15.0, (
+            f"Mouse move after Enter commit did not turn camera enough: {ui_turned_1} vs {yaw_restored_1}"
+        )
+
+        # Past the 20-tick server teleport ack timeout (`Hub::resend_teleport`)
+        h.wait(32)
+        ui_stable_1 = _ui(h)
+        assert ang_diff(ui_stable_1["yaw"], yaw_turned_1) <= 2.5, (
+            f"Camera snapped back after Enter commit! turned={yaw_turned_1:.2f}, after_32t={ui_stable_1['yaw']:.2f}, restored={yaw_restored_1:.2f}"
+        )
+        assert abs(ui_stable_1["pitch"] - pitch_turned_1) <= 2.5, (
+            f"Camera pitch snapped back after Enter commit! turned={pitch_turned_1:.2f}, after_32t={ui_stable_1['pitch']:.2f}"
+        )
+
+        # Second check: commit by clicking HUD Apply button
+        h.wait(16)
+        h.raw_send("key u tap")
+        h.wait(2)
+        h.rreturn("scrub seek_ticks -12")
+        h.wait(1)
+        yaw_restored_2 = _ui(h)["yaw"]
+        hud = h.rreturn("ui scrub_hud")
+        ax, ay = hud["apply_center"]
+        h.raw_send(f"click-at {ax:.1f} {ay:.1f}")
+        h.wait(1)
+        assert _ui(h)["scrubbing"] is False, _ui(h)
+
+        h.raw_send("mouse-move -420 110")
+        h.wait(1)
+        h.raw_send("mouse-move -320 70")
+        h.wait(2)
+        ui_turned_2 = _ui(h)
+        yaw_turned_2 = ui_turned_2["yaw"]
+        pitch_turned_2 = ui_turned_2["pitch"]
+        assert ang_diff(yaw_turned_2, yaw_restored_2) >= 15.0, (
+            f"Mouse move after Apply click did not turn camera enough: {ui_turned_2} vs {yaw_restored_2}"
+        )
+
+        h.wait(32)
+        ui_stable_2 = _ui(h)
+        assert ang_diff(ui_stable_2["yaw"], yaw_turned_2) <= 2.5, (
+            f"Camera snapped back after HUD Apply commit! turned={yaw_turned_2:.2f}, after_32t={ui_stable_2['yaw']:.2f}"
+        )
+        assert abs(ui_stable_2["pitch"] - pitch_turned_2) <= 2.5, (
+            f"Camera pitch snapped back after HUD Apply commit! turned={pitch_turned_2:.2f}, after_32t={ui_stable_2['pitch']:.2f}"
+        )
+
+        # Part 2: Loading screen gate & zero empty pre-mob history on reopen
+        load_world = f"{orig_world}_load_{h.current_test_id}"
+        h.open_world(load_world, seed=12345)
+        h.rreturn("dev on")
+        h.command("fill -4 64 -4 8 64 8 minecraft:stone")
+        h.command("fill -4 65 -4 8 69 8 minecraft:air")
+        h.command("fill 0 65 4 2 67 6 minecraft:glass")
+        h.command("fill 1 65 5 1 66 5 minecraft:air")
+        h.command("tp @s 0.5 65.0 0.5")
+        h.ensure_loaded(0.5, 65.0, 0.5)
+        h.command('summon minecraft:cow 1.5 65.0 5.5 {NoAI:1b,PersistenceRequired:1b,Tags:["rreturn_load_mob"]}')
+        h.rreturn("scrub on")
+        h.wait(8)
+        assert h.has_entity("@e[tag=rreturn_load_mob]"), "Cow failed to summon on server before save"
+        assert len(h.entities(32).get("entities", [])) >= 1, (
+            f"Cow failed to sync within 32 blocks before save: ents32={h.entities(32)}, ui={_ui(h)}"
+        )
+        h.save()
+        h.exit_to_title(timeout=30)
+
+        # Trigger reopen without wait_ready so we can press U while loading screen is active
+        h.raw_send(f"open {load_world} 12345")
+        saw_loading_tap = False
+        deadline = time.time() + 30.0
+        while time.time() < deadline:
+            scr = h.screen().get("screen")
+            if scr != "playing":
+                h.raw_send("key u tap")
+                saw_loading_tap = True
+            else:
+                break
+            time.sleep(0.05)
+
+        h.raw_send("wait-for loaded --timeout 60")
+        h.wait_ready(timeout=30)
+        ui_right_after_load = _ui(h)
+        assert ui_right_after_load["world_loading"] is False, ui_right_after_load
+        if saw_loading_tap:
+            assert ui_right_after_load["scrubbing"] is False, (
+                f"Pressing U during world loading screen activated scrub: {ui_right_after_load}"
+            )
+
+        h.wait(25)
+        live_ents32 = h.entities(32).get("entities", [])
+        assert len(live_ents32) >= 1, (
+            f"Cow missing even in live state after load! has_srv={h.has_entity('@e[tag=rreturn_load_mob]')}, ents32={h.entities(32)}, ents128={h.entities(128)}"
+        )
+        h.raw_send("key u tap")
+        h.wait(2)
+        ui_open_scrub = _ui(h)
+        assert ui_open_scrub["scrubbing"] is True, ui_open_scrub
+        h.rreturn("scrub seek_ticks -10000")
+        h.wait(2)
+        ui_earliest = _ui(h)
+        assert ui_earliest["mobs_count"] >= 1, (
+            f"Earliest scrub frame on world open had no mobs (rewound into empty loading frame): {ui_earliest}"
+        )
+        ents_earliest = h.entities(32).get("entities", [])
+        if not ents_earliest:
+            st_fail = h.rreturn("scrub status")
+            ents128_e = h.entities(128)
+            ui_e = ui_earliest
+            trace = []
+            for step_i in range(1, 35):
+                h.rreturn("scrub seek_ticks 1")
+                e32 = h.entities(32).get("entities", [])
+                trace.append((step_i, len(e32), _ui(h)["mobs_count"]))
+                if e32:
+                    break
+            assert False, (
+                f"Expected synced cow at earliest scrub tick after load, got none: "
+                f"live32={live_ents32}, ents128_earliest={ents128_e}, scrub={st_fail}, trace={trace}, ui={ui_e}"
+            )
+        h.raw_send("key esc tap")
+        h.wait(2)
+    finally:
+        try:
+            if _ui(h).get("scrubbing"):
+                h.rreturn("scrub cancel")
+            h.rreturn("scrub off")
+        except Exception:
+            pass
+        h.open_world(orig_world, seed=12345)

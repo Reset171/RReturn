@@ -509,8 +509,8 @@ fn send_owner_remote_fence(srv: &Game<'_>, nonce: u64) -> bool {
             && owner_uuid.is_none_or(|u| g.uuid == u)
             && g.participates_online()
         {
-            g.sender.flush();
             g.sender.send(body.clone());
+            g.sender.flush();
             return true;
         }
     }
@@ -518,6 +518,12 @@ fn send_owner_remote_fence(srv: &Game<'_>, nonce: u64) -> bool {
 }
 
 pub fn start_scrub(game: &mut Game<'_>) {
+    if game.rreturn_is_world_loading()
+        || is_client_post_load_settling(game)
+        || is_scrub_initial_sync_pending(game)
+    {
+        return;
+    }
     if !with_state(|st| st.scrub_enabled) {
         mod_chat(game, &tr("command.rreturn.scrub.disabled"));
         return;
@@ -593,7 +599,7 @@ pub fn start_scrub(game: &mut Game<'_>) {
     let (min_tick, max_tick) = match (client_range, server_range) {
         (Some((cmin, _cmax)), Some((smin, smax))) => (cmin.max(smin), smax),
         (Some(cr), None) => cr,
-        (None, Some(sr)) => sr,
+        (None, Some((_smin, smax))) => (smax, smax),
         (None, None) => {
             let t = srv_now_tick.unwrap_or(client_now_tick);
             (t, t)
@@ -811,9 +817,10 @@ pub fn commit_scrub(game: &mut Game<'_>) {
         game.extras.frame_partial_ticks = None;
         let preview_pose_us = t_commit_start.elapsed().as_micros() as u64;
 
-        let commit_fence = next_remote_fence_nonce();
+        let pre_fence = next_remote_fence_nonce();
+        let post_fence = next_remote_fence_nonce();
         let t_srv_call = std::time::Instant::now();
-        let (did_rollback, restored_frozen, commit_fenced, mat_us, srb_us) = if let Some(server) = &game.integrated {
+        let (did_rollback, restored_frozen, pre_fenced, post_fenced, mat_us, srb_us) = if let Some(server) = &game.integrated {
             server
                 .call(move |srv| {
                     let t_mat_0 = std::time::Instant::now();
@@ -821,6 +828,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
                         materialize_server_scrub(srv, final_tick)
                     {
                         let mat_us = t_mat_0.elapsed().as_micros() as u64;
+                        let pre_fenced = send_owner_remote_fence(srv, pre_fence);
                         let t_srb_0 = std::time::Instant::now();
                         let ok = apply_timeline_snapshot_on_server(
                             srv,
@@ -846,14 +854,14 @@ pub fn commit_scrub(game: &mut Game<'_>) {
                             });
                             host.hub.broadcast_level(&pkt);
                         }
-                        let fenced = send_owner_remote_fence(srv, commit_fence);
-                        (ok, frozen, fenced, mat_us, srb_us)
+                        let post_fenced = send_owner_remote_fence(srv, post_fence);
+                        (ok, frozen, pre_fenced, post_fenced, mat_us, srb_us)
                     } else {
                         srv.clock.set_frozen(srv_was_frozen);
-                        (false, srv_was_frozen, false, 0, 0)
+                        (false, srv_was_frozen, false, false, 0, 0)
                     }
                 })
-                .unwrap_or((false, was_frozen, false, 0, 0))
+                .unwrap_or((false, was_frozen, false, false, 0, 0))
         } else {
             let t_mat_0 = std::time::Instant::now();
             if let Some((snap, touched_unloaded, future_region_files)) =
@@ -874,9 +882,9 @@ pub fn commit_scrub(game: &mut Game<'_>) {
                 if ok {
                     truncate_server_scrub_after(snap.game_time);
                 }
-                (ok, game.clock.frozen(), false, mat_us, srb_us)
+                (ok, game.clock.frozen(), false, false, mat_us, srb_us)
             } else {
-                (false, was_frozen, false, 0, 0)
+                (false, was_frozen, false, false, 0, 0)
             }
         };
         let srv_call_total_us = t_srv_call.elapsed().as_micros() as u64;
@@ -887,13 +895,16 @@ pub fn commit_scrub(game: &mut Game<'_>) {
         let client_ui_us;
         let t_clean_start;
         if did_rollback {
-            if game.remote.is_some() {
-                let t_fd = std::time::Instant::now();
-                game.rreturn_drain_remote_until_fence(commit_fenced.then_some(commit_fence), true);
-                fence_drain_us = t_fd.elapsed().as_micros() as u64;
+            let t_fd = std::time::Instant::now();
+            if game.remote.is_some() && pre_fenced {
+                game.rreturn_drain_remote_until_fence(Some(pre_fence), true);
             }
             close_client_container_local(game);
             game.screen = super::super::Screen::Playing;
+            if game.remote.is_some() {
+                game.rreturn_drain_remote_until_fence(post_fenced.then_some(post_fence), false);
+            }
+            fence_drain_us = t_fd.elapsed().as_micros() as u64;
             let t_crb_0 = std::time::Instant::now();
             apply_client_level_rollback(game, "scrub");
             crb_us = t_crb_0.elapsed().as_micros() as u64;
@@ -1008,6 +1019,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
     game.reset_inventory_clicks();
     clear_sprint_on_commit(game);
     sync_pointer_capture_after_scrub(game);
+    game.rreturn_clear_mouse_deltas();
     if !game.rreturn_pointer_captured() {
         game.rreturn_set_cursor_pos(saved_real_cursor[0], saved_real_cursor[1]);
     }
@@ -1074,6 +1086,7 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
         });
     }
     sync_pointer_capture_after_scrub(game);
+    game.rreturn_clear_mouse_deltas();
     if !game.rreturn_pointer_captured() {
         game.rreturn_set_cursor_pos(saved_real_cursor[0], saved_real_cursor[1]);
     }

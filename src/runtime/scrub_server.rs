@@ -1099,6 +1099,50 @@ pub fn cached_server_scrub_time_range() -> Option<(i64, i64)> {
     }
 }
 
+const SERVER_POST_LOAD_SETTLE_TICKS: u32 = 3;
+
+thread_local! {
+    static SERVER_POST_LOAD_SETTLE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub fn server_owner_is_loading(srv: &Game<'_>) -> bool {
+    let Some(host) = srv.lan.as_ref() else {
+        return false;
+    };
+    let owner_uuid = host.owner.as_ref().map(|o| o.uuid);
+    let mut saw_owner = false;
+    for g in host.hub.guests.as_slice() {
+        if g.address == horizon_client::lan::conn::MEMORY_ADDRESS
+            && owner_uuid.is_none_or(|u| g.uuid == u)
+            && g.participates_online()
+        {
+            saw_owner = true;
+            if g.loading || !g.loaded || g.sent_chunks.is_empty() {
+                return true;
+            }
+        }
+    }
+    !saw_owner && host.hub.guests.as_slice().is_empty()
+}
+
+pub fn update_server_load_settle(srv: &Game<'_>) {
+    if server_owner_is_loading(srv) {
+        SERVER_POST_LOAD_SETTLE.with(|c| c.set(0));
+        return;
+    }
+    SERVER_POST_LOAD_SETTLE.with(|c| {
+        let cur = c.get();
+        if cur < SERVER_POST_LOAD_SETTLE_TICKS {
+            c.set(cur + 1);
+        }
+    });
+}
+
+fn is_server_post_load_settling(srv: &Game<'_>) -> bool {
+    server_owner_is_loading(srv)
+        || SERVER_POST_LOAD_SETTLE.with(|c| c.get() < SERVER_POST_LOAD_SETTLE_TICKS)
+}
+
 pub fn record_server_tick(game: &mut Game<'_>) {
     record_server_tick_mode(game, false);
 }
@@ -1109,6 +1153,9 @@ pub fn record_initial_server_tick(game: &mut Game<'_>) {
 
 fn record_server_tick_mode(game: &mut Game<'_>, only_if_empty: bool) {
     if !with_state(|st| st.scrub_enabled) {
+        return;
+    }
+    if is_server_post_load_settling(game) {
         return;
     }
     if !only_if_empty && !game.clock.runs_normally() {
@@ -1214,6 +1261,10 @@ pub fn truncate_server_scrub_after(max_tick: i64) {
 
 pub fn server_scrub_time_range() -> Option<(i64, i64)> {
     SERVER_JOURNAL.with(|cell| cell.borrow().time_range())
+}
+
+pub fn reset_server_load_settle() {
+    SERVER_POST_LOAD_SETTLE.with(|c| c.set(0));
 }
 
 pub fn clear_server_scrub() {

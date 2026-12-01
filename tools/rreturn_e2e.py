@@ -78,6 +78,7 @@ from tools.tests.test_ui_rollback_scrub import (
     test_131_f5_perspective_save_rollback_and_scrub,
     test_132_creative_hotbar_direct_place_clears_hand_on_scrub,
     test_133_virtual_cursor_scrub_and_commit_warp,
+    test_137_scrub_commit_camera_turn_and_world_load_gate,
 )
 from tools.tests.test_portals import (
     test_24_nether_portal_cold_chunk,
@@ -354,6 +355,7 @@ def build_test_catalog():
         (134, "Test 134: Mob Creation RNG and UUID Determinism", "determinism", test_134_mob_creation_rng_and_uuid_determinism),
         (135, "Test 135: Trial Spawner, Creaking Heart, and Raid Determinism", "determinism", test_135_trial_spawner_creaking_and_raid_determinism),
         (136, "Test 136: Custom Spawner Schedules Rollback Determinism", "determinism", test_136_custom_spawner_schedules_rollback_determinism),
+        (137, "Test 137: Scrub Commit Camera Turn and World Load Gate", "scrubbing", test_137_scrub_commit_camera_turn_and_world_load_gate),
     ]
 
 

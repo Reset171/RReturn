@@ -80,6 +80,7 @@ from tools.tests.test_ui_rollback_scrub import (
     test_133_virtual_cursor_scrub_and_commit_warp,
     test_137_scrub_commit_camera_turn_and_world_load_gate,
     test_138_scrub_commit_chunk_streaming_and_no_lod_holes,
+    test_139_scrub_nether_portal_to_overworld_lighting_and_seamless,
 )
 from tools.tests.test_portals import (
     test_24_nether_portal_cold_chunk,
@@ -358,6 +359,7 @@ def build_test_catalog():
         (136, "Test 136: Custom Spawner Schedules Rollback Determinism", "determinism", test_136_custom_spawner_schedules_rollback_determinism),
         (137, "Test 137: Scrub Commit Camera Turn and World Load Gate", "scrubbing", test_137_scrub_commit_camera_turn_and_world_load_gate),
         (138, "Test 138: Scrub Commit Chunk Streaming and No LOD Holes", "scrubbing", test_138_scrub_commit_chunk_streaming_and_no_lod_holes),
+        (139, "Test 139: Scrub Nether Portal to Overworld Lighting and Seamless", "scrubbing", test_139_scrub_nether_portal_to_overworld_lighting_and_seamless),
     ]
 
 

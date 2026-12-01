@@ -302,19 +302,20 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
     };
 
     if chosen_frame.dim != game.dim {
-        let target_chunks =
-            with_scrub_ring(|ring| ring.dim_snapshots.get(&chosen_frame.dim).cloned());
+        let (target_chunks, target_visual) = with_scrub_ring(|ring| {
+            (
+                ring.dim_snapshots.get(&chosen_frame.dim).cloned(),
+                ring.dim_visuals.get(&chosen_frame.dim).cloned(),
+            )
+        });
         if let Some(chunks) = target_chunks {
-            game.dim = chosen_frame.dim;
-            game.world.chunks = Default::default();
-            let num_sections = game.world.layout().sections() as i32;
-            for ((cx, cz), chunk) in chunks {
-                game.world.chunks.insert((cx, cz), chunk);
-                for s in 0..num_sections {
-                    game.world.dirty_sections.insert((cx, s, cz));
-                }
-            }
-            game.world.revision = game.world.revision.wrapping_add(1);
+            game.rreturn_switch_client_dim_and_chunks(
+                chosen_frame.dim,
+                target_visual.as_ref(),
+                Some(chunks),
+                Some(chosen_frame.player_pos),
+                true,
+            );
         }
     }
 

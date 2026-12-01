@@ -1184,6 +1184,15 @@ pub fn ui_state_json(game: &Game<'_>) -> serde_json::Value {
             "world_loading".into(),
             serde_json::json!(game.rreturn_is_world_loading()),
         );
+        map.insert("nether_lighting".into(), serde_json::json!(game.rreturn_nether_lighting()));
+        map.insert("overworld_skybox".into(), serde_json::json!(game.rreturn_overworld_skybox()));
+        map.insert("ambient_light".into(), serde_json::json!(game.rreturn_ambient_light()));
+        map.insert("sky_light".into(), serde_json::json!(game.streaming.sky_light));
+        map.insert("nether_shading".into(), serde_json::json!(game.streaming.nether_shading));
+        map.insert("world_min_y".into(), serde_json::json!(game.world.shape.min_y));
+        map.insert("world_height".into(), serde_json::json!(game.world.shape.height));
+        map.insert("remote_level".into(), serde_json::json!(game.rreturn_remote_level()));
+        map.insert("lightmap_sky15_rgb".into(), serde_json::json!(game.rreturn_lightmap_sky15_rgb()));
         map.insert("yaw".into(), serde_json::json!(game.yaw));
         map.insert("pitch".into(), serde_json::json!(game.pitch));
         map.insert("mobs_count".into(), serde_json::json!(game.mobs.len()));

@@ -1454,3 +1454,244 @@ def test_138_scrub_commit_chunk_streaming_and_no_lod_holes(h):
         except Exception:
             pass
         h.open_world(orig_world, seed=12345)
+
+
+def test_139_scrub_nether_portal_to_overworld_lighting_and_seamless(h):
+    """Cross-dimension scrub from Nether to Overworld Step 1 keeps Overworld bright lighting & seamless switch."""
+    orig_world = h.world
+    fresh_world = f"{orig_world}_t139"
+    try:
+        def _start_flying():
+            for _ in range(5):
+                if h.state().get("player", {}).get("flying"):
+                    return True
+                h.raw_send("key space down")
+                h.wait(1)
+                h.raw_send("key space up")
+                h.wait(2)
+                h.raw_send("key space down")
+                h.wait(1)
+                h.raw_send("key space up")
+                h.wait(2)
+            return bool(h.state().get("player", {}).get("flying"))
+
+        h.open_world(fresh_world, seed=12345, mode="creative")
+        h.rreturn("dev on")
+        h.rreturn("scrub off")
+        h.command("gamemode creative")
+        h.command("time set noon")
+        h.wait(2)
+
+        # Teleport near portal site first so chunks load cleanly, then build and light portal
+        h.tp(1400.5, 80.0, 1396.0)
+        h.raw_send("look 0.0 15.0")
+        for _ in range(25):
+            h.wait(2)
+            st_ready = h.state()
+            if (
+                not _ui(h).get("world_loading")
+                and h.block(1400, 80, 1400).get("loaded")
+                and st_ready.get("time", {}).get("time_of_day", 0) >= 6000
+            ):
+                break
+
+        h.command("fill 1398 79 1395 1402 79 1401 minecraft:stone")
+        h.command("fill 1398 80 1395 1402 84 1401 minecraft:air")
+        h.command("fill 1399 79 1399 1401 79 1401 minecraft:obsidian")
+        h.command("fill 1399 80 1400 1399 83 1400 minecraft:obsidian")
+        h.command("fill 1401 80 1400 1401 83 1400 minecraft:obsidian")
+        h.command("fill 1399 83 1400 1401 83 1400 minecraft:obsidian")
+        h.command("setblock 1400 80 1400 minecraft:nether_portal[axis=x]")
+        h.command("time set noon")
+        for _ in range(15):
+            h.wait(2)
+            if 5900 <= h.state().get("time", {}).get("time_of_day", 0) <= 12000:
+                break
+
+        st_before_scrub = h.state()
+        assert 5900 <= st_before_scrub.get("time", {}).get("time_of_day", 0) <= 12000, (
+            f"time_of_day not daytime noon before scrub on: {st_before_scrub}"
+        )
+        h.rreturn("scrub on")
+        h.wait(20)
+        scrub_st_ow = h.rreturn("scrub status")
+
+        ui_ow = _ui(h)
+        st_ow = h.state()
+        assert "overworld" in st_ow.get("dimension", ""), st_ow
+        assert ui_ow.get("nether_lighting") is False, ui_ow
+        assert ui_ow.get("sky_light") is True, ui_ow
+        assert ui_ow.get("nether_shading") is False, ui_ow
+        assert ui_ow.get("overworld_skybox") is True, ui_ow
+        assert abs(float(ui_ow.get("ambient_light", 1.0)) - 0.0) < 1e-4, ui_ow
+        assert ui_ow.get("world_min_y") == -64 and ui_ow.get("world_height") == 384, ui_ow
+        assert ui_ow.get("remote_level") == "minecraft:overworld", ui_ow
+        if ui_ow.get("lightmap_sky15_rgb") is not None:
+            assert min(ui_ow["lightmap_sky15_rgb"]) >= 200, (
+                f"Expected bright Overworld sky15 lightmap texel: {ui_ow}"
+            )
+
+        # Enter the Nether portal
+        h.tp(1400.5, 80.0, 1400.0)
+        in_nether = False
+        for _ in range(50):
+            h.wait(2)
+            st = h.state()
+            ui = _ui(h)
+            if "the_nether" in st.get("dimension", "") and not ui.get("world_loading"):
+                in_nether = True
+                break
+        assert in_nether, f"Failed to arrive in the Nether cleanly: state={h.state()}, ui={_ui(h)}"
+        h.wait(15)
+
+        ui_nether = _ui(h)
+        assert ui_nether.get("nether_lighting") is True, ui_nether
+        assert ui_nether.get("sky_light") is False, ui_nether
+        assert ui_nether.get("nether_shading") is True, ui_nether
+        assert ui_nether.get("overworld_skybox") is False, ui_nether
+        assert ui_nether.get("remote_level") == "minecraft:the_nether", ui_nether
+        assert ui_nether.get("world_min_y") == 0 and ui_nether.get("world_height") == 256, ui_nether
+        if ui_nether.get("lightmap_sky15_rgb") is not None:
+            assert max(ui_nether["lightmap_sky15_rgb"]) < 140, (
+                f"Expected dark Nether sky15 lightmap texel: {ui_nether}"
+            )
+
+        # 1) Preview back to Step 1 (Overworld): lighting/skybox/environment MUST match Overworld, never dark Nether lighting
+        h.raw_send("key u tap")
+        h.wait(2)
+        assert _ui(h).get("scrubbing") is True, _ui(h)
+        h.rreturn("scrub seek_ticks -10000")
+        h.wait(3)
+
+        st_prev_ow = h.state()
+        ui_prev_ow = _ui(h)
+        assert st_prev_ow.get("dimension") == "minecraft:overworld", (
+            f"Scrub preview to Step 1 did not switch dim to overworld: {st_prev_ow}"
+        )
+        assert ui_prev_ow.get("remote_level") == "minecraft:overworld", (
+            f"Preview remote_level stuck in Nether (causes Nether dimension_type!): {ui_prev_ow}"
+        )
+        assert ui_prev_ow.get("nether_lighting") is False, (
+            f"Overworld preview kept dark Nether cardinal lighting: {ui_prev_ow}"
+        )
+        assert ui_prev_ow.get("sky_light") is True, (
+            f"Overworld preview kept sky_light=False: {ui_prev_ow}"
+        )
+        assert ui_prev_ow.get("nether_shading") is False, (
+            f"Overworld preview kept streaming nether_shading=True: {ui_prev_ow}"
+        )
+        assert ui_prev_ow.get("overworld_skybox") is True, (
+            f"Overworld preview missing overworld skybox: {ui_prev_ow}"
+        )
+        assert abs(float(ui_prev_ow.get("ambient_light", 1.0)) - 0.0) < 1e-4, ui_prev_ow
+        assert ui_prev_ow.get("world_min_y") == -64 and ui_prev_ow.get("world_height") == 384, ui_prev_ow
+        if ui_prev_ow.get("lightmap_sky15_rgb") is not None:
+            assert min(ui_prev_ow["lightmap_sky15_rgb"]) >= 200, (
+                f"Overworld preview kept dark Nether lightmap! sky15={ui_prev_ow['lightmap_sky15_rgb']}, "
+                f"pre_time={st_before_scrub.get('time')}, scrub_st_ow={scrub_st_ow}, "
+                f"ow_time={st_ow.get('time')}, prev_time={st_prev_ow.get('time')}, "
+                f"scrub_st_prev={h.rreturn('scrub status')}, prev_weather={st_prev_ow.get('weather')}"
+            )
+
+        # 2) Bidirectional preview: scrub forward back into Nether, then back to Step 1, then cancel with Esc
+        h.rreturn("scrub seek_ticks 10000")
+        h.wait(3)
+        st_prev_ne = h.state()
+        ui_prev_ne = _ui(h)
+        assert st_prev_ne.get("dimension") == "minecraft:the_nether", st_prev_ne
+        assert ui_prev_ne.get("nether_lighting") is True, ui_prev_ne
+        assert ui_prev_ne.get("world_min_y") == 0, ui_prev_ne
+
+        h.rreturn("scrub seek_ticks -10000")
+        h.wait(3)
+        assert _ui(h).get("nether_lighting") is False, _ui(h)
+
+        h.raw_send("key escape tap")
+        h.wait(2)
+        ui_esc = _ui(h)
+        assert ui_esc.get("scrubbing") is False, ui_esc
+        assert h.state().get("dimension") == "minecraft:the_nether", h.state()
+        assert ui_esc.get("nether_lighting") is True, ui_esc
+        assert ui_esc.get("world_min_y") == 0, ui_esc
+        assert ui_esc.get("world_loading") is False, ui_esc
+
+        # 3) Seamless commit back to Step 1 (Overworld): NO loading screen, NO loading delay, bright Overworld lighting
+        h.raw_send("key u tap")
+        h.wait(2)
+        h.rreturn("scrub seek_ticks -10000")
+        h.wait(2)
+
+        t0 = time.monotonic()
+        h.raw_send("key enter tap")
+        saw_loading = False
+        first_commit_dt = None
+        for _tick_idx in range(10):
+            h.wait(1)
+            dt = time.monotonic() - t0
+            st_c = h.state()
+            ui_c = _ui(h)
+            if first_commit_dt is None and not ui_c.get("scrubbing"):
+                first_commit_dt = dt
+            if ui_c.get("world_loading") or st_c.get("screen") != "playing":
+                saw_loading = True
+                break
+        assert not saw_loading, (
+            f"Cross-dim scrub commit triggered loading screen / delay! state={h.state()}, ui={_ui(h)}"
+        )
+        assert first_commit_dt is not None and first_commit_dt < 1.0, (
+            f"Commit took too long or remained scrubbing: first_commit_dt={first_commit_dt}"
+        )
+
+        st_done = h.state()
+        ui_done = _ui(h)
+        assert st_done.get("dimension") == "minecraft:overworld", st_done
+        assert ui_done.get("remote_level") == "minecraft:overworld", ui_done
+        assert ui_done.get("nether_lighting") is False, ui_done
+        assert ui_done.get("sky_light") is True, ui_done
+        assert ui_done.get("nether_shading") is False, ui_done
+        assert ui_done.get("overworld_skybox") is True, ui_done
+        assert abs(float(ui_done.get("ambient_light", 1.0)) - 0.0) < 1e-4, ui_done
+        assert ui_done.get("world_min_y") == -64 and ui_done.get("world_height") == 384, ui_done
+        if ui_done.get("lightmap_sky15_rgb") is not None:
+            assert min(ui_done["lightmap_sky15_rgb"]) >= 200, (
+                f"Overworld after scrub commit kept dark Nether lightmap: {ui_done}"
+            )
+        pos_done = st_done.get("player", {}).get("position", [0, 0, 0])
+        assert abs(pos_done[2] - 1396.0) < 2.0, f"Player not restored to Step 1 pos: {pos_done}"
+        chunks_done = h.entities(32).get("loaded_chunks", 0)
+        assert chunks_done >= 81, f"Overworld chunks missing after seamless commit: {chunks_done}"
+
+        # 4) Verify movement works immediately and portal can be re-entered
+        h.raw_send("look 180.0 0.0")
+        assert _start_flying(), f"Could not toggle flight after seamless commit: {h.state()}"
+        h.raw_send("key w down")
+        h.wait(15)
+        h.raw_send("key w up")
+        h.wait(2)
+        pos_flew = h.state().get("player", {}).get("position", pos_done)
+        assert pos_flew[2] < pos_done[2] - 2.0, (
+            f"Movement blocked after seamless cross-dim commit: before={pos_done}, after={pos_flew}"
+        )
+
+        h.tp(1400.5, 80.0, 1400.0)
+        reentered = False
+        for _ in range(50):
+            h.wait(2)
+            st_re = h.state()
+            if "the_nether" in st_re.get("dimension", "") and not _ui(h).get("world_loading"):
+                reentered = True
+                break
+        assert reentered, f"Failed to re-enter Nether after seamless Overworld commit: {h.state()}"
+        assert _ui(h).get("nether_lighting") is True, _ui(h)
+    finally:
+        try:
+            h.raw_send("key w up")
+        except Exception:
+            pass
+        try:
+            if _ui(h).get("scrubbing"):
+                h.rreturn("scrub cancel")
+            h.rreturn("scrub off")
+        except Exception:
+            pass
+        h.open_world(orig_world, seed=12345)

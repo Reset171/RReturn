@@ -123,7 +123,7 @@ use crate::game::raids::rreturn_raids::{
     RaidRuntimeSnapshot, RaidsExt, VillageSiegeSnapshot, capture_raiding_runtime,
 };
 use crate::game::recipe_book::rreturn_recipe_book::{RecipeBookExt, RecipeUiSnapshot};
-use crate::game::remote::rreturn_remote::{GameRemoteContainerExt, RemoteExt};
+use crate::game::remote::rreturn_remote::{ClientDimVisualState, GameRemoteContainerExt, RemoteExt};
 use crate::game::sign_edit::rreturn_sign_edit::{SignEditExt, SignEditorSnapshot};
 use crate::game::stations::rreturn_stations::{StationUiSnapshot, StationsExt};
 use crate::game::stats::rreturn_stats::StatsExt;

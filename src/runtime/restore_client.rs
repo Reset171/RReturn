@@ -27,6 +27,14 @@ pub fn apply_client_rollback_with_ui(game: &mut Game<'_>, slot: &str, restore_ui
 }
 
 pub fn apply_client_level_rollback(game: &mut Game<'_>, slot: &str) {
+    apply_client_level_rollback_with_origin(game, slot, None);
+}
+
+pub fn apply_client_level_rollback_with_origin(
+    game: &mut Game<'_>,
+    slot: &str,
+    anchor_dim: Option<Dim>,
+) {
     let is_scrub = slot == "scrub";
     let t_start = std::time::Instant::now();
     if !is_scrub {
@@ -224,18 +232,64 @@ pub fn apply_client_level_rollback(game: &mut Game<'_>, slot: &str) {
         }
     };
 
-    if game.dim != client_snap.dim {
+    let (px, pz) = game
+        .player
+        .as_ref()
+        .map(|p| ((p.position.x as i32) >> 4, (p.position.z as i32) >> 4))
+        .unwrap_or((0, 0));
+
+    let dim_switched = game.dim != client_snap.dim
+        || (is_scrub && game.rreturn_needs_dim_visual_sync(client_snap.dim));
+    let crossed_dim = is_scrub
+        && (dim_switched || anchor_dim.is_some_and(|anchor| anchor != client_snap.dim));
+
+    if dim_switched {
+        if !is_scrub {
+            let elapsed_ms = (t_start.elapsed().as_nanos() as f64) / 1_000_000.0;
+            let report = format!(
+                "[RReturn][Client-Spark] === CLIENT ROLLBACK [{slot}]: {elapsed_ms:.2} ms ===\n\
+                 |-- Status: Dimension Mismatch (game: {}, snap: {})\n\
+                 |-- Blocks Changed: 0",
+                game.dim.id(),
+                client_snap.dim.id()
+            );
+            log::info!("{report}");
+            append_to_rreturn_log(&game.world_root, &report);
+            return;
+        }
+        let target_visual = with_scrub_ring(|r| r.dim_visuals.get(&client_snap.dim).cloned());
+        let center_pos = game
+            .player
+            .as_ref()
+            .map(|p| [p.position.x, p.position.y, p.position.z]);
+        game.rreturn_clear_remote_entities_for_dim_switch();
+        game.rreturn_switch_client_dim_and_chunks(
+            client_snap.dim,
+            target_visual.as_ref(),
+            Some(client_snap.chunks.clone()),
+            center_pos,
+            true,
+        );
+        game.rreturn_finish_seamless_level_load();
+        sync_streaming_lit_from_world(game);
+        sync_client_epoch();
+        game.mob_index = Default::default();
         let elapsed_ms = (t_start.elapsed().as_nanos() as f64) / 1_000_000.0;
         let report = format!(
             "[RReturn][Client-Spark] === CLIENT ROLLBACK [{slot}]: {elapsed_ms:.2} ms ===\n\
-             |-- Status: Dimension Mismatch (game: {}, snap: {})\n\
-             |-- Blocks Changed: 0",
+             |-- Status: Seamless Dim Switch (dim: {})\n\
+             |-- Chunks Installed: {}",
             game.dim.id(),
-            client_snap.dim.id()
+            client_snap.chunks.len()
         );
         log::info!("{report}");
         append_to_rreturn_log(&game.world_root, &report);
         return;
+    }
+
+    if crossed_dim {
+        game.rreturn_clear_remote_entities_for_dim_switch();
+        game.rreturn_finish_seamless_level_load();
     }
 
     let old_chunks: FxHashMap<(i32, i32), Arc<Chunk>> = (&*game.world.chunks).clone();
@@ -250,13 +304,7 @@ pub fn apply_client_level_rollback(game: &mut Game<'_>, slot: &str) {
     let mut changed_coords = Vec::new();
     let mut changed_biomes = Vec::new();
 
-    let (px, pz) = game
-        .player
-        .as_ref()
-        .map(|p| ((p.position.x as i32) >> 4, (p.position.z as i32) >> 4))
-        .unwrap_or((0, 0));
-
-    let candidate_chunks: Option<HashSet<(i32, i32)>> = if slot == "scrub" {
+    let candidate_chunks: Option<HashSet<(i32, i32)>> = if slot == "scrub" && !crossed_dim {
         let mut touched = HashSet::new();
         with_scrub_ring(|ring| {
             for frame in ring.frames.iter() {
@@ -433,6 +481,16 @@ pub fn apply_client_level_rollback(game: &mut Game<'_>, slot: &str) {
     }
     sync_streaming_lit_from_world(game);
     game.streaming.center = (px, pz);
+    if crossed_dim {
+        let extra_keys: Vec<(i32, i32)> = game
+            .world
+            .chunks
+            .keys()
+            .copied()
+            .filter(|k| !client_snap.chunks.contains_key(k))
+            .collect();
+        game.rreturn_forget_extra_chunks(&extra_keys);
+    }
     let dirty_marked = game.world.dirty_sections.len().saturating_sub(dirty_before);
     let set_ms = (t_set.elapsed().as_nanos() as f64) / 1_000_000.0;
     let elapsed_ms = (t_start.elapsed().as_nanos() as f64) / 1_000_000.0;

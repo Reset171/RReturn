@@ -317,6 +317,7 @@ pub fn restore_players_on_rollback(
             HashSet::new()
         };
 
+        let mut seamless_dim_moves: Vec<(u32, Dim, Dim)> = Vec::new();
         for gi in 0..host.hub.guests.len() {
             if !host.hub.guests[gi].placed {
                 continue;
@@ -327,8 +328,22 @@ pub fn restore_players_on_rollback(
             let p_policy = with_state(|st| {
                 resolve_player_effective_policy(st, policy, is_scrub, uuid, Some(&guest_name))
             });
+            let is_singleplayer = host.hub.guests.len() == 1
+                || host.owner.as_ref().is_some_and(|o| o.uuid == uuid);
+            let is_owner = host.owner.as_ref().is_some_and(|o| o.uuid == uuid);
+            let guest_snap = snap.guests.get(&uuid).or_else(|| {
+                if is_singleplayer {
+                    snap.guests.values().next()
+                } else {
+                    None
+                }
+            });
+            let prev_guest_dim = Dim::from_id(&host.hub.guests[gi].dimension);
+            let dim_changed = guest_snap.is_some_and(|gs| {
+                p_policy.player_position && host.hub.guests[gi].dimension != gs.dimension
+            });
             let tracked = host.hub.guests[gi].tracker.ids();
-            if is_scrub {
+            if is_scrub && !dim_changed {
                 let to_remove: Vec<i32> = tracked
                     .into_iter()
                     .filter(|id| !snap_entity_ids.contains(id))
@@ -384,20 +399,8 @@ pub fn restore_players_on_rollback(
                 g.tp_held = false;
             });
 
-            let is_singleplayer = host.hub.guests.len() == 1
-                || host.owner.as_ref().is_some_and(|o| o.uuid == uuid);
-            let guest_snap = snap.guests.get(&uuid).or_else(|| {
-                if is_singleplayer {
-                    snap.guests.values().next()
-                } else {
-                    None
-                }
-            });
-
             if let Some(gs) = guest_snap {
                 let ent_id = host.hub.guests[gi].entity_id as i32;
-                let dim_changed =
-                    p_policy.player_position && host.hub.guests[gi].dimension != gs.dimension;
                 let old_effects: Vec<&'static str> = if p_policy.player_potion_effects {
                     let mut ids = std::collections::HashSet::new();
                     for e in &host.hub.guests[gi].effects.list {
@@ -685,7 +688,26 @@ pub fn restore_players_on_rollback(
                         }));
                     }
 
-                    if !is_scrub
+                    if is_scrub && dim_changed && is_owner {
+                        let hub_ticks = host.hub.ticks;
+                        let target_chunks: horizon_client::fast_hash::FxHashSet<(i32, i32)> =
+                            game.world.chunks.keys().copied().collect();
+                        let new_cx = (gs.position[0].floor() as i32) >> 4;
+                        let new_cz = (gs.position[2].floor() as i32) >> 4;
+                        g.level_entered = hub_ticks;
+                        g.collision_exclusions.clear();
+                        g.watched.clear();
+                        g.sent_chunks = target_chunks;
+                        g.far_sent_chunks.clear();
+                        g.chunk_queue.clear();
+                        g.far_queue.clear();
+                        g.center = None;
+                        g.center_sent = Some((new_cx, new_cz));
+                        g.send(&C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+                            x: new_cx,
+                            z: new_cz,
+                        }));
+                    } else if !is_scrub
                         && let Some(active_snap_chunks) = snap.levels.get(&game.dim).map(|l| &l.chunks)
                     {
                         let mut forgot_any = false;
@@ -844,7 +866,7 @@ pub fn restore_players_on_rollback(
                         .set_game_mode(conn, gs.game_mode, &game.world, Some(game.collision));
                 }
                 if p_policy.player_position {
-                    if dim_changed {
+                    if dim_changed && !(is_scrub && is_owner) {
                         let target_dim = Dim::from_id(&gs.dimension);
                         game.level_teleports
                             .push(super::super::server_travel::LevelTeleport {
@@ -855,6 +877,9 @@ pub fn restore_players_on_rollback(
                                 vehicle: None,
                             });
                     } else {
+                        if dim_changed && is_scrub && is_owner {
+                            seamless_dim_moves.push((conn, prev_guest_dim, Dim::from_id(&gs.dimension)));
+                        }
                         host.hub.teleport(gi, Some(gs.position));
                         if p_policy.player_motion
                             && (gs.velocity.x != 0.0 || gs.velocity.y != 0.0 || gs.velocity.z != 0.0)
@@ -998,6 +1023,9 @@ pub fn restore_players_on_rollback(
         }
         host.hub.synced.clear();
         game.lan = Some(host);
+        for (conn, from_dim, to_dim) in seamless_dim_moves {
+            game.tell_mods_changed_dimension(conn, Some(from_dim), to_dim);
+        }
     }
     game.guest_packets.clear();
     game.guest_entity_events.clear();

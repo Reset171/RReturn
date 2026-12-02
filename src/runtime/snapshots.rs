@@ -148,6 +148,7 @@ pub struct GuestSnapshot {
     pub saved: Option<Tag>,
     pub hook: Option<HookSnapshot>,
     pub motion: Option<horizon_client::motion::PlayerMotion>,
+    pub play_continuity: Option<Arc<GuestPlayContinuitySnapshot>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]

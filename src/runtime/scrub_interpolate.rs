@@ -646,6 +646,17 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
+    if scrub_policy.entities_presence {
+        apply_mob_visuals_from_continuity(
+            game,
+            left_frame.game_time,
+            right_frame.game_time,
+            alpha,
+            chosen_frame.dim,
+            false,
+        );
+    }
+
     let interp_items = interpolate_entity_poses(&left_frame.items, &right_frame.items, alpha);
     let mut present_items = HashSet::new();
     game.dropped.retain_mut(|item| {
@@ -1038,7 +1049,15 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
             .insert(bp.breaker, (bp.pos, bp.stage, chosen_frame.game_time));
     }
 
-    if scrub_policy.player_motion {
+    let handled_hand = apply_hand_continuity_to_preview(
+        game,
+        left_frame.game_time,
+        right_frame.game_time,
+        alpha,
+        scrub_policy.player_inventory,
+        scrub_policy.player_motion,
+    );
+    if !handled_hand && scrub_policy.player_motion {
         let chosen_swing = &chosen_frame.arm_swing;
         if chosen_swing.swinging {
             let anim = lerp_f32(
@@ -1058,7 +1077,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
             });
             game.swing.animation = anim;
             game.swing.old_animation = anim;
-            game.swing.ticks = (anim * duration as f32).round().clamp(0.0, duration as f32) as i32;
+            game.swing.ticks = chosen_swing.ticks.clamp(0, duration);
         } else {
             game.swing.current = None;
             game.swing.animation = 0.0;
@@ -1079,31 +1098,45 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         game.heights.old_off = game.heights.off;
     }
 
-    let interpolated_particles =
-        interpolate_lossless_particles(&left_particles, &right_particles, alpha);
-    game.particles.clear();
-    for p in interpolated_particles {
-        game.particles.push(p);
+    if !apply_particle_continuity_to_game(
+        game,
+        left_frame.game_time,
+        right_frame.game_time,
+        alpha,
+        chosen_frame.dim,
+        target_time.to_bits(),
+        false,
+    ) {
+        let interpolated_particles =
+            interpolate_lossless_particles(&left_particles, &right_particles, alpha);
+        game.particles.clear();
+        for p in interpolated_particles {
+            game.particles.push(p);
+        }
+        for _ in 0..chosen_frame.elder_guardians.len() {
+            game.particles.elder_guardian();
+        }
+        let world = &game.world;
+        let facts = game.res.facts();
+        let collision = game.res.collision();
+        let player_vel = game
+            .player
+            .as_ref()
+            .map(|p| ([p.position.x, p.position.y, p.position.z], p.velocity.y));
+        let level = horizon_client::particles::ParticleLevel {
+            world,
+            facts,
+            collision,
+            player: player_vel,
+            cached_chunk: std::cell::Cell::new(None),
+        };
+        game.particles.tick(&level);
+        game.particles.sounds.clear();
+    } else {
+        for _ in 0..chosen_frame.elder_guardians.len() {
+            game.particles.elder_guardian();
+        }
     }
-    for _ in 0..chosen_frame.elder_guardians.len() {
-        game.particles.elder_guardian();
-    }
-    let world = &game.world;
-    let facts = game.res.facts();
-    let collision = game.res.collision();
-    let player_vel = game
-        .player
-        .as_ref()
-        .map(|p| ([p.position.x, p.position.y, p.position.z], p.velocity.y));
-    let level = horizon_client::particles::ParticleLevel {
-        world,
-        facts,
-        collision,
-        player: player_vel,
-        cached_chunk: std::cell::Cell::new(None),
-    };
-    game.particles.tick(&level);
-    game.particles.sounds.clear();
 }
 
 fn apply_mob_pose(live_mob: &mut super::super::Mob, pose: &InterpolatedMobPose) {
@@ -1228,6 +1261,7 @@ pub fn interpolate_lossless_particles(
                 ];
                 p.position = pos;
                 p.previous = pos;
+                p.velocity = l.vel;
                 p.size = l.size;
                 p.rgba = [
                     l.rgba[0],
@@ -1258,6 +1292,7 @@ pub fn interpolate_lossless_particles(
             ];
             p.position = pos;
             p.previous = pos;
+            p.velocity = r.vel;
             p.size = r.size;
             p.rgba = [
                 r.rgba[0],

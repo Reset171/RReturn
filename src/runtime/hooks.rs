@@ -536,9 +536,12 @@ pub fn handle_tick(game: &mut Game<'_>) {
         && game.native_window()
         && is_scrub_recordable_client(game)
     {
+        tick_post_commit_mob_continuity();
         with_scrub_ring_mut(|r| {
             r.record_tick(game);
         });
+    } else if !is_scrubbing() {
+        tick_post_commit_mob_continuity();
     }
 
     if game.screen == super::super::Screen::Dead {

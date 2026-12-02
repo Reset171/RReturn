@@ -203,6 +203,7 @@ pub fn load_slot_from_disk(world_root: &Path, slot: &str) -> Option<TimelineSnap
             saved: player_tag.clone(),
             hook: g.hook.map(HookSnapshot::from),
             motion: None,
+            play_continuity: None,
         };
 
         if let Some(tag) = &player_tag {

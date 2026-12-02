@@ -457,7 +457,7 @@ pub fn apply_level_snapshot_in_place(
         for m in game.mobs.iter_mut() {
             m.extra.static_env_stamp = None;
             m.needs_sync = true;
-            m.sync_position = true;
+            m.sync_position = !is_scrub;
         }
         if policy.dropped_items {
             game.dropped.clone_from(&snap.dropped);

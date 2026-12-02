@@ -157,6 +157,23 @@ file = "crates/horizon-client/src/game/mobs/creatures/mod.rs"
 name = "rreturn_creatures"
 source = "src/ext/creatures_ext.rs"
 
+[[native.module]]
+id = "lan_play_ext"
+file = "crates/horizon-client/src/game/network/lan_actions/shared.rs"
+name = "rreturn_lan_play"
+source = "src/ext/lan_play_ext.rs"
+
+[[native.mixin]]
+id = "remote-spawn-entity-post"
+target = "horizon_client::game::remote::Game<'_>::spawn_entity"
+kind = "RETURN"
+helper = "src/hooks/hook_remote_spawn_entity_post.rs"
+bindings = [
+  { name = "_val", ty = "()", value = "$value" },
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+  { name = "id", ty = "i32", value = "id" },
+]
+
 [[native.mixin]]
 id = "remote-poll-pre"
 target = "horizon_client::game::remote::Game<'_>::poll_remote"

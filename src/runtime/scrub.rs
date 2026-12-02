@@ -101,6 +101,9 @@ pub struct AnchorClientState {
     pub acting_abilities: Option<PlayerAbilities>,
     pub dim_visual: ClientDimVisualState,
     pub portal_overlay: (f32, f32),
+    pub anchor_tick: i64,
+    pub hand_continuity: ClientHandContinuitySnapshot,
+    pub remote_mining: Option<RemoteMiningSnapshot>,
 }
 
 thread_local! {
@@ -228,6 +231,9 @@ fn capture_anchor_client_state(game: &mut Game<'_>) -> AnchorClientState {
         acting_abilities: game.acting_abilities,
         dim_visual: game.rreturn_capture_dim_visual(),
         portal_overlay: game.rreturn_portal_overlay_state(),
+        anchor_tick: game.world.game_time,
+        hand_continuity: game.rreturn_capture_hand_continuity(),
+        remote_mining: game.rreturn_capture_remote_mining(),
     }
 }
 
@@ -258,6 +264,19 @@ fn restore_anchor_client_state(game: &mut Game<'_>, anchor: AnchorClientState) {
     }
     game.world.moving_pistons = anchor.moving_pistons;
     game.mobs = anchor.mobs;
+    for m in game.mobs.iter_mut() {
+        m.previous = m.position;
+        m.previous_yaw = m.yaw;
+        m.previous_body_yaw = m.body_yaw;
+        m.previous_head_yaw = m.head_yaw;
+        m.previous_head_pitch = m.head_pitch;
+        m.previous_limb_speed = m.limb_speed;
+        m.previous_swell = m.swell;
+        m.anim.attack_anim_o = m.anim.attack_anim;
+        m.anim.flap_o = m.anim.flap;
+        m.anim.flap_speed_o = m.anim.flap_speed;
+        m.anim.vo = m.anim.v;
+    }
     game.mob_index = Default::default();
     game.dropped = anchor.dropped;
     game.orbs = anchor.orbs;
@@ -330,7 +349,8 @@ fn restore_anchor_client_state(game: &mut Game<'_>, anchor: AnchorClientState) {
     game.fangs.list = anchor.fangs;
     game.potions.rreturn_restore_thrown(&anchor.thrown_potions);
     game.particles.clear();
-    for p in anchor.particles {
+    for mut p in anchor.particles {
+        p.previous = p.position;
         game.particles.push(p);
     }
     for _ in 0..anchor.elder_guardians.len() {
@@ -373,10 +393,14 @@ fn restore_anchor_client_state(game: &mut Game<'_>, anchor: AnchorClientState) {
     game.avatar.walk_dist_o = anchor.walk_dist;
     game.avatar.bob = anchor.bob;
     game.avatar.bob_o = anchor.bob;
-    game.snap_player_model_pitch();
-    restore_client_ui_on_rollback(game, &anchor.ui, &RollbackPolicy::default());
+    restore_client_ui_on_scrub_commit(game, &anchor.ui, &RollbackPolicy::default());
     game.rreturn_set_hand_visual_state(anchor.visible_hands, anchor.hands_replaced);
     game.rreturn_set_portal_overlay_state(anchor.portal_overlay);
+    game.rreturn_restore_hand_continuity(&anchor.hand_continuity, true);
+    game.rreturn_restore_remote_mining(anchor.remote_mining.as_ref());
+    game.rreturn_sync_held_attack_use();
+    arm_post_commit_mob_continuity(game, anchor.anchor_tick, anchor.dim);
+    invalidate_preview_particle_cache();
 }
 
 pub struct ScrubSession {
@@ -821,10 +845,6 @@ fn clear_sprint_on_commit(game: &mut Game<'_>) {
     }
     game.view.fov_modifier = 1.0;
     game.view.old_fov_modifier = 1.0;
-    game.avatar.walk_dist = 0.0;
-    game.avatar.walk_dist_o = 0.0;
-    game.avatar.bob = 0.0;
-    game.avatar.bob_o = 0.0;
 }
 
 pub fn commit_scrub(game: &mut Game<'_>) {
@@ -961,29 +981,31 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             crb_us = t_crb_0.elapsed().as_micros() as u64;
             SCRUB_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
             let t_ui_0 = std::time::Instant::now();
+            let pol = resolve_local_client_policy(game, true);
             if let Some(ui) = target_ui {
-                let pol = resolve_local_client_policy(game, true);
-                restore_client_ui_on_rollback(game, &ui, &pol);
+                restore_client_ui_on_scrub_commit(game, &ui, &pol);
             }
             client_ui_us = t_ui_0.elapsed().as_micros() as u64;
 
             t_clean_start = std::time::Instant::now();
-            let player_breaker = game.remote.as_ref().map(|r| r.entity_id);
-            with_scrub_ring(|ring| {
-                if let Some(frame) = ring.frames.iter().rfind(|f| f.game_time == final_tick) {
-                    if let Some(bp) = frame
-                        .break_progress
-                        .iter()
-                        .find(|bp| Some(bp.breaker) == player_breaker || bp.breaker == -1)
-                    {
-                        let progress = (bp.stage as f32 + 0.5) / 10.0;
-                        if let Some(r) = game.remote.as_mut() {
-                            r.destroying = Some((bp.pos, 0, progress));
-                            r.is_destroying = true;
+            if !apply_scrub_commit_continuity(game, final_tick, final_time, &pol, game.dim) {
+                let player_breaker = game.remote.as_ref().map(|r| r.entity_id);
+                with_scrub_ring(|ring| {
+                    if let Some(frame) = ring.frames.iter().rfind(|f| f.game_time == final_tick) {
+                        if let Some(bp) = frame
+                            .break_progress
+                            .iter()
+                            .find(|bp| Some(bp.breaker) == player_breaker || bp.breaker == -1)
+                        {
+                            let progress = (bp.stage as f32 + 0.5) / 10.0;
+                            if let Some(r) = game.remote.as_mut() {
+                                r.destroying = Some((bp.pos, 0, progress));
+                                r.is_destroying = true;
+                            }
                         }
                     }
-                }
-            });
+                });
+            }
             if !restored_frozen && let Some(server) = &game.integrated {
                 let _ = server.call(|srv| {
                     srv.clock.set_frozen(false);
@@ -1024,6 +1046,8 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             r.last_rollback_epoch = get_rollback_epoch();
             r.prune_dim_snapshots_to_frames(game.dim);
         });
+        truncate_client_continuity_after(final_tick);
+        invalidate_preview_particle_cache();
         rrtl_truncate_client_after(final_tick);
         horizon_threads::release_free_memory();
         let cleanup_us = t_clean_start.elapsed().as_micros() as u64;
@@ -1071,10 +1095,12 @@ pub fn commit_scrub(game: &mut Game<'_>) {
     game.reset_inventory_clicks();
     clear_sprint_on_commit(game);
     sync_pointer_capture_after_scrub(game);
+    game.rreturn_sync_held_attack_use();
     game.rreturn_clear_mouse_deltas();
     if !game.rreturn_pointer_captured() {
         game.rreturn_set_cursor_pos(saved_real_cursor[0], saved_real_cursor[1]);
     }
+    capture_last_commit_continuity(game);
 }
 
 pub fn cancel_scrub(game: &mut Game<'_>) {
@@ -1143,6 +1169,7 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
         });
     }
     sync_pointer_capture_after_scrub(game);
+    game.rreturn_sync_held_attack_use();
     game.rreturn_clear_mouse_deltas();
     if !game.rreturn_pointer_captured() {
         game.rreturn_set_cursor_pos(saved_real_cursor[0], saved_real_cursor[1]);

@@ -860,6 +860,9 @@ pub fn restore_players_on_rollback(
                 for (group, duration) in cd_packets {
                     host.hub.guests[gi].send(&C::Cooldown(play::Cooldown { group, duration }));
                 }
+                if is_scrub && p_policy.player_inventory {
+                    host.rreturn_restore_guest_play_continuity(conn, gs.play_continuity.as_deref());
+                }
 
                 if p_policy.player_abilities {
                     host.hub

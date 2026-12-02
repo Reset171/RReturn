@@ -73,19 +73,25 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libudev-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
             libfontconfig-dev libvulkan-dev libasound2-dev patchelf xz-utils
-      - name: Restore Horizon CI cache
-        uses: actions/cache@v4
+      - name: Restore Horizon bootstrap cache
+        id: boot-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             /tmp/horizon-ci/downloads
             /tmp/horizon-ci/mojang
             /tmp/horizon-ci/bin
-            ~/.local/share/horizon-launcher/rust
             ~/.local/share/horizon-launcher/native/tools
+            ~/.local/share/horizon-launcher/versions
+          key: horizon-ci-boot-${{ runner.os }}-${{ steps.sdk.outputs.horizon_commit }}-${{ steps.sdk.outputs.mixins_commit }}-${{ steps.sdk.outputs.game_version }}-v1
+      - name: Restore Horizon SDK cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/horizon-launcher/rust
             ~/.local/share/horizon-launcher/native/sdk
             ~/.local/share/horizon-launcher/native/prebuilt
-            ~/.local/share/horizon-launcher/versions
-          key: horizon-ci-${{ runner.os }}-${{ steps.sdk.outputs.horizon_commit }}-${{ steps.sdk.outputs.mixins_commit }}-${{ steps.sdk.outputs.game_version }}-v1
+          key: horizon-ci-sdk-${{ runner.os }}-${{ steps.sdk.outputs.horizon_commit }}-${{ steps.sdk.outputs.game_version }}-v1
       - name: Bootstrap Horizon tools, JDK assets & prepared resources
         run: |
           python3 tools/ci/bootstrap_horizon.py \
@@ -93,9 +99,40 @@ jobs:
             --data-home ~/.local/share \
             --instance ci
           echo "/tmp/horizon-ci/bin" >> "$GITHUB_PATH"
+      - name: Save Horizon bootstrap cache
+        if: steps.boot-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /tmp/horizon-ci/downloads
+            /tmp/horizon-ci/mojang
+            /tmp/horizon-ci/bin
+            ~/.local/share/horizon-launcher/native/tools
+            ~/.local/share/horizon-launcher/versions
+          key: horizon-ci-boot-${{ runner.os }}-${{ steps.sdk.outputs.horizon_commit }}-${{ steps.sdk.outputs.mixins_commit }}-${{ steps.sdk.outputs.game_version }}-v1
       - name: Package & Native Build RReturn
         run: |
-          python3 tools/package.py --deploy ci --native-build
+          set -o pipefail
+          if ! python3 tools/package.py --deploy ci --native-build 2>&1 | tee /tmp/native-build-cmd.log; then
+            python3 - <<'PY'
+          from pathlib import Path
+          chunks = []
+          for p in (
+              Path("/tmp/native-build-cmd.log"),
+              Path.home() / ".local/share/horizon-launcher/native/build.log",
+          ):
+              if p.is_file():
+                  lines = p.read_text(errors="replace").splitlines()[-20:]
+                  if lines:
+                      chunks.append(f"== {p.name} ==\n" + "\n".join(lines))
+          tail = "\n".join(chunks) or "native-build exited non-zero without output"
+          print(tail, flush=True)
+          esc = tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::error title=Native build failed::{esc}", flush=True)
+          PY
+            exit 1
+          fi
       - name: Discover native build version
         id: discover
         run: |

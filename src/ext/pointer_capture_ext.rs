@@ -38,19 +38,15 @@ impl PointerCaptureExt for Game<'_> {
     }
 
     fn rreturn_sync_held_attack_use(&mut self) {
-        if !self.settings.toggle_attack
-            && (self.physical_buttons.contains(&winit::event::MouseButton::Left)
+        if !self.settings.toggle_attack {
+            self.left = self.physical_buttons.contains(&winit::event::MouseButton::Left)
                 || self.agent_mouse_holds[0]
-                || self.input_holds("key.attack"))
-        {
-            self.left = true;
+                || self.input_holds("key.attack");
         }
-        if !self.settings.toggle_use
-            && (self.physical_buttons.contains(&winit::event::MouseButton::Right)
+        if !self.settings.toggle_use {
+            self.right = self.physical_buttons.contains(&winit::event::MouseButton::Right)
                 || self.agent_mouse_holds[1]
-                || self.input_holds("key.use"))
-        {
-            self.right = true;
+                || self.input_holds("key.use");
         }
     }
 }

@@ -325,7 +325,9 @@ pub fn report_scrub_continuity_json(game: &Game<'_>) -> String {
         serde_json::Value::from(hc.heights.old_main),
     );
     hand_map.insert("sway_x".to_owned(), serde_json::Value::from(hc.sway.x_bob));
+    hand_map.insert("sway_x_o".to_owned(), serde_json::Value::from(hc.sway.x_bob_o));
     hand_map.insert("sway_y".to_owned(), serde_json::Value::from(hc.sway.y_bob));
+    hand_map.insert("sway_y_o".to_owned(), serde_json::Value::from(hc.sway.y_bob_o));
     hand_map.insert(
         "strength_ticker".to_owned(),
         serde_json::Value::from(hc.hand_strength.ticker),

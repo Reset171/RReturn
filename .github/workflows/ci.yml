@@ -61,6 +61,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.sdk.outputs.rust_version }}
+          components: rust-src
           targets: wasm32-unknown-unknown
       - uses: actions/setup-java@v4
         with:

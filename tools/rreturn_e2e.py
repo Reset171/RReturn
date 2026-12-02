@@ -179,6 +179,9 @@ from tools.tests.test_scrubbing_advanced import (
     test_123_scrub_mass_tnt_disk_persistence_on_reopen,
     test_128_scrub_live_tnt_preview_multi_chunk_block_restoration,
     test_129_scrub_mob_species_villager_tp_and_dead_resurrection,
+    test_140_scrub_seamless_hand_swing_and_block_breaking_continuity,
+    test_141_scrub_seamless_mob_animation_and_resurrection_continuity,
+    test_142_scrub_seamless_particle_position_velocity_and_age_continuity,
 )
 
 HEAVY_WORLD_GROUPS = {"chunks", "dimensions", "portals"}
@@ -360,6 +363,9 @@ def build_test_catalog():
         (137, "Test 137: Scrub Commit Camera Turn and World Load Gate", "scrubbing", test_137_scrub_commit_camera_turn_and_world_load_gate),
         (138, "Test 138: Scrub Commit Chunk Streaming and No LOD Holes", "scrubbing", test_138_scrub_commit_chunk_streaming_and_no_lod_holes),
         (139, "Test 139: Scrub Nether Portal to Overworld Lighting and Seamless", "scrubbing", test_139_scrub_nether_portal_to_overworld_lighting_and_seamless),
+        (140, "Test 140: Scrub Seamless Hand Swing and Block Breaking Continuity", "scrubbing", test_140_scrub_seamless_hand_swing_and_block_breaking_continuity),
+        (141, "Test 141: Scrub Seamless Mob Animation and Resurrection Continuity", "scrubbing", test_141_scrub_seamless_mob_animation_and_resurrection_continuity),
+        (142, "Test 142: Scrub Seamless Particle Position Velocity and Age Continuity", "scrubbing", test_142_scrub_seamless_particle_position_velocity_and_age_continuity),
     ]
 
 

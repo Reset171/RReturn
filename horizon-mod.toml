@@ -183,6 +183,30 @@ helper = "src/hooks/hook_poll_remote_pre.rs"
 bindings = []
 
 [[native.mixin]]
+id = "hand-tick-pre"
+target = "horizon_client::game::hand::Game<'_>::tick_hand"
+kind = "HEAD"
+cancellable = true
+helper = "src/hooks/hook_tick_hand_pre.rs"
+bindings = []
+
+[[native.mixin]]
+id = "hand-tick-local-pre"
+target = "horizon_client::game::hand::Game<'_>::tick_local_hand"
+kind = "HEAD"
+cancellable = true
+helper = "src/hooks/hook_tick_local_hand_pre.rs"
+bindings = []
+
+[[native.mixin]]
+id = "remote-handle-input-pre"
+target = "horizon_client::game::remote::Game<'_>::remote_handle_input"
+kind = "HEAD"
+cancellable = true
+helper = "src/hooks/hook_remote_handle_input_pre.rs"
+bindings = []
+
+[[native.mixin]]
 id = "remote-open-screen-pre"
 target = "horizon_client::game::remote::Game<'_>::remote_open_screen"
 kind = "HEAD"

@@ -182,6 +182,7 @@ from tools.tests.test_scrubbing_advanced import (
     test_140_scrub_seamless_hand_swing_and_block_breaking_continuity,
     test_141_scrub_seamless_mob_animation_and_resurrection_continuity,
     test_142_scrub_seamless_particle_position_velocity_and_age_continuity,
+    test_143_scrub_preview_hand_and_mining_freeze_no_jitter,
 )
 
 HEAVY_WORLD_GROUPS = {"chunks", "dimensions", "portals"}
@@ -366,6 +367,7 @@ def build_test_catalog():
         (140, "Test 140: Scrub Seamless Hand Swing and Block Breaking Continuity", "scrubbing", test_140_scrub_seamless_hand_swing_and_block_breaking_continuity),
         (141, "Test 141: Scrub Seamless Mob Animation and Resurrection Continuity", "scrubbing", test_141_scrub_seamless_mob_animation_and_resurrection_continuity),
         (142, "Test 142: Scrub Seamless Particle Position Velocity and Age Continuity", "scrubbing", test_142_scrub_seamless_particle_position_velocity_and_age_continuity),
+        (143, "Test 143: Scrub Preview Hand and Mining Freeze No Jitter", "scrubbing", test_143_scrub_preview_hand_and_mining_freeze_no_jitter),
     ]
 
 

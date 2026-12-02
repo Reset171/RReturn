@@ -1188,6 +1188,312 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         h.wait(2)
 
 
+def test_140_scrub_seamless_hand_swing_and_block_breaking_continuity(h):
+    _setup_scrub(h)
+    try:
+        h.command("gamemode survival @s")
+        h.command("clear @s")
+        h.command("fill -2 64 -2 4 64 6 minecraft:stone")
+        h.command("fill -2 65 -2 4 69 6 minecraft:air")
+        h.command("setblock 0 65 3 minecraft:oak_log")
+        h.tp(0.5, 65.0, 0.5)
+        h.raw_send("look 0 22")
+        h.wait(8)
+
+        # Part A: Hold LMB to break block partially, scrub back mid-break,
+        # commit with LMB held, verify T+0 exact match and T+N seamless advance.
+        h.raw_send("mouse left down")
+        h.wait(18)
+        h.rreturn("scrub start")
+        h.raw_send("mouse left up")
+        h.rreturn("scrub seek_ticks -6")
+        prev = _parse_res(h.rreturn("scrub continuity"))
+        prev_hand = prev.get("hand", {})
+        assert prev_hand.get("swinging", False), f"Expected mid-swing in preview: {prev}"
+        assert prev_hand.get("swing_ticks", 0) > 0, f"Expected non-zero swing_ticks in preview: {prev}"
+        assert prev_hand.get("mining", False), f"Expected active mining in preview: {prev}"
+        prev_prog = float(prev_hand.get("mining_progress", 0.0))
+        assert 0.05 < prev_prog < 0.9, f"Unexpected mid-break preview progress {prev_prog}: {prev}"
+
+        h.raw_send("mouse left down")
+        res_c = h.rreturn("scrub commit")
+        assert "committed" in str(res_c).lower(), f"Commit failed: {res_c}"
+
+        c0 = _parse_res(h.rreturn("scrub continuity_commit"))
+        c0_hand = c0.get("hand", {})
+        assert c0_hand.get("swinging", False), f"Hand swing snapped to idle at commit T+0: {c0}"
+        assert c0_hand.get("swing_ticks") == prev_hand.get("swing_ticks"), (
+            f"swing_ticks jumped at commit T+0: preview={prev_hand}, commit={c0_hand}"
+        )
+        assert abs(float(c0_hand.get("swing_anim", 0.0)) - float(prev_hand.get("swing_anim", 0.0))) < 1e-4, (
+            f"swing_anim snapped at commit T+0: preview={prev_hand}, commit={c0_hand}"
+        )
+        assert c0_hand.get("remote_is_destroying", False), f"remote_is_destroying dropped at commit T+0: {c0}"
+        c0_done = float(c0_hand.get("remote_done", 0.0))
+        assert abs(c0_done - prev_prog) < 1e-4, (
+            f"remote destroying progress reset at commit T+0: preview={prev_prog}, commit={c0_hand}"
+        )
+
+        h.wait(1)
+        c_live = _parse_res(h.rreturn("scrub continuity"))
+        c_hand = c_live.get("hand", {})
+        dt = int(c_live.get("game_time", 0)) - int(prev.get("game_time", 0))
+        assert dt >= 1, f"Game time did not advance after commit: prev={prev}, live={c_live}"
+        assert c_hand.get("remote_is_destroying", False), f"Mining stopped after commit: {c_live}"
+        assert c_hand.get("mining_ticks") == prev_hand.get("mining_ticks", 0) + dt, (
+            f"mining_ticks did not increment by +{dt}: prev={prev_hand}, live={c_hand}"
+        )
+        expected_done = prev_prog + (dt / 60.0)
+        assert abs(float(c_hand.get("remote_done", 0.0)) - expected_done) < 0.02, (
+            f"Mining speed stalled or penalized (on_ground lost?): expected ~{expected_done:.4f}, got {c_hand}"
+        )
+
+        # Keep holding until block finishes breaking seamlessly.
+        broke = False
+        for _ in range(60):
+            h.wait(2)
+            block_res = str(h.command("execute if block 0 65 3 minecraft:air")).lower()
+            if "test passed" in block_res:
+                broke = True
+                break
+        assert broke, "Oak log failed to finish breaking after seamless commit"
+    finally:
+        try:
+            h.raw_send("mouse left up")
+        except Exception:
+            pass
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("gamemode creative @s")
+        h.command("fill 0 65 3 0 65 3 minecraft:air")
+        h.rreturn("scrub off")
+        h.wait(2)
+
+    # Part B: Mid-swing in air without holding LMB smoothly finishes remaining swing.
+    _setup_scrub(h)
+    try:
+        h.tp(0.5, 65.0, 0.5)
+        h.raw_send("look 0 -10")
+        h.wait(6)
+        h.raw_send("mouse left click")
+        t_mid = None
+        for _ in range(5):
+            h.wait(1)
+            snap = _parse_res(h.rreturn("scrub continuity"))
+            sh = snap.get("hand", {})
+            if sh.get("swinging", False) and 1 <= sh.get("swing_ticks", 0) <= 3:
+                t_mid = int(snap.get("game_time", 0))
+                break
+        assert t_mid is not None, (
+            f"Expected mid-swing during air click warmup: {_parse_res(h.rreturn('scrub continuity'))}"
+        )
+        h.wait(8)
+
+        h.rreturn("scrub start")
+        anchor = int(_parse_res(h.rreturn("scrub status")).get("anchor_tick", 0))
+        h.rreturn(f"scrub seek_ticks {t_mid - anchor}")
+        prev_full = _parse_res(h.rreturn("scrub continuity"))
+        prev = prev_full.get("hand", {})
+        assert prev.get("swinging", False) and 1 <= prev.get("swing_ticks", 0) <= 4, (
+            f"Expected early/mid-swing before commit: {prev}"
+        )
+        h.rreturn("scrub commit")
+
+        c0 = _parse_res(h.rreturn("scrub continuity_commit")).get("hand", {})
+        assert c0.get("swinging", False), f"Air swing snapped off at commit T+0: {c0}"
+        assert c0.get("swing_ticks") == prev.get("swing_ticks"), (
+            f"Air swing ticks changed at commit T+0: prev={prev}, commit={c0}"
+        )
+        assert abs(float(c0.get("swing_anim", 0.0)) - float(prev.get("swing_anim", 0.0))) < 1e-4, (
+            f"Air swing anim changed at commit T+0: prev={prev}, commit={c0}"
+        )
+        c_live_full = _parse_res(h.rreturn("scrub continuity"))
+        c_live = c_live_full.get("hand", {})
+        dt = int(c_live_full.get("game_time", 0)) - int(prev_full.get("game_time", 0))
+        expected_next = prev.get("swing_ticks", 0) + dt
+        dur = prev.get("swing_duration", 6)
+        if 0 < dt and expected_next < dur:
+            assert c_live.get("swinging", False) and c_live.get("swing_ticks") == expected_next, (
+                f"Air swing did not advance cleanly on T+{dt}: expected {expected_next}, got {c_live}"
+            )
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.rreturn("scrub off")
+        h.wait(2)
+
+
+def test_141_scrub_seamless_mob_animation_and_resurrection_continuity(h):
+    _setup_scrub(h)
+    try:
+        h.command("kill @e[type=!player]")
+        h.command("fill 16 64 16 26 64 26 minecraft:stone")
+        h.command("fill 16 65 16 26 69 26 minecraft:air")
+        h.command("fill 16 65 16 26 67 16 minecraft:glass")
+        h.command("fill 16 65 26 26 67 26 minecraft:glass")
+        h.command("fill 16 65 16 16 67 26 minecraft:glass")
+        h.command("fill 26 65 16 26 67 26 minecraft:glass")
+        h.tp(21.5, 68.0, 21.5)
+        h.wait(4)
+
+        h.command('summon minecraft:cow 19.5 65.0 21.5 {NoAI:0b,Tags:["t141_alive"]}')
+        h.command('summon minecraft:sheep 22.5 65.0 21.5 {NoAI:0b,Tags:["t141_dead"]}')
+        h.wait(4)
+        d1 = str(h.command("damage @e[tag=t141_alive,limit=1] 1 minecraft:player_attack by @s"))
+        d2 = str(h.command("damage @e[tag=t141_dead,limit=1] 1 minecraft:player_attack by @s"))
+        assert "applied" in d1.lower() or "1" in d1, f"Cow damage command failed: {d1}"
+        assert "applied" in d2.lower() or "1" in d2, f"Sheep damage command failed: {d2}"
+        h.wait(20)
+
+        def _in_pen(m):
+            pos = m.get("pos", [0.0, 0.0, 0.0])
+            return 15.0 <= pos[0] <= 27.0 and 15.0 <= pos[2] <= 27.0
+
+        t_alive = _query_gametime(h)
+        h.wait(2)
+        h.command("kill @e[tag=t141_dead]")
+        h.wait(28)
+        assert not h.has_entity("@e[tag=t141_dead]"), "Expected sheep to die before scrub"
+        pre_scrub = _parse_res(h.rreturn("scrub continuity"))
+        assert not any(m.get("kind") == "minecraft:sheep" and _in_pen(m) for m in pre_scrub.get("mobs", [])), (
+            f"Pen sheep still on client before scrub: {pre_scrub}"
+        )
+
+        h.rreturn("scrub start")
+        anchor = int(_parse_res(h.rreturn("scrub status")).get("anchor_tick", 0))
+        h.rreturn(f"scrub seek_ticks {t_alive - anchor}")
+        prev = _parse_res(h.rreturn("scrub continuity"))
+        prev_cows = [m for m in prev.get("mobs", []) if m.get("kind") == "minecraft:cow" and _in_pen(m)]
+        prev_sheep = [m for m in prev.get("mobs", []) if m.get("kind") == "minecraft:sheep" and _in_pen(m)]
+        assert len(prev_cows) == 1 and len(prev_sheep) == 1, f"Missing pen mobs in preview: {prev}"
+        cow_prev, sheep_prev = prev_cows[0], prev_sheep[0]
+        assert cow_prev.get("age", 0) >= 15 and sheep_prev.get("age", 0) >= 15, (
+            f"Mob age too small in preview: {prev_cows + prev_sheep}"
+        )
+        assert float(cow_prev.get("limb_pos", 0.0)) > 0.2 and float(sheep_prev.get("limb_pos", 0.0)) > 0.2, (
+            f"Expected panicking mobs to have active limb_pos > 0.2: {prev_cows + prev_sheep}"
+        )
+
+        res_c = h.rreturn("scrub commit")
+        assert "committed" in str(res_c).lower(), f"Commit failed: {res_c}"
+
+        c0 = _parse_res(h.rreturn("scrub continuity_commit"))
+        c0_cows = [m for m in c0.get("mobs", []) if m.get("kind") == "minecraft:cow" and _in_pen(m)]
+        c0_sheep = [m for m in c0.get("mobs", []) if m.get("kind") == "minecraft:sheep" and _in_pen(m)]
+        assert len(c0_cows) == 1 and len(c0_sheep) == 1, f"Pen mobs missing at T+0 commit: {c0}"
+        assert c0_cows[0].get("age") == cow_prev.get("age"), (
+            f"Cow age jumped at T+0: prev={cow_prev}, commit={c0_cows[0]}"
+        )
+        assert c0_sheep[0].get("age") == sheep_prev.get("age"), (
+            f"Sheep age jumped at T+0: prev={sheep_prev}, commit={c0_sheep[0]}"
+        )
+        assert abs(float(c0_cows[0].get("limb_pos", 0.0)) - float(cow_prev.get("limb_pos", 0.0))) < 1e-4, (
+            f"Cow limb_pos snapped at T+0: prev={cow_prev}, commit={c0_cows[0]}"
+        )
+        assert abs(float(c0_sheep[0].get("limb_pos", 0.0)) - float(sheep_prev.get("limb_pos", 0.0))) < 1e-4, (
+            f"Sheep limb_pos snapped at T+0: prev={sheep_prev}, commit={c0_sheep[0]}"
+        )
+
+        # Wait through server AddEntity resurrection packet burst and subsequent ticks.
+        h.wait(4)
+        assert h.has_entity("@e[tag=t141_dead]"), "Resurrected sheep missing on server after commit"
+        c4 = _parse_res(h.rreturn("scrub continuity"))
+        dt = int(c4.get("game_time", 0)) - int(c0.get("game_time", 0))
+        c4_cows = [m for m in c4.get("mobs", []) if m.get("kind") == "minecraft:cow" and _in_pen(m)]
+        c4_sheep = [m for m in c4.get("mobs", []) if m.get("kind") == "minecraft:sheep" and _in_pen(m)]
+        assert len(c4_cows) == 1 and len(c4_sheep) == 1, f"Pen mobs lost after AddEntity: {c4}"
+        assert c4_cows[0].get("age") == cow_prev.get("age", 0) + dt, (
+            f"Surviving cow age reset after +{dt} ticks: prev={cow_prev}, after={c4_cows[0]}"
+        )
+        assert c4_sheep[0].get("age") == sheep_prev.get("age", 0) + dt, (
+            f"Resurrected sheep age reset by AddEntity after +{dt} ticks: prev={sheep_prev}, after={c4_sheep[0]}"
+        )
+        assert float(c4_sheep[0].get("limb_pos", 0.0)) + 1e-4 >= float(sheep_prev.get("limb_pos", 0.0)), (
+            f"Resurrected sheep limb_pos reset backwards by AddEntity: prev={sheep_prev}, after={c4_sheep[0]}"
+        )
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("kill @e[type=!player]")
+        h.command("fill 16 64 16 26 69 26 minecraft:air")
+        h.tp(0.5, 65.0, 0.5)
+        h.rreturn("scrub off")
+        h.wait(2)
+
+
+def test_142_scrub_seamless_particle_position_velocity_and_age_continuity(h):
+    _setup_scrub(h)
+    try:
+        # Sky platform avoids low-altitude ambient leaf/water particles.
+        h.command("fill -3 159 -3 3 159 3 minecraft:stone")
+        h.command("fill -3 160 -3 3 164 3 minecraft:air")
+        h.tp(0.5, 160.0, 0.5)
+        h.wait(24)
+
+        origin = [0.5, 162.5, 2.5]
+        h.command("particle minecraft:flame 0.5 162.5 2.5 0.0 0.0 0.0 0.08 16")
+        h.wait(3)
+        t_mid = int(_parse_res(h.rreturn("scrub continuity")).get("game_time", 0))
+        h.wait(6)
+
+        h.rreturn("scrub start")
+        anchor = int(_parse_res(h.rreturn("scrub status")).get("anchor_tick", 0))
+        h.rreturn(f"scrub seek_ticks {t_mid - anchor}")
+        prev = _parse_res(h.rreturn("scrub continuity"))
+        prev_parts = [p for p in prev.get("particles", []) if p.get("ty") == "Flame"]
+        assert len(prev_parts) == 16, f"Expected 16 Flame particles in preview: {prev}"
+
+        def _dist(a, b):
+            return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5
+
+        prev_mean_dist = sum(_dist(p["pos"], origin) for p in prev_parts) / len(prev_parts)
+        assert prev_mean_dist > 0.02, f"Preview flame particles did not drift: {prev_parts[:3]}"
+        min_prev_age = min(p.get("age", 0) for p in prev_parts)
+        assert min_prev_age >= 2, f"Preview flame ages too low: {prev_parts[:3]}"
+
+        res_c = h.rreturn("scrub commit")
+        assert "committed" in str(res_c).lower(), f"Commit failed: {res_c}"
+
+        c0 = _parse_res(h.rreturn("scrub continuity_commit"))
+        c0_parts = [p for p in c0.get("particles", []) if p.get("ty") == "Flame"]
+        assert len(c0_parts) == len(prev_parts), (
+            f"Flame count changed at commit T+0: prev={len(prev_parts)}, c0={len(c0_parts)}"
+        )
+        assert all(
+            _dist(a["pos"], b["pos"]) < 1e-6 and _dist(a["vel"], b["vel"]) < 1e-6 and a["age"] == b["age"]
+            for a, b in zip(prev_parts, c0_parts)
+        ), f"Particles snapped or lost velocity at commit T+0: prev={prev_parts[:2]}, c0={c0_parts[:2]}"
+
+        h.wait(2)
+        c2 = _parse_res(h.rreturn("scrub continuity"))
+        dt = int(c2.get("game_time", 0)) - int(prev.get("game_time", 0))
+        c2_parts = [p for p in c2.get("particles", []) if p.get("ty") == "Flame"]
+        assert len(c2_parts) >= 4, f"Flame particles vanished after +{dt} ticks: {c2}"
+        c2_mean_dist = sum(_dist(p["pos"], origin) for p in c2_parts) / len(c2_parts)
+        assert c2_mean_dist > prev_mean_dist * 0.85, (
+            f"Particles snapped back toward birth origin after commit: prev_d={prev_mean_dist:.3f}, c2_d={c2_mean_dist:.3f}"
+        )
+        assert min(p.get("age", 0) for p in c2_parts) >= min_prev_age + dt, (
+            f"Flame ages did not increment by +{dt}: prev_min={min_prev_age}, c2={c2_parts[:2]}"
+        )
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("fill -3 159 -3 3 159 3 minecraft:air")
+        h.tp(0.5, 65.0, 0.5)
+        h.rreturn("scrub off")
+        h.wait(2)
+
+
+
 
 
 

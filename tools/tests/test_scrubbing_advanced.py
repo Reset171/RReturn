@@ -1493,6 +1493,82 @@ def test_142_scrub_seamless_particle_position_velocity_and_age_continuity(h):
         h.wait(2)
 
 
+def test_143_scrub_preview_hand_and_mining_freeze_no_jitter(h):
+    _setup_scrub(h)
+    try:
+        h.command("gamemode survival @s")
+        h.command("clear @s")
+        h.command("fill -2 64 -2 4 64 6 minecraft:stone")
+        h.command("fill -2 65 -2 4 69 6 minecraft:air")
+        h.command("setblock 0 65 3 minecraft:oak_log")
+        h.tp(0.5, 65.0, 0.5)
+        h.raw_send("look 0 22")
+        h.wait(8)
+
+        h.raw_send("mouse left down")
+        h.wait(16)
+        h.rreturn("scrub start")
+        # Stop at a fractional tick mid-break so sub-tick hand continuity runs.
+        h.rreturn("scrub seek_ticks -4.35")
+
+        p0 = _parse_res(h.rreturn("scrub continuity")).get("hand", {})
+        assert p0.get("swinging", False), f"Expected mid-swing in sub-tick preview: {p0}"
+        assert p0.get("mining", False), f"Expected active mining in sub-tick preview: {p0}"
+        assert abs(float(p0.get("swing_anim", 0.0)) - float(p0.get("swing_old_anim", -1.0))) < 1e-6, (
+            f"Sub-tick preview left swing_anim != swing_old_anim (camera_fraction jitter): {p0}"
+        )
+        assert abs(float(p0.get("height_main", 0.0)) - float(p0.get("height_old_main", -1.0))) < 1e-6, (
+            f"Sub-tick preview left height_main != height_old_main (camera_fraction jitter): {p0}"
+        )
+        assert abs(float(p0.get("sway_x", 0.0)) - float(p0.get("sway_x_o", 999.0))) < 1e-6, (
+            f"Sub-tick preview left sway_x != sway_x_o: {p0}"
+        )
+        assert abs(float(p0.get("sway_y", 0.0)) - float(p0.get("sway_y_o", 999.0))) < 1e-6, (
+            f"Sub-tick preview left sway_y != sway_y_o: {p0}"
+        )
+
+        # Hold LMB across multiple 20 Hz client tick windows: hand and mining must stay frozen.
+        for idx in range(5):
+            time.sleep(0.11)
+            pi = _parse_res(h.rreturn("scrub continuity")).get("hand", {})
+            assert pi == p0, (
+                f"Hand/mining state drifted or ticked during scrub hold step {idx}: expected {p0}, got {pi}"
+            )
+
+        h.raw_send("mouse left up")
+        time.sleep(0.25)
+        p_rel = _parse_res(h.rreturn("scrub continuity")).get("hand", {})
+        assert p_rel == p0, f"Hand/mining changed on mouse release during scrub: expected {p0}, got {p_rel}"
+
+        # Commit on a whole tick with LMB held and verify block finishes breaking seamlessly.
+        h.rreturn("scrub seek_ticks 0.35")
+        h.raw_send("mouse left down")
+        res_c = h.rreturn("scrub commit")
+        assert "committed" in str(res_c).lower(), f"Commit failed: {res_c}"
+
+        broke = False
+        for _ in range(60):
+            h.wait(2)
+            if "test passed" in str(h.command("execute if block 0 65 3 minecraft:air")).lower():
+                broke = True
+                break
+        assert broke, "Oak log failed to finish breaking after scrub hold + commit"
+    finally:
+        try:
+            h.raw_send("mouse left up")
+        except Exception:
+            pass
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("gamemode creative @s")
+        h.command("fill 0 65 3 0 65 3 minecraft:air")
+        h.rreturn("scrub off")
+        h.wait(2)
+
+
+
 
 
 

@@ -249,6 +249,13 @@ fn apply_mob_entry_common(mob: &mut Mob, e: &MobVisualEntry) {
     mob.extra.sprinting = e.sprinting;
 }
 
+fn align_mob_anim_prev(mob: &mut Mob) {
+    mob.anim.attack_anim_o = mob.anim.attack_anim;
+    mob.anim.flap_o = mob.anim.flap;
+    mob.anim.flap_speed_o = mob.anim.flap_speed;
+    mob.anim.vo = mob.anim.v;
+}
+
 fn align_mob_prev_fields(mob: &mut Mob) {
     mob.previous = mob.position;
     mob.previous_yaw = mob.yaw;
@@ -257,10 +264,7 @@ fn align_mob_prev_fields(mob: &mut Mob) {
     mob.previous_head_pitch = mob.head_pitch;
     mob.previous_limb_speed = mob.limb_speed;
     mob.previous_swell = mob.swell;
-    mob.anim.attack_anim_o = mob.anim.attack_anim;
-    mob.anim.flap_o = mob.anim.flap;
-    mob.anim.flap_speed_o = mob.anim.flap_speed;
-    mob.anim.vo = mob.anim.v;
+    align_mob_anim_prev(mob);
 }
 
 /// Captures exact client hand, mob animation, and particle snapshots for `game_time`.
@@ -504,6 +508,30 @@ fn find_particle_frame(
         .and_then(|i| (frames[i].dim == dim).then(|| Arc::clone(&frames[i].particles)))
 }
 
+fn interpolate_swing_animation(
+    left: &horizon_client::first_person::SwingState,
+    right: &horizon_client::first_person::SwingState,
+    alpha: f32,
+) -> f32 {
+    match (left.current, right.current) {
+        (Some(_), Some(_)) => {
+            if right.animation >= left.animation {
+                left.animation + (right.animation - left.animation) * alpha
+            } else {
+                let wrapped = left.animation + ((right.animation + 1.0) - left.animation) * alpha;
+                if wrapped >= 1.0 {
+                    wrapped - 1.0
+                } else {
+                    wrapped
+                }
+            }
+        }
+        (Some(_), None) => left.animation + (1.0 - left.animation) * alpha,
+        (None, Some(_)) => right.animation * alpha,
+        (None, None) => 0.0,
+    }
+}
+
 /// Applies captured hand, sway, equip height, and avatar bob continuity to scrub preview.
 pub fn apply_hand_continuity_to_preview(
     game: &mut Game<'_>,
@@ -528,53 +556,60 @@ pub fn apply_hand_continuity_to_preview(
     if restore_inventory {
         let prev_avatar = game.avatar;
         game.rreturn_restore_hand_continuity(&chosen.hand, false);
-        if sub_tick {
-            if left.hand.swing.current == right.hand.swing.current {
-                game.swing.old_animation = left.hand.swing.animation;
-                game.swing.animation = right.hand.swing.animation;
-            } else {
-                game.swing.old_animation = chosen.hand.swing.old_animation;
-                game.swing.animation = chosen.hand.swing.animation;
-            }
-            game.heights.old_main = left.hand.heights.main;
-            game.heights.main = right.hand.heights.main;
-            game.heights.old_off = left.hand.heights.off;
-            game.heights.off = right.hand.heights.off;
-            game.sway.x_bob_o = left.hand.sway.x_bob;
-            game.sway.x_bob = right.hand.sway.x_bob;
-            game.sway.y_bob_o = left.hand.sway.y_bob;
-            game.sway.y_bob = right.hand.sway.y_bob;
-            if restore_motion {
-                game.avatar.walk_dist_o = left.hand.avatar.walk_dist;
-                game.avatar.walk_dist = right.hand.avatar.walk_dist;
-                game.avatar.bob_o = left.hand.avatar.bob;
-                game.avatar.bob = right.hand.avatar.bob;
-                game.avatar.cloak_o = left.hand.avatar.cloak;
-                game.avatar.cloak = right.hand.avatar.cloak;
-            } else {
-                game.avatar = prev_avatar;
-            }
+        // Align old == current in preview so engine camera_fraction() never replays sub-tick jumps.
+        let (swing_anim, main_h, off_h, x_bob, y_bob, walk_dist, bob, cloak) = if sub_tick {
+            (
+                interpolate_swing_animation(&left.hand.swing, &right.hand.swing, alpha),
+                left.hand.heights.main + (right.hand.heights.main - left.hand.heights.main) * alpha,
+                left.hand.heights.off + (right.hand.heights.off - left.hand.heights.off) * alpha,
+                left.hand.sway.x_bob + (right.hand.sway.x_bob - left.hand.sway.x_bob) * alpha,
+                left.hand.sway.y_bob + (right.hand.sway.y_bob - left.hand.sway.y_bob) * alpha,
+                left.hand.avatar.walk_dist
+                    + (right.hand.avatar.walk_dist - left.hand.avatar.walk_dist) * alpha,
+                left.hand.avatar.bob + (right.hand.avatar.bob - left.hand.avatar.bob) * alpha,
+                [
+                    left.hand.avatar.cloak[0]
+                        + (right.hand.avatar.cloak[0] - left.hand.avatar.cloak[0])
+                            * f64::from(alpha),
+                    left.hand.avatar.cloak[1]
+                        + (right.hand.avatar.cloak[1] - left.hand.avatar.cloak[1])
+                            * f64::from(alpha),
+                    left.hand.avatar.cloak[2]
+                        + (right.hand.avatar.cloak[2] - left.hand.avatar.cloak[2])
+                            * f64::from(alpha),
+                ],
+            )
         } else {
-            game.swing.old_animation = chosen.hand.swing.animation;
-            game.swing.animation = chosen.hand.swing.animation;
-            game.heights.old_main = chosen.hand.heights.main;
-            game.heights.main = chosen.hand.heights.main;
-            game.heights.old_off = chosen.hand.heights.off;
-            game.heights.off = chosen.hand.heights.off;
-            game.sway.x_bob_o = chosen.hand.sway.x_bob;
-            game.sway.x_bob = chosen.hand.sway.x_bob;
-            game.sway.y_bob_o = chosen.hand.sway.y_bob;
-            game.sway.y_bob = chosen.hand.sway.y_bob;
-            if restore_motion {
-                game.avatar.walk_dist_o = chosen.hand.avatar.walk_dist;
-                game.avatar.walk_dist = chosen.hand.avatar.walk_dist;
-                game.avatar.bob_o = chosen.hand.avatar.bob;
-                game.avatar.bob = chosen.hand.avatar.bob;
-                game.avatar.cloak_o = chosen.hand.avatar.cloak;
-                game.avatar.cloak = chosen.hand.avatar.cloak;
-            } else {
-                game.avatar = prev_avatar;
-            }
+            (
+                chosen.hand.swing.animation,
+                chosen.hand.heights.main,
+                chosen.hand.heights.off,
+                chosen.hand.sway.x_bob,
+                chosen.hand.sway.y_bob,
+                chosen.hand.avatar.walk_dist,
+                chosen.hand.avatar.bob,
+                chosen.hand.avatar.cloak,
+            )
+        };
+        game.swing.old_animation = swing_anim;
+        game.swing.animation = swing_anim;
+        game.heights.old_main = main_h;
+        game.heights.main = main_h;
+        game.heights.old_off = off_h;
+        game.heights.off = off_h;
+        game.sway.x_bob_o = x_bob;
+        game.sway.x_bob = x_bob;
+        game.sway.y_bob_o = y_bob;
+        game.sway.y_bob = y_bob;
+        if restore_motion {
+            game.avatar.walk_dist_o = walk_dist;
+            game.avatar.walk_dist = walk_dist;
+            game.avatar.bob_o = bob;
+            game.avatar.bob = bob;
+            game.avatar.cloak_o = cloak;
+            game.avatar.cloak = cloak;
+        } else {
+            game.avatar = prev_avatar;
         }
     }
     true
@@ -637,15 +672,27 @@ pub fn apply_mob_visuals_from_continuity(
                 }
                 apply_mob_entry_common(mob, chosen);
                 mob.velocity = lerp_vec3(le.vel, re.vel, alpha);
+                mob.anim = chosen.anim.clone();
+                let sub_tick = left_tick != right_tick && alpha > 1e-4 && alpha < 1.0 - 1e-4;
+                if !align_prev && sub_tick {
+                    mob.anim.attack_anim =
+                        le.anim.attack_anim + (re.anim.attack_anim - le.anim.attack_anim) * alpha;
+                    mob.anim.flap = le.anim.flap + (re.anim.flap - le.anim.flap) * alpha;
+                    mob.anim.flap_speed =
+                        le.anim.flap_speed + (re.anim.flap_speed - le.anim.flap_speed) * alpha;
+                    for (dst, (l, r)) in mob
+                        .anim
+                        .v
+                        .iter_mut()
+                        .zip(le.anim.v.iter().zip(re.anim.v.iter()))
+                    {
+                        *dst = *l + (*r - *l) * alpha;
+                    }
+                }
                 if align_prev {
-                    mob.anim = chosen.anim.clone();
                     align_mob_prev_fields(mob);
                 } else {
-                    mob.anim = re.anim.clone();
-                    mob.anim.attack_anim_o = le.anim.attack_anim;
-                    mob.anim.flap_o = le.anim.flap;
-                    mob.anim.flap_speed_o = le.anim.flap_speed;
-                    mob.anim.vo = le.anim.v;
+                    align_mob_anim_prev(mob);
                 }
             }
             (Some(only), None) | (None, Some(only)) if only.kind_id == mob.kind.id => {
@@ -665,6 +712,8 @@ pub fn apply_mob_visuals_from_continuity(
                 mob.anim = only.anim.clone();
                 if align_prev {
                     align_mob_prev_fields(mob);
+                } else {
+                    align_mob_anim_prev(mob);
                 }
             }
             _ => {

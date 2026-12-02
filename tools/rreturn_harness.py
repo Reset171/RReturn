@@ -435,6 +435,9 @@ def launch_game(
         ]
         if instance:
             cmd += ["--instance", instance]
+        version = os.environ.get("HORIZON_VERSION")
+        if version:
+            cmd += ["--version", version]
         cmd += [
             "--world",
             world,

@@ -47,7 +47,11 @@ jobs:
           pins = tomllib.loads(open("horizon-mod.toml", "rb").read().decode())["native"]
           sdk_base = os.environ["HORIZON_SDK_BASE"].rstrip("/")
           sdk = json.loads(urllib.request.urlopen(
-              f"{sdk_base}/sdk-{pins['horizon']}/sdk.json", timeout=60
+              urllib.request.Request(
+                  f"{sdk_base}/sdk-{pins['horizon']}/sdk.json",
+                  headers={"User-Agent": "rreturn-ci-bootstrap/1.0"},
+              ),
+              timeout=60,
           ).read())
           print(f"horizon_commit={pins['horizon']}")
           print(f"mixins_commit={pins['mixins']}")

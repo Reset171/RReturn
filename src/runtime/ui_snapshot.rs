@@ -943,6 +943,23 @@ pub fn restore_client_ui_on_rollback(
     ui: &ClientUiSnapshot,
     policy: &RollbackPolicy,
 ) {
+    restore_client_ui_on_rollback_inner(game, ui, policy, false);
+}
+
+pub fn restore_client_ui_on_scrub_commit(
+    game: &mut Game<'_>,
+    ui: &ClientUiSnapshot,
+    policy: &RollbackPolicy,
+) {
+    restore_client_ui_on_rollback_inner(game, ui, policy, true);
+}
+
+fn restore_client_ui_on_rollback_inner(
+    game: &mut Game<'_>,
+    ui: &ClientUiSnapshot,
+    policy: &RollbackPolicy,
+    preserve_hands: bool,
+) {
     let saved_cursor = get_scrub_real_cursor(game);
     arm_ui_mode_guard(6);
     let _ = game.poll_remote();
@@ -976,7 +993,9 @@ pub fn restore_client_ui_on_rollback(
     }
     apply_client_ui_exact(game, ui, restore_items, restore_recipe_book, false);
     if restore_items {
-        game.rreturn_sync_hands_to_inventory();
+        if !preserve_hands {
+            game.rreturn_sync_hands_to_inventory();
+        }
         game.rreturn_sync_creative_cache();
     }
     if !game.rreturn_pointer_captured() {

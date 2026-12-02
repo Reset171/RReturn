@@ -710,6 +710,7 @@ pub fn capture_guests_snapshot(game: &Game<'_>) -> (HashMap<u128, GuestSnapshot>
                     saved: g.saved.clone(),
                     hook,
                     motion: motion.cloned(),
+                    play_continuity: None,
                 },
             );
         }

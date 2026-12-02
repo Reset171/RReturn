@@ -290,3 +290,173 @@ pub fn report_status(game: &Game<'_>) -> String {
         )
     })
 }
+
+pub fn report_scrub_continuity_json(game: &Game<'_>) -> String {
+    let hc = game.rreturn_capture_hand_continuity();
+    let rm = game.rreturn_capture_remote_mining();
+
+    let mut hand_map = serde_json::Map::new();
+    hand_map.insert(
+        "swinging".to_owned(),
+        serde_json::Value::Bool(hc.swing.current.is_some()),
+    );
+    hand_map.insert(
+        "swing_ticks".to_owned(),
+        serde_json::Value::from(hc.swing.ticks),
+    );
+    hand_map.insert(
+        "swing_duration".to_owned(),
+        serde_json::Value::from(hc.swing.current.map_or(0, |c| c.duration_ticks)),
+    );
+    hand_map.insert(
+        "swing_anim".to_owned(),
+        serde_json::Value::from(hc.swing.animation),
+    );
+    hand_map.insert(
+        "swing_old_anim".to_owned(),
+        serde_json::Value::from(hc.swing.old_animation),
+    );
+    hand_map.insert(
+        "height_main".to_owned(),
+        serde_json::Value::from(hc.heights.main),
+    );
+    hand_map.insert(
+        "height_old_main".to_owned(),
+        serde_json::Value::from(hc.heights.old_main),
+    );
+    hand_map.insert("sway_x".to_owned(), serde_json::Value::from(hc.sway.x_bob));
+    hand_map.insert("sway_y".to_owned(), serde_json::Value::from(hc.sway.y_bob));
+    hand_map.insert(
+        "strength_ticker".to_owned(),
+        serde_json::Value::from(hc.hand_strength.ticker),
+    );
+    hand_map.insert(
+        "swap_ticker".to_owned(),
+        serde_json::Value::from(hc.hand_strength.swap_ticker),
+    );
+    hand_map.insert(
+        "mining".to_owned(),
+        serde_json::Value::Bool(hc.mining.is_some()),
+    );
+    if let Some((pos, prog, _, ticks)) = hc.mining {
+        hand_map.insert("mining_pos".to_owned(), serde_json::json!(pos));
+        hand_map.insert("mining_progress".to_owned(), serde_json::Value::from(prog));
+        hand_map.insert("mining_ticks".to_owned(), serde_json::Value::from(ticks));
+    }
+    if let Some(r) = &rm {
+        hand_map.insert(
+            "remote_is_destroying".to_owned(),
+            serde_json::Value::Bool(r.is_destroying),
+        );
+        if let Some((pos, face, done)) = r.destroying {
+            hand_map.insert("remote_pos".to_owned(), serde_json::json!(pos));
+            hand_map.insert("remote_face".to_owned(), serde_json::Value::from(face));
+            hand_map.insert("remote_done".to_owned(), serde_json::Value::from(done));
+        }
+    }
+
+    let mut mobs_vec: Vec<_> = game.mobs.iter().collect();
+    mobs_vec.sort_by_key(|m| m.id);
+    let mobs_json: Vec<serde_json::Value> = mobs_vec
+        .into_iter()
+        .take(64)
+        .map(|m| {
+            let mut mm = serde_json::Map::new();
+            mm.insert("id".to_owned(), serde_json::Value::from(m.id));
+            mm.insert("kind".to_owned(), serde_json::Value::from(m.kind.id.clone()));
+            mm.insert(
+                "pos".to_owned(),
+                serde_json::json!([m.position.x, m.position.y, m.position.z]),
+            );
+            mm.insert(
+                "vel".to_owned(),
+                serde_json::json!([m.velocity.x, m.velocity.y, m.velocity.z]),
+            );
+            mm.insert("age".to_owned(), serde_json::Value::from(m.age));
+            mm.insert(
+                "limb_pos".to_owned(),
+                serde_json::Value::from(m.limb_position),
+            );
+            mm.insert("limb_speed".to_owned(), serde_json::Value::from(m.limb_speed));
+            mm.insert(
+                "prev_limb_speed".to_owned(),
+                serde_json::Value::from(m.previous_limb_speed),
+            );
+            mm.insert("body_yaw".to_owned(), serde_json::Value::from(m.body_yaw));
+            mm.insert("head_yaw".to_owned(), serde_json::Value::from(m.head_yaw));
+            mm.insert(
+                "ai_swinging".to_owned(),
+                serde_json::Value::Bool(m.ai.swinging),
+            );
+            mm.insert(
+                "ai_swing_time".to_owned(),
+                serde_json::Value::from(m.ai.swing_time),
+            );
+            mm.insert(
+                "attack_anim".to_owned(),
+                serde_json::Value::from(m.anim.attack_anim),
+            );
+            mm.insert(
+                "attack_anim_o".to_owned(),
+                serde_json::Value::from(m.anim.attack_anim_o),
+            );
+            mm.insert("anim_ticks".to_owned(), serde_json::Value::from(m.extra.anim_ticks));
+            serde_json::Value::Object(mm)
+        })
+        .collect();
+
+    let all_particles: Vec<_> = game.particles.live().collect();
+    let skip_particles = all_particles.len().saturating_sub(64);
+    let particles_json: Vec<serde_json::Value> = all_particles
+        .into_iter()
+        .skip(skip_particles)
+        .map(|p| {
+            serde_json::json!({
+                "ty": format!("{:?}", p.ty),
+                "pos": p.position,
+                "prev": p.previous,
+                "vel": p.velocity,
+                "age": p.age,
+                "lifetime": p.lifetime,
+                "on_ground": p.on_ground,
+            })
+        })
+        .collect();
+
+    let effective_tick = if is_scrubbing() {
+        get_scrub_info().map_or(game.world.game_time, |(curr, _, _)| curr.round() as i64)
+    } else {
+        game.world.game_time
+    };
+    let mut root = serde_json::Map::new();
+    root.insert("game_time".to_owned(), serde_json::Value::from(effective_tick));
+    root.insert("hand".to_owned(), serde_json::Value::Object(hand_map));
+    root.insert("mobs".to_owned(), serde_json::Value::Array(mobs_json));
+    root.insert(
+        "particle_count".to_owned(),
+        serde_json::Value::from(game.particles.len()),
+    );
+    root.insert(
+        "particles".to_owned(),
+        serde_json::Value::Array(particles_json),
+    );
+    serde_json::to_string(&serde_json::Value::Object(root)).unwrap_or_else(|_| "{}".to_owned())
+}
+
+thread_local! {
+    static LAST_COMMIT_CONTINUITY_JSON: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub fn capture_last_commit_continuity(game: &Game<'_>) {
+    if !with_state(|st| st.dev_mode) {
+        return;
+    }
+    let json = report_scrub_continuity_json(game);
+    LAST_COMMIT_CONTINUITY_JSON.with(|c| {
+        *c.borrow_mut() = Some(json);
+    });
+}
+
+pub fn last_commit_continuity_json() -> String {
+    LAST_COMMIT_CONTINUITY_JSON.with(|c| c.borrow().clone().unwrap_or_else(|| "{}".to_owned()))
+}

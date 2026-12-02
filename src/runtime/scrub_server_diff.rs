@@ -227,6 +227,31 @@ pub fn cow_capture_guests(
         } else {
             p.motion.clone()
         };
+        let play_continuity = game.lan.as_ref().and_then(|host| {
+            host.hub
+                .guests
+                .iter()
+                .find(|hg| hg.uuid == g.uuid)
+                .and_then(|hg| host.rreturn_capture_guest_play_continuity(hg.conn))
+        });
+        let play_continuity = if force_full {
+            let arc = play_continuity.map(Arc::new);
+            p.play_continuity = arc.clone();
+            arc
+        } else {
+            match (play_continuity, &p.play_continuity) {
+                (Some(cur), Some(prev)) if **prev == cur => Some(Arc::clone(prev)),
+                (Some(cur), _) => {
+                    let arc = Arc::new(cur);
+                    p.play_continuity = Some(Arc::clone(&arc));
+                    Some(arc)
+                }
+                (None, _) => {
+                    p.play_continuity = None;
+                    None
+                }
+            }
+        };
         out.push(CowGuestRecord {
             uuid: g.uuid,
             dimension,
@@ -293,6 +318,7 @@ pub fn cow_capture_guests(
             saved,
             hook: g.hook,
             motion,
+            play_continuity,
         });
     }
     (out, online)

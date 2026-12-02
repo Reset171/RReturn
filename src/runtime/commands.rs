@@ -1016,6 +1016,16 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
             cancel_scrub(game);
             "[RReturn] Scrub cancelled.".to_owned()
         }
+        "continuity" => {
+            let json = report_scrub_continuity_json(game);
+            mark_telemetry_chat_text(&json);
+            json
+        }
+        "continuity_commit" => {
+            let json = last_commit_continuity_json();
+            mark_telemetry_chat_text(&json);
+            json
+        }
         "status" => {
             let enabled = with_state(|st| st.scrub_enabled);
             let swinging = game.swing.current.is_some();

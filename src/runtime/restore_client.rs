@@ -86,7 +86,9 @@ pub fn apply_client_level_rollback_with_origin(
     game.end.clear_remote_eyes();
     game.maps = Default::default();
     game.recipe_ui.reset_screen();
-    game.snap_player_model_pitch();
+    if !is_scrub {
+        game.snap_player_model_pitch();
+    }
     game.water_plane_scan.set(None);
     game.water_plane_memo.set(None);
     game.adv.toasts.clear();

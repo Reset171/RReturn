@@ -101,6 +101,7 @@ pub struct CowGuestRecord {
     pub saved: Arc<Option<Tag>>,
     pub hook: Option<HookSnapshot>,
     pub motion: Option<Arc<horizon_client::motion::PlayerMotion>>,
+    pub play_continuity: Option<Arc<GuestPlayContinuitySnapshot>>,
 }
 
 impl CowGuestRecord {
@@ -204,6 +205,7 @@ impl CowGuestRecord {
             saved: (*self.saved).clone(),
             hook: self.hook.clone(),
             motion,
+            play_continuity: self.play_continuity.clone(),
         }
     }
 }
@@ -225,6 +227,7 @@ pub struct CowGuestPrev {
     pub attachments: Option<Arc<horizon_mod_runtime::attachments::ResidentAttachments>>,
     pub recipe_book: Option<Arc<horizon_client::recipe_book::Settings>>,
     pub motion: Option<Arc<horizon_client::motion::PlayerMotion>>,
+    pub play_continuity: Option<Arc<GuestPlayContinuitySnapshot>>,
 }
 
 #[derive(Clone)]

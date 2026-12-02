@@ -29,6 +29,14 @@ pub struct ClientDimVisualState {
     pub remote: Option<RemoteDimVisualState>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RemoteMiningSnapshot {
+    pub destroying: Option<([i32; 3], u8, f32)>,
+    pub destroying_item: Option<ItemStack>,
+    pub is_destroying: bool,
+    pub destroy_delay: u32,
+}
+
 const SCRUB_FENCE_CHANNEL: &str = "rreturn:fence";
 const SCRUB_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -104,6 +112,8 @@ pub trait GameRemoteContainerExt {
     fn rreturn_portal_overlay_state(&self) -> (f32, f32);
     fn rreturn_set_portal_overlay_state(&mut self, state: (f32, f32));
     fn rreturn_forget_extra_chunks(&mut self, gone_keys: &[(i32, i32)]);
+    fn rreturn_capture_remote_mining(&self) -> Option<RemoteMiningSnapshot>;
+    fn rreturn_restore_remote_mining(&mut self, snap: Option<&RemoteMiningSnapshot>);
 }
 
 impl GameRemoteContainerExt for super::Game<'_> {
@@ -641,6 +651,33 @@ impl GameRemoteContainerExt for super::Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             r.backlog.extend(post_fence);
             r.backlog_since = r.backlog.front().map(|(_, t)| *t);
+        }
+    }
+
+    fn rreturn_capture_remote_mining(&self) -> Option<RemoteMiningSnapshot> {
+        let r = self.remote.as_ref()?;
+        Some(RemoteMiningSnapshot {
+            destroying: r.destroying,
+            destroying_item: r.destroying_item.clone(),
+            is_destroying: r.is_destroying,
+            destroy_delay: r.destroy_delay,
+        })
+    }
+
+    fn rreturn_restore_remote_mining(&mut self, snap: Option<&RemoteMiningSnapshot>) {
+        if let Some(r) = self.remote.as_mut() {
+            r.stop_mining = false;
+            if let Some(s) = snap {
+                r.destroying = s.destroying;
+                r.destroying_item = s.destroying_item.clone();
+                r.is_destroying = s.is_destroying;
+                r.destroy_delay = s.destroy_delay;
+            } else {
+                r.destroying = None;
+                r.destroying_item = None;
+                r.is_destroying = false;
+                r.destroy_delay = 0;
+            }
         }
     }
 }

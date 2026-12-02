@@ -709,6 +709,7 @@ impl ScrubHistoryRing {
 
     pub fn clear(&mut self) {
         self.frames.clear();
+        clear_client_continuity();
         self.last_world_revision = 0;
         self.last_chunks_membership_rev = 0;
         self.last_rollback_epoch = get_rollback_epoch();
@@ -1184,7 +1185,12 @@ impl ScrubHistoryRing {
         if matches!(delta_frame.particles, ParticleFrameRef::Inline(_)) {
             self.unsealed_inline_frames += 1;
         }
+        let pushed_t = delta_frame.game_time;
         self.frames.push_back(delta_frame);
+        if let Some(first_t) = self.frames.front().map(|f| f.game_time) {
+            trim_client_continuity_before(first_t);
+        }
+        capture_client_continuity_tick(game, pushed_t);
         self.maybe_seal_client_segment();
     }
 
@@ -1256,6 +1262,7 @@ impl ScrubHistoryRing {
             if now < back.game_time {
                 if current_epoch != self.last_rollback_epoch {
                     self.frames.retain(|f| f.game_time < now);
+                    truncate_client_continuity_after(now - 1);
                     self.unsealed_inline_frames = self
                         .frames
                         .iter()
@@ -1274,6 +1281,7 @@ impl ScrubHistoryRing {
                 } else {
                     self.rewind_reference_for_dropped_future(game.dim, now);
                     self.frames.retain(|f| f.game_time < now);
+                    truncate_client_continuity_after(now - 1);
                     self.unsealed_inline_frames = self
                         .frames
                         .iter()
@@ -1978,6 +1986,10 @@ impl ScrubHistoryRing {
             ui,
             open_container_bes,
         });
+        if let Some(first_t) = self.frames.front().map(|f| f.game_time) {
+            trim_client_continuity_before(first_t);
+        }
+        capture_client_continuity_tick(game, now);
         self.unsealed_inline_frames += 1;
         self.maybe_seal_client_segment();
         let t_part = t_part_0.elapsed();

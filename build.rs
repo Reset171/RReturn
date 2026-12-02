@@ -37,6 +37,7 @@ const RUNTIME_FILES: &[&str] = &[
     "tracker.rs",
     "rrtl.rs",
     "scrub_audio.rs",
+    "scrub_continuity.rs",
     "scrub_timeline.rs",
     "scrub_server_types.rs",
     "scrub_server_journal.rs",
@@ -116,14 +117,17 @@ use crate::game::lan_menus::rreturn_lan_menus::LanMenusExt;
 use crate::game::mount_menu::rreturn_mount_menu::{MountMenuExt, MountMenuSnapshot};
 use crate::game::ordered_tick::rreturn_ordered::{OrderedExt, OrderedStateSnapshot};
 use crate::game::perspective::rreturn_perspective::PerspectiveExt;
-use crate::game::hand::rreturn_hand::HandExt;
+use crate::game::hand::rreturn_hand::{ClientHandContinuitySnapshot, HandExt};
+use crate::game::lan_actions::rreturn_lan_play::{GuestPlayContinuitySnapshot, LanPlayExt};
 use crate::game::pointer_capture::rreturn_pointer_capture::PointerCaptureExt;
 use crate::game::potions::rreturn_potions::{PotionStateExt, ThrownPotionsSnapshot};
 use crate::game::raids::rreturn_raids::{
     RaidRuntimeSnapshot, RaidsExt, VillageSiegeSnapshot, capture_raiding_runtime,
 };
 use crate::game::recipe_book::rreturn_recipe_book::{RecipeBookExt, RecipeUiSnapshot};
-use crate::game::remote::rreturn_remote::{ClientDimVisualState, GameRemoteContainerExt, RemoteExt};
+use crate::game::remote::rreturn_remote::{
+    ClientDimVisualState, GameRemoteContainerExt, RemoteExt, RemoteMiningSnapshot,
+};
 use crate::game::sign_edit::rreturn_sign_edit::{SignEditExt, SignEditorSnapshot};
 use crate::game::stations::rreturn_stations::{StationUiSnapshot, StationsExt};
 use crate::game::stats::rreturn_stats::StatsExt;

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from collections import deque
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -44,7 +46,7 @@ def _http_get(url: str, timeout: int = 120, retries: int = 4) -> bytes:
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             last_err = exc
             if attempt + 1 < retries:
                 time.sleep(min(2**attempt, 8))
@@ -201,7 +203,7 @@ def _is_required_asset(name: str) -> bool:
         return True
     if name.startswith("minecraft/textures/gui/title/background/panorama"):
         return True
-    if name.startswith("minecraft/font/unifont"):
+    if name.startswith("minecraft/font/"):
         return True
     if name.startswith("minecraft/resourcepacks/"):
         return True
@@ -279,10 +281,45 @@ def _copy_exec(src: Path, dst: Path) -> Path:
     return dst
 
 
-def run_cmd(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
+def run_cmd(
+    cmd: list[str],
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    *,
+    capture_stdout: bool = False,
+) -> str:
     print(f"[bootstrap] + {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=cwd, env=env, text=True, check=True, stdout=subprocess.PIPE)
-    return proc.stdout
+    if capture_stdout:
+        proc = subprocess.run(cmd, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if proc.stdout:
+            sys.stdout.write(proc.stdout)
+            sys.stdout.flush()
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+            sys.stderr.flush()
+        if proc.returncode != 0:
+            combined = "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part)
+            raise subprocess.CalledProcessError(proc.returncode, cmd, output=combined)
+        return proc.stdout
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+    )
+    tail: deque[str] = deque(maxlen=40)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        tail.append(line)
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd, output="".join(tail))
+    return ""
 
 
 def bootstrap(args: argparse.Namespace) -> dict[str, str]:
@@ -441,7 +478,10 @@ def bootstrap(args: argparse.Namespace) -> dict[str, str]:
         )
 
     if need_exporters:
-        exp_out = run_cmd([str(nightly_dir / "horizon-prepare"), "compile-exporters", "--root", str(horizon_src)])
+        exp_out = run_cmd(
+            [str(nightly_dir / "horizon-prepare"), "compile-exporters", "--root", str(horizon_src)],
+            capture_stdout=True,
+        )
         compiled_dir = Path(exp_out.strip().splitlines()[-1].strip())
         if exporters_dir.exists():
             shutil.rmtree(exporters_dir)
@@ -508,6 +548,11 @@ def bootstrap(args: argparse.Namespace) -> dict[str, str]:
     return info
 
 
+def _emit_gh_error(title: str, detail: str) -> None:
+    escaped = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::error title={title}::{escaped}", file=sys.stderr, flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bootstrap Horizon tools and resources for RReturn CI")
     parser.add_argument("--work-dir", type=Path, required=True)
@@ -519,7 +564,15 @@ def main() -> None:
     parser.add_argument("--sdk-base", type=str, default=os.environ.get("HORIZON_SDK_BASE") or DEFAULT_SDK_BASE)
     parser.add_argument("--instance", type=str, default="ci")
     args = parser.parse_args()
-    bootstrap(args)
+    try:
+        bootstrap(args)
+    except subprocess.CalledProcessError as exc:
+        tail = "\n".join((exc.output or "").splitlines()[-25:])
+        _emit_gh_error("Bootstrap command failed", f"exit={exc.returncode} cmd={' '.join(map(str, exc.cmd))}\n{tail}")
+        raise SystemExit(exc.returncode or 1)
+    except Exception as exc:
+        _emit_gh_error("Bootstrap failed", str(exc))
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

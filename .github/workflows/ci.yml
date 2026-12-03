@@ -91,6 +91,7 @@ jobs:
             ~/.local/share/horizon-launcher/rust
             ~/.local/share/horizon-launcher/native/sdk
             ~/.local/share/horizon-launcher/native/prebuilt
+            ~/.local/share/horizon-launcher/native/source
           key: horizon-ci-sdk-${{ runner.os }}-${{ steps.sdk.outputs.horizon_commit }}-${{ steps.sdk.outputs.game_version }}-v1
       - name: Bootstrap Horizon tools, JDK assets & prepared resources
         run: |

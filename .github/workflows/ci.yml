@@ -152,6 +152,7 @@ jobs:
           NIGHTLY=$(ls -1 ~/.local/share/horizon-launcher/versions | grep '^nightly-' | head -n1)
           cp -a ~/.local/share/horizon-launcher/versions/"$NIGHTLY"/.local/horizon-client/${{ steps.sdk.outputs.game_version }}/. /tmp/rreturn-ci-bundle/resources/
           cp -a ~/.local/share/horizon/instances/ci/horizon-native-mods /tmp/rreturn-ci-bundle/horizon-native-mods
+          cp -a ~/.local/share/horizon/instances/ci/horizon-mods.txt /tmp/rreturn-ci-bundle/horizon-mods.txt
       - uses: actions/upload-artifact@v4
         with:
           name: rreturn-native-bundle
@@ -187,6 +188,7 @@ jobs:
           chmod +x /tmp/rreturn-ci-bundle/version/horizon-* /tmp/rreturn-ci-bundle/version/*.so* || true
           mkdir -p ~/.local/share/horizon/instances/ci
           cp -a /tmp/rreturn-ci-bundle/horizon-native-mods ~/.local/share/horizon/instances/ci/horizon-native-mods
+          cp -a /tmp/rreturn-ci-bundle/horizon-mods.txt ~/.local/share/horizon/instances/ci/horizon-mods.txt
           cat <<'EOF' > ~/.asoundrc
           pcm.!default {
             type pulse
@@ -211,4 +213,15 @@ jobs:
             echo "HORIZON_RESOURCES=/tmp/rreturn-ci-bundle/resources"
           } >> "$GITHUB_ENV"
       - name: Run RReturn E2E Shard ${{ matrix.shard }}/4
-        run: python3 -u tools/rreturn_e2e.py --shard ${{ matrix.shard }}/4 --workers 1
+        run: |
+          set -o pipefail
+          if ! python3 -u tools/rreturn_e2e.py --shard ${{ matrix.shard }}/4 --workers 1 2>&1 | tee /tmp/e2e.log; then
+            python3 - <<'PY'
+          from pathlib import Path
+          lines = Path("/tmp/e2e.log").read_text(errors="replace").splitlines()[-35:]
+          tail = "\n".join(lines) or "e2e shard exited non-zero without output"
+          esc = tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::error title=E2E Shard failed::{esc}", flush=True)
+          PY
+            exit 1
+          fi

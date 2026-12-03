@@ -13,8 +13,34 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _ensure_mod_enabled(instance_dir: Path, mod_id: str, force: bool = False) -> None:
+    mods_file = instance_dir / "horizon-mods.txt"
+    existing = mods_file.read_text(encoding="utf-8") if mods_file.is_file() else ""
+    key = f"mod.{mod_id}"
+    found = False
+    out_lines: list[str] = []
+    for raw_line in existing.splitlines():
+        if ":" in raw_line:
+            k, _ = raw_line.split(":", 1)
+            if k.strip() == key:
+                found = True
+                out_lines.append(f"{key}:true" if force else raw_line)
+                continue
+        out_lines.append(raw_line)
+    if not found:
+        out_lines.append(f"{key}:true")
+    updated = "\n".join(out_lines) + "\n"
+    if updated != existing:
+        mods_file.write_text(updated, encoding="utf-8")
+
+
 def deploy_to_instance(
-    out_path: Path, mod_id: str, mod_version: str, instance: str | None = None
+    out_path: Path,
+    mod_id: str,
+    mod_version: str,
+    instance: str | None = None,
+    *,
+    enable: bool = False,
 ) -> list[Path]:
     data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
     targets: list[Path] = []
@@ -59,6 +85,7 @@ def deploy_to_instance(
                     pass
         dest = d / f"{mod_id}-{mod_version}.hmod"
         shutil.copy2(out_path, dest)
+        _ensure_mod_enabled(d.parent, mod_id, force=enable)
         deployed.append(dest)
     return deployed
 
@@ -68,6 +95,7 @@ def build_package(
     skip_check: bool = False,
     quiet: bool = False,
     deploy: str | None = None,
+    enable_mod: bool = False,
 ) -> dict:
     cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     cargo_version = cargo["package"]["version"]
@@ -317,7 +345,7 @@ impl mod_api::Hooks for Mod {
     deployed_paths: list[str] = []
     if deploy is not None:
         target_instance = deploy if deploy else None
-        deployed = deploy_to_instance(out_path, mod_id, mod_version, target_instance)
+        deployed = deploy_to_instance(out_path, mod_id, mod_version, target_instance, enable=enable_mod)
         deployed_paths = [str(p) for p in deployed]
 
     result = {
@@ -365,6 +393,7 @@ def main():
         skip_check=args.skip_check,
         quiet=args.quiet,
         deploy=deploy_arg,
+        enable_mod=bool(args.native_build),
     )
     if args.native_build:
         run_native_build(deploy_arg if deploy_arg else None)

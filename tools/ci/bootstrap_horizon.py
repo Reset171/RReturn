@@ -349,6 +349,12 @@ def bootstrap(args: argparse.Namespace) -> dict[str, str]:
     horizon_src = extract_tarball_top_dir(horizon_tgz, work_dir / "src" / f"horizon-{horizon_commit}")
     mixins_src = extract_tarball_top_dir(mixins_tgz, work_dir / "src" / f"horizon-mixins-{mixins_commit}")
 
+    native_source_dir = data_home / "horizon-launcher" / "native" / "source" / horizon_commit
+    if not (native_source_dir / ".horizon-revision").is_file():
+        extract_tarball_top_dir(horizon_tgz, native_source_dir)
+        (native_source_dir / ".extracted.ok").unlink(missing_ok=True)
+        (native_source_dir / ".horizon-revision").write_text(horizon_commit, encoding="utf-8")
+
     patch_path = horizon_src / "tools" / "mixins" / "narrow-reference-rule.patch"
     patch_text = patch_path.read_text(encoding="utf-8")
     patch_hash = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()

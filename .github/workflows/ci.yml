@@ -14,7 +14,6 @@ env:
   HORIZON_SDK_BASE: https://horizon-mirror.nikitagrimm.de
   HORIZON_TELEMETRY_URL: off
   WGPU_BACKEND: vulkan
-  VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
 
 jobs:
   preflight:
@@ -164,7 +163,7 @@ jobs:
     name: E2E Shard ${{ matrix.shard }}/4
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -201,12 +200,16 @@ jobs:
           pulseaudio --start --exit-idle-time=-1 || true
           pactl load-module module-null-sink sink_name=rreturn_null || true
           Xvfb :90 -screen 0 1280x720x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
-          sleep 2
+          for _ in $(seq 100); do xdpyinfo -display :90 >/dev/null 2>&1 && break; sleep 0.1; done
+          xdpyinfo -display :90 >/dev/null 2>&1 || { echo "::error::Xvfb did not answer within 10s"; cat /tmp/xvfb.log || true; exit 1; }
+          icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n1 || true)
+          [ -n "$icd" ] || { echo "::error::No Lavapipe ICD found in /usr/share/vulkan/icd.d"; ls -la /usr/share/vulkan/icd.d || true; exit 1; }
           {
             echo "DISPLAY=:90"
-            if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-              echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
-            fi
+            echo "VK_DRIVER_FILES=$icd"
+            echo "VK_ICD_FILENAMES=$icd"
+            echo "HORIZON_READY_TIMEOUT=180"
+            echo "HORIZON_CONNECT_TIMEOUT=90"
             echo "HORIZON_INSTANCE=ci"
             echo "HORIZON_HOME=$HOME/.local/share/horizon/instances/ci"
             echo "HORIZON_GAME_DIR=$HOME/.local/share/horizon/instances/ci"

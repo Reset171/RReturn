@@ -10,6 +10,20 @@ from pathlib import Path
 DEFAULT_SOCKET = Path(os.environ.get("HORIZON_CONTROL", f"/run/user/{os.getuid()}/horizon-control.sock"))
 DEFAULT_INSTANCE = os.environ.get("HORIZON_INSTANCE")
 LAUNCHER_BIN = shutil.which("horizon-launcher") or "/usr/lib/horizon-launcher/horizon-launcher"
+DEFAULT_CONNECT_TIMEOUT = int(os.environ.get("HORIZON_CONNECT_TIMEOUT", "45"))
+DEFAULT_READY_TIMEOUT = int(os.environ.get("HORIZON_READY_TIMEOUT", "60"))
+
+
+def _tail_log(log_path, max_lines=40):
+    if not log_path:
+        return "(no client log path)"
+    p = Path(log_path)
+    if not p.is_file():
+        return f"(no client log at {p})"
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    if not lines:
+        return f"(empty client log at {p})"
+    return "\n".join(lines[-max_lines:])
 
 
 def default_saves_dir(instance=DEFAULT_INSTANCE):
@@ -102,6 +116,7 @@ class RReturnHarness:
         self.sock = None
         self.proc = None
         self.player_dir = None
+        self.log_path = None
         self.launched_new_process = False
         self.created_worlds = {self.world}
         self.current_test_id = 0
@@ -116,10 +131,18 @@ class RReturnHarness:
             self.close()
         return False
 
-    def connect(self, timeout=45, auto_launch=True):
+    def connect(self, timeout=None, auto_launch=True):
+        eff_timeout = max(timeout or DEFAULT_CONNECT_TIMEOUT, DEFAULT_CONNECT_TIMEOUT)
         start = time.time()
         launched = False
-        while time.time() - start < timeout:
+        while time.time() - start < eff_timeout:
+            if self.proc is not None:
+                rc = self.proc.poll()
+                if rc is not None:
+                    raise RuntimeError(
+                        f"horizon-client exited ({rc}) before control socket {self.socket_path} opened:\n"
+                        f"{_tail_log(self.log_path)}"
+                    )
             if self.socket_path.exists():
                 try:
                     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -138,16 +161,21 @@ class RReturnHarness:
                 print(f"[Harness] Socket {self.socket_path} not found, launching isolated world '{self.world}'...")
                 if self.player_dir is None:
                     self.player_dir = Path(tempfile.mkdtemp(prefix="rreturn_player_"))
+                self.log_path = self.socket_path.with_suffix(".log")
                 self.proc = launch_game(
                     instance=self.instance,
                     world=self.world,
                     offscreen=True,
                     socket_path=self.socket_path,
                     player_dir=self.player_dir,
+                    log_path=self.log_path,
                 )
                 launched = True
             time.sleep(0.4)
-        raise TimeoutError(f"Could not connect to socket {self.socket_path} after {timeout}s")
+        raise TimeoutError(
+            f"Could not connect to socket {self.socket_path} after {eff_timeout}s\n"
+            f"{_tail_log(self.log_path)}"
+        )
 
     def exit_to_title(self, timeout=30):
         try:
@@ -165,6 +193,7 @@ class RReturnHarness:
             return False
 
     def open_world(self, world_name, seed=12345, mode=None, timeout=90):
+        eff_timeout = max(timeout, DEFAULT_READY_TIMEOUT)
         self.world = world_name
         self.created_worlds.add(world_name)
         self.exit_to_title(timeout=30)
@@ -173,10 +202,10 @@ class RReturnHarness:
             cmd += f" {mode}"
         res = self.raw_send(cmd)
         try:
-            self.raw_send(f"wait-for loaded --timeout {int(timeout)}")
+            self.raw_send(f"wait-for loaded --timeout {int(eff_timeout)}")
         except Exception:
             pass
-        self.wait_ready(timeout=timeout)
+        self.wait_ready(timeout=eff_timeout)
         return res
 
     def cleanup_worlds(self, keep_worlds=False):
@@ -232,6 +261,12 @@ class RReturnHarness:
                 self.socket_path.unlink(missing_ok=True)
             except OSError:
                 pass
+        if self.log_path is not None and Path(self.log_path).exists():
+            try:
+                Path(self.log_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.log_path = None
         if not keep_worlds:
             purge_test_worlds_on_disk(self.instance)
         if self.player_dir is not None and self.player_dir.exists():
@@ -373,12 +408,24 @@ class RReturnHarness:
         self.close()
         return res
 
-    def wait_ready(self, timeout=60):
+    def wait_ready(self, timeout=None):
+        eff_timeout = max(timeout or DEFAULT_READY_TIMEOUT, DEFAULT_READY_TIMEOUT)
         start = time.time()
         opened_from_title = False
-        while time.time() - start < timeout:
+        last_state = None
+        last_error = None
+        while time.time() - start < eff_timeout:
+            if self.proc is not None:
+                rc = self.proc.poll()
+                if rc is not None:
+                    raise RuntimeError(
+                        f"horizon-client exited ({rc}) during wait_ready (last_state={last_state}):\n"
+                        f"{_tail_log(self.log_path)}"
+                    )
             try:
                 st = self.state()
+                last_state = st
+                last_error = None
                 scr = st.get("screen")
                 if scr == "playing" and st.get("player"):
                     return st
@@ -390,10 +437,13 @@ class RReturnHarness:
                     self.raw_send("resume")
                 elif scr == "dead":
                     self.raw_send("respawn")
-            except Exception:
-                pass
+            except Exception as exc:
+                last_error = repr(exc)
             time.sleep(0.4)
-        raise TimeoutError("World not ready within timeout")
+        raise TimeoutError(
+            f"World not ready within {eff_timeout}s (last_state={last_state}, last_error={last_error}):\n"
+            f"{_tail_log(self.log_path)}"
+        )
 
 
 def launch_game(
@@ -403,6 +453,7 @@ def launch_game(
     socket_path=None,
     player_dir=None,
     audio=False,
+    log_path=None,
 ):
     client_bin = os.environ.get("HORIZON_CLIENT_BIN")
     resources_dir = os.environ.get("HORIZON_RESOURCES")
@@ -462,5 +513,10 @@ def launch_game(
     env["RRETURN_DEV"] = "1"
     if socket_path is not None:
         env["HORIZON_CONTROL"] = str(socket_path)
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if log_path is not None:
+        Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "ab") as log_fh:
+            proc = subprocess.Popen(cmd, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+    else:
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return proc

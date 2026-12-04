@@ -450,13 +450,17 @@ impl PreviewEntityPool {
             self.clear();
             return;
         }
-        for (slot, &(first_tick, last_tick)) in self
+        for (slot, span) in self
             .mob_templates
             .iter_mut()
-            .zip(self.mob_template_ticks.iter())
+            .zip(self.mob_template_ticks.iter_mut())
         {
-            if slot.is_some() && (last_tick < min_tick || first_tick > max_tick) {
-                *slot = None;
+            if slot.is_some() {
+                if span.1 < min_tick || span.0 > max_tick {
+                    *slot = None;
+                } else if span.1 > max_tick {
+                    span.1 = max_tick;
+                }
             }
         }
         let templates = &self.mob_templates;

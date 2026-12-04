@@ -1682,3 +1682,72 @@ def test_144_scrub_playback_speed_and_spline_interpolation(h):
 
 
 
+
+
+def test_145_scrub_render_clocks_and_section_light(h):
+    """Verify scrub rewinds client render clocks (world.game_time, texture_ticks, day_time) and chunk section light cleanly."""
+    _setup_scrub(h)
+    try:
+        h.command("gamemode creative @s")
+        # Build a sealed stone room around (10, 66, 10) with zero sky/block light.
+        h.command("fill 6 64 6 14 70 14 minecraft:stone")
+        h.command("fill 7 65 7 13 69 13 minecraft:air")
+        h.command("time set 1000")
+        h.command("tp @s 10.5 65.0 12.5 180 0")
+        h.wait(12)
+
+        def _block_light(x, y, z):
+            res = h.raw_send(f"light {x} {y} {z} {x} {y} {z}")
+            blk = res.get("block", "")
+            assert len(blk) == 1 and blk != ".", f"Invalid light response at {(x, y, z)}: {res}"
+            return int(blk, 16)
+
+        light_dark = _block_light(10, 66, 10)
+        assert light_dark == 0, f"Expected dark room before torch, got block_light={light_dark}"
+
+        # Place torch and jump day_time forward.
+        h.command("setblock 10 65 10 minecraft:torch")
+        h.command("time set 13000")
+        h.wait(16)
+        light_lit = _block_light(10, 66, 10)
+        assert light_lit >= 12, f"Expected bright room after torch, got block_light={light_lit}"
+
+        res_s = h.rreturn("scrub start")
+        assert "started" in str(res_s).lower(), f"Scrub did not start: {res_s}"
+        st_anchor = _parse_res(h.rreturn("scrub status"))
+        anchor_gt = int(st_anchor["render_game_time"])
+        anchor_tex = int(st_anchor["texture_ticks"])
+
+        # Rewind back before torch & time jump.
+        h.rreturn("scrub step -22.0")
+        st_prev = _parse_res(h.rreturn("scrub status"))
+        prev_gt = int(st_prev["render_game_time"])
+        prev_tex = int(st_prev["texture_ticks"])
+        prev_day = int(st_prev["day_time"])
+        assert prev_gt < anchor_gt - 15, f"render_game_time did not rewind: anchor={anchor_gt}, prev={prev_gt}"
+        assert prev_tex < anchor_tex - 15, f"texture_ticks did not rewind: anchor={anchor_tex}, prev={prev_tex}"
+        assert (prev_day % 24000) < 6000, f"day_time did not rewind in preview: {prev_day} (tod={prev_day % 24000})"
+
+        light_prev = _block_light(10, 66, 10)
+        assert light_prev == 0, f"Future torch light leaked into rewound preview: block_light={light_prev}"
+
+        # Cancel must restore live clocks and torch light.
+        h.rreturn("scrub cancel")
+        h.wait(2)
+        assert _block_light(10, 66, 10) >= 12, "Torch light not restored after scrub cancel"
+
+        # Commit at dark moment removes torch and light cleanly.
+        h.rreturn("scrub start")
+        h.rreturn("scrub step -24.0")
+        res_c = h.rreturn("scrub commit")
+        assert "committed" in str(res_c).lower(), f"Scrub commit failed: {res_c}"
+        h.wait(2)
+        assert _block_light(10, 66, 10) == 0, f"Light remained after dark scrub commit: {_block_light(10, 66, 10)}"
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("fill 6 64 6 14 70 14 minecraft:air")
+        h.rreturn("scrub off")
+        h.wait(2)

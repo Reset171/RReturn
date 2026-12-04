@@ -1961,3 +1961,80 @@ def test_148_scrub_seamless_commit_prematerialize_and_speed_fov(h):
         h.command("gamemode creative @s")
         h.rreturn("scrub off")
         h.wait(2)
+
+
+def test_149_scrub_preview_cache_pool_gc_and_item_merge(h):
+    """Verify paused zero-work preview frame cache, item stack merge count rewind, entity pool GC, and O(N) particles."""
+    _setup_scrub(h)
+    try:
+        h.command("fill -4 64 -4 8 64 4 minecraft:stone")
+        h.command("fill -4 65 -4 8 70 4 minecraft:air")
+        h.command("tp @s 0.5 65.0 0.5 -90 10")
+        h.wait(2)
+        h.command("kill @e[type=minecraft:item]")
+        h.command("kill @e[tag=t149_tmp]")
+        h.wait(4)
+
+        # Phase 1: Single dropped diamond stack (count=17; finite PickupDelay so vanilla allows merging).
+        h.command(
+            'summon minecraft:item 3.5 65.2 0.5 {Item:{id:"minecraft:diamond",count:17},PickupDelay:400}'
+        )
+        h.wait(12)
+        st_p1 = _parse_res(h.rreturn("scrub status"))
+        assert int(st_p1["dropped_max_count"]) == 17, f"Expected single dropped item count=17: {st_p1}"
+        pool_mobs_p1 = int(st_p1["pool_mobs"])
+        pool_ents_p1 = int(st_p1["pool_ents"])
+
+        # Phase 2: Merge second diamond stack (count 17 -> 34), spawn temporary mobs & boats, plus dense particle burst.
+        h.command(
+            'summon minecraft:item 3.5 65.2 0.5 {Item:{id:"minecraft:diamond",count:17},PickupDelay:400}'
+        )
+        for i in range(4):
+            h.command(f'summon minecraft:zombie {4.5 + i} 65.0 2.5 {{NoAI:1b,Tags:["t149_tmp"]}}')
+        for i in range(3):
+            h.command(f'summon minecraft:oak_boat {4.5 + i} 65.0 -2.5 {{Tags:["t149_tmp"]}}')
+        h.command("particle minecraft:flame 3.5 66.0 0.5 1.0 1.0 1.0 0.05 300 force @s")
+        h.wait(28)
+
+        st_p2 = _parse_res(h.rreturn("scrub status"))
+        assert int(st_p2["dropped_max_count"]) == 34, f"Expected merged dropped item count=34: {st_p2}"
+        assert int(st_p2["pool_mobs"]) >= pool_mobs_p1 + 4, f"Pool did not track new mobs: p1={pool_mobs_p1}, p2={st_p2}"
+        assert int(st_p2["pool_ents"]) >= pool_ents_p1 + 3, f"Pool did not track new boats: p1={pool_ents_p1}, p2={st_p2}"
+
+        # Enter scrub, rewind into Phase 1, and hold paused to exercise zero-work frame cache.
+        res_s = h.rreturn("scrub start")
+        assert "started" in str(res_s).lower(), res_s
+        h.rreturn("scrub seek_ticks -32")
+        h.wait(6)
+
+        st_prev = _parse_res(h.rreturn("scrub status"))
+        assert int(st_prev["dropped_max_count"]) == 17, (
+            f"Dropped item stack count did not rewind across merge in preview: {st_prev}"
+        )
+        assert int(st_prev["preview_cache_hits"]) >= 2, (
+            f"Zero-work paused preview frame cache did not hit while stationary: {st_prev}"
+        )
+
+        # Exercise sub-tick O(N) particle matching over the particle burst, then return to Phase 1 and commit.
+        h.rreturn("scrub seek_ticks 14.5")
+        h.wait(2)
+        h.rreturn("scrub seek_ticks -14.5")
+        res_c = h.rreturn("scrub commit")
+        assert "committed" in str(res_c).lower(), res_c
+
+        st_after = _parse_res(h.rreturn("scrub status"))
+        assert int(st_after["pool_mobs"]) <= int(st_p2["pool_mobs"]) - 3, (
+            f"Pool GC did not free discarded future mob templates: p2={st_p2}, after={st_after}"
+        )
+        assert int(st_after["pool_ents"]) <= int(st_p2["pool_ents"]) - 3, (
+            f"Pool GC did not free discarded future non-mob entities: p2={st_p2}, after={st_after}"
+        )
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("kill @e[type=minecraft:item]")
+        h.command("kill @e[tag=t149_tmp]")
+        h.rreturn("scrub off")
+        h.wait(2)

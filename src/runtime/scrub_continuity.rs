@@ -1,6 +1,6 @@
 use super::super::{Dim, Game, Mob};
 use super::policy::*;
-use horizon_client::particles::Particle;
+use horizon_client::{fast_hash::FxHashMap, particles::Particle};
 use horizon_core::geometry::Vec3;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -8,6 +8,8 @@ use std::sync::{Arc, OnceLock};
 
 const MAX_HAND_CONTINUITY_TICKS: usize = 24_000;
 const MOB_CONTINUITY_BUDGET_BYTES: usize = 24 * 1024 * 1024;
+const MOB_KEYFRAME_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+const MOB_KEYFRAME_STRIDE: i64 = 8;
 const PARTICLE_CONTINUITY_BUDGET_BYTES: usize = 24 * 1024 * 1024;
 const PARTICLE_KEYFRAME_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 const PARTICLE_KEYFRAME_STRIDE: i64 = 16;
@@ -90,6 +92,8 @@ struct ClientContinuityRing {
     hand_frames: VecDeque<ClientContinuityTick>,
     mob_frames: VecDeque<MobContinuityTick>,
     mob_bytes: usize,
+    mob_keyframes: VecDeque<MobContinuityTick>,
+    mob_kf_bytes: usize,
     last_mobs_by_id: HashMap<u32, Arc<MobVisualEntry>>,
     particle_frames: VecDeque<ParticleContinuityTick>,
     particle_bytes: usize,
@@ -323,6 +327,11 @@ pub fn capture_client_continuity_tick(game: &Game<'_>, game_time: i64) {
         ring.last_mobs_by_id = seen_ids;
         let approx_mob_bytes = new_bytes + entries.len() * std::mem::size_of::<Arc<MobVisualEntry>>() + 64;
         ring.mob_bytes = ring.mob_bytes.saturating_add(approx_mob_bytes);
+        let kf_entries = if game_time.rem_euclid(MOB_KEYFRAME_STRIDE) == 0 && !entries.is_empty() {
+            Some(entries.clone())
+        } else {
+            None
+        };
         ring.mob_frames.push_back(MobContinuityTick {
             game_time,
             dim: game.dim,
@@ -332,6 +341,28 @@ pub fn capture_client_continuity_tick(game: &Game<'_>, game_time: i64) {
         while ring.mob_bytes > MOB_CONTINUITY_BUDGET_BYTES && ring.mob_frames.len() > 2 {
             if let Some(old) = ring.mob_frames.pop_front() {
                 ring.mob_bytes = ring.mob_bytes.saturating_sub(old.approx_bytes);
+            }
+        }
+        if let Some(kf_vec) = kf_entries {
+            if let Some(back) = ring.mob_keyframes.back()
+                && back.game_time == game_time
+            {
+                if let Some(old) = ring.mob_keyframes.pop_back() {
+                    ring.mob_kf_bytes = ring.mob_kf_bytes.saturating_sub(old.approx_bytes);
+                }
+            }
+            let kf_bytes = kf_vec.len() * std::mem::size_of::<MobVisualEntry>() + 64;
+            ring.mob_kf_bytes = ring.mob_kf_bytes.saturating_add(kf_bytes);
+            ring.mob_keyframes.push_back(MobContinuityTick {
+                game_time,
+                dim: game.dim,
+                entries: kf_vec,
+                approx_bytes: kf_bytes,
+            });
+            while ring.mob_kf_bytes > MOB_KEYFRAME_BUDGET_BYTES && ring.mob_keyframes.len() > 2 {
+                if let Some(old) = ring.mob_keyframes.pop_front() {
+                    ring.mob_kf_bytes = ring.mob_kf_bytes.saturating_sub(old.approx_bytes);
+                }
             }
         }
 
@@ -399,6 +430,15 @@ pub fn truncate_client_continuity_after(max_tick: i64) {
                 ring.mob_bytes = ring.mob_bytes.saturating_sub(old.approx_bytes);
             }
         }
+        while ring
+            .mob_keyframes
+            .back()
+            .is_some_and(|f| f.game_time > max_tick)
+        {
+            if let Some(old) = ring.mob_keyframes.pop_back() {
+                ring.mob_kf_bytes = ring.mob_kf_bytes.saturating_sub(old.approx_bytes);
+            }
+        }
         let refreshed = ring
             .mob_frames
             .back()
@@ -442,6 +482,15 @@ pub fn trim_client_continuity_before(min_tick: i64) {
         while ring.mob_frames.front().is_some_and(|f| f.game_time < min_tick) {
             if let Some(old) = ring.mob_frames.pop_front() {
                 ring.mob_bytes = ring.mob_bytes.saturating_sub(old.approx_bytes);
+            }
+        }
+        while ring
+            .mob_keyframes
+            .front()
+            .is_some_and(|f| f.game_time < min_tick)
+        {
+            if let Some(old) = ring.mob_keyframes.pop_front() {
+                ring.mob_kf_bytes = ring.mob_kf_bytes.saturating_sub(old.approx_bytes);
             }
         }
         while ring
@@ -615,6 +664,32 @@ pub fn apply_hand_continuity_to_preview(
     true
 }
 
+fn bracket_mob_keyframes(
+    kfs: &VecDeque<MobContinuityTick>,
+    target_time: f64,
+    dim: Dim,
+) -> (Option<MobContinuityTick>, Option<MobContinuityTick>, f32) {
+    if kfs.is_empty() {
+        return (None, None, 0.0);
+    }
+    let idx = kfs.partition_point(|f| (f.game_time as f64) <= target_time);
+    let left = idx
+        .checked_sub(1)
+        .and_then(|i| kfs.get(i))
+        .filter(|f| f.dim == dim)
+        .cloned();
+    let right = kfs.get(idx).filter(|f| f.dim == dim).cloned();
+    let alpha = match (&left, &right) {
+        (Some(l), Some(r)) if r.game_time > l.game_time => {
+            ((target_time - l.game_time as f64) / (r.game_time - l.game_time) as f64)
+                .clamp(0.0, 1.0) as f32
+        }
+        (None, Some(_)) => 1.0,
+        _ => 0.0,
+    };
+    (left, right, alpha)
+}
+
 /// Applies full client mob animation clocks (`AnimState`, `ai.swing*`, `age`, `velocity`) to `game.mobs`.
 pub fn apply_mob_visuals_from_continuity(
     game: &mut Game<'_>,
@@ -624,12 +699,21 @@ pub fn apply_mob_visuals_from_continuity(
     target_dim: Dim,
     align_prev: bool,
 ) {
-    let (left_frame, right_frame) = CLIENT_CONTINUITY.with(|cell| {
+    let target_time = left_tick as f64 + (right_tick - left_tick) as f64 * f64::from(alpha);
+    let (left_frame, right_frame, eff_alpha, span_ticks) = CLIENT_CONTINUITY.with(|cell| {
         let ring = cell.borrow();
-        (
-            find_mob_frame(&ring.mob_frames, left_tick, target_dim),
-            find_mob_frame(&ring.mob_frames, right_tick, target_dim),
-        )
+        let l = find_mob_frame(&ring.mob_frames, left_tick, target_dim);
+        let r = find_mob_frame(&ring.mob_frames, right_tick, target_dim);
+        if l.is_some() || r.is_some() {
+            (l, r, alpha, (right_tick - left_tick).abs())
+        } else {
+            let (kl, kr, ka) = bracket_mob_keyframes(&ring.mob_keyframes, target_time, target_dim);
+            let span = match (&kl, &kr) {
+                (Some(a), Some(b)) => (b.game_time - a.game_time).abs(),
+                _ => 0,
+            };
+            (kl, kr, ka, span)
+        }
     });
     if left_frame.is_none() && right_frame.is_none() {
         if align_prev {
@@ -658,7 +742,7 @@ pub fn apply_mob_visuals_from_continuity(
         let r = right_map.get(&mob.id);
         match (l, r) {
             (Some(le), Some(re)) if le.kind_id == mob.kind.id && re.kind_id == mob.kind.id => {
-                let chosen = if alpha > 0.5 { re } else { le };
+                let chosen = if eff_alpha > 0.5 { re } else { le };
                 if align_prev {
                     mob.yaw = chosen.yaw;
                     mob.body_yaw = chosen.body_yaw;
@@ -671,22 +755,22 @@ pub fn apply_mob_visuals_from_continuity(
                     mob.swell = chosen.swell;
                 }
                 apply_mob_entry_common(mob, chosen);
-                mob.velocity = lerp_vec3(le.vel, re.vel, alpha);
+                mob.velocity = lerp_vec3(le.vel, re.vel, eff_alpha);
                 mob.anim = chosen.anim.clone();
-                let sub_tick = left_tick != right_tick && alpha > 1e-4 && alpha < 1.0 - 1e-4;
+                let sub_tick = span_ticks > 0 && eff_alpha > 1e-4 && eff_alpha < 1.0 - 1e-4;
                 if !align_prev && sub_tick {
                     mob.anim.attack_anim =
-                        le.anim.attack_anim + (re.anim.attack_anim - le.anim.attack_anim) * alpha;
-                    mob.anim.flap = le.anim.flap + (re.anim.flap - le.anim.flap) * alpha;
+                        le.anim.attack_anim + (re.anim.attack_anim - le.anim.attack_anim) * eff_alpha;
+                    mob.anim.flap = le.anim.flap + (re.anim.flap - le.anim.flap) * eff_alpha;
                     mob.anim.flap_speed =
-                        le.anim.flap_speed + (re.anim.flap_speed - le.anim.flap_speed) * alpha;
+                        le.anim.flap_speed + (re.anim.flap_speed - le.anim.flap_speed) * eff_alpha;
                     for (dst, (l, r)) in mob
                         .anim
                         .v
                         .iter_mut()
                         .zip(le.anim.v.iter().zip(re.anim.v.iter()))
                     {
-                        *dst = *l + (*r - *l) * alpha;
+                        *dst = *l + (*r - *l) * eff_alpha;
                     }
                 }
                 if align_prev {
@@ -753,27 +837,50 @@ fn build_subtick_exact_particles(left: &[Particle], right: &[Particle], alpha: f
     }
     let mut out = Vec::with_capacity(left.len().max(right.len()));
     let mut matched_left = vec![false; left.len()];
-    let mut scan_start = 0usize;
+
+    // O(N) spatial-age bucket index with flat linked-list chains (zero inner Vec allocations).
+    let mut head: FxHashMap<(horizon_client::particles::ParticleType, i32, [u64; 3]), usize> =
+        FxHashMap::default();
+    head.reserve(left.len());
+    let mut next_in_bucket = vec![usize::MAX; left.len()];
+    for (idx, l) in left.iter().enumerate() {
+        let key = (
+            l.ty,
+            l.age,
+            [
+                l.position[0].to_bits(),
+                l.position[1].to_bits(),
+                l.position[2].to_bits(),
+            ],
+        );
+        if let Some(prev_head) = head.insert(key, idx) {
+            next_in_bucket[idx] = prev_head;
+        }
+    }
 
     for r in right {
+        let lookup = (
+            r.ty,
+            r.age.saturating_sub(1),
+            [
+                r.previous[0].to_bits(),
+                r.previous[1].to_bits(),
+                r.previous[2].to_bits(),
+            ],
+        );
         let mut matched_idx = None;
-        for (idx, l) in left.iter().enumerate().skip(scan_start) {
-            if !matched_left[idx]
-                && l.ty == r.ty
-                && l.age + 1 == r.age
-                && l.position == r.previous
-            {
-                matched_idx = Some(idx);
-                break;
+        if let Some(&first_idx) = head.get(&lookup) {
+            let mut cur = first_idx;
+            while cur != usize::MAX {
+                if !matched_left[cur] {
+                    matched_idx = Some(cur);
+                    break;
+                }
+                cur = next_in_bucket[cur];
             }
         }
         if let Some(li) = matched_idx {
             matched_left[li] = true;
-            if li == scan_start {
-                while scan_start < matched_left.len() && matched_left[scan_start] {
-                    scan_start += 1;
-                }
-            }
             let l = &left[li];
             let mut p = r.clone();
             p.previous = l.position;

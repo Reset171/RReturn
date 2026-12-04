@@ -268,7 +268,7 @@
   "rreturn.scrub_hud.badge_live": "LIVE",
   "rreturn.scrub_hud.apply": "Apply",
   "rreturn.scrub_hud.cancel": "Cancel",
-  "rreturn.scrub_hud.hint": "Wheel / A D  Scrub   |   %s  Apply   |   Esc  Cancel",
+  "rreturn.scrub_hud.hint": "Space / J K L  Play   |   Wheel / A D  Step   |   %s  Apply   |   Esc  Cancel",
   "rreturn.scrub_hud.ctx_creative": "Creative",
   "rreturn.scrub_hud.ctx_inventory": "Inventory",
   "rreturn.scrub_hud.ctx_container": "Container",

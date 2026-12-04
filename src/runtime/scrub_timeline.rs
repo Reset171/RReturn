@@ -2061,6 +2061,87 @@ impl ScrubHistoryRing {
 
         Some((left, right, alpha))
     }
+
+    pub fn find_frame_window(
+        &self,
+        target_time: f64,
+    ) -> Option<(
+        &TickHistoryFrame,
+        &TickHistoryFrame,
+        &TickHistoryFrame,
+        &TickHistoryFrame,
+        f32,
+    )> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        if self.frames.len() == 1 {
+            let f = &self.frames[0];
+            return Some((f, f, f, f, 0.0));
+        }
+
+        let target_tick = target_time.floor() as i64;
+        let first_tick = self.frames.front()?.game_time;
+        let last_tick = self.frames.back()?.game_time;
+
+        if target_tick <= first_tick {
+            let f = self.frames.front()?;
+            return Some((f, f, f, f, 0.0));
+        }
+        if target_tick >= last_tick {
+            let f = self.frames.back()?;
+            return Some((f, f, f, f, 1.0));
+        }
+
+        let idx = match self
+            .frames
+            .binary_search_by_key(&target_tick, |f| f.game_time)
+        {
+            Ok(i) => i,
+            Err(i) => {
+                if i == 0 {
+                    0
+                } else {
+                    i - 1
+                }
+            }
+        };
+
+        let next_idx = (idx + 1).min(self.frames.len() - 1);
+        let left = &self.frames[idx];
+        let right = &self.frames[next_idx];
+
+        let prev = if idx > 0 {
+            let cand = &self.frames[idx - 1];
+            if cand.dim == left.dim && left.game_time - cand.game_time <= 2 {
+                cand
+            } else {
+                left
+            }
+        } else {
+            left
+        };
+        let next = if next_idx + 1 < self.frames.len() {
+            let cand = &self.frames[next_idx + 1];
+            if cand.dim == right.dim && cand.game_time - right.game_time <= 2 {
+                cand
+            } else {
+                right
+            }
+        } else {
+            right
+        };
+
+        let tick_delta = right.game_time - left.game_time;
+        let alpha = if tick_delta <= 0 {
+            0.0
+        } else {
+            let progress = (target_time - left.game_time as f64) / (tick_delta as f64);
+            (progress as f32).clamp(0.0, 1.0)
+        };
+
+        Some((prev, left, right, next, alpha))
+    }
 }
 
 fn empty_client_be_anims() -> Arc<BlockEntityAnims> {

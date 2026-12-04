@@ -1568,6 +1568,114 @@ def test_143_scrub_preview_hand_and_mining_freeze_no_jitter(h):
         h.wait(2)
 
 
+def test_144_scrub_playback_speed_and_spline_interpolation(h):
+    """Verify dt-independent reverse/forward playback, J/K/L/Space/HUD controls, and overshoot-free spline interpolation."""
+    _setup_scrub(h)
+    try:
+        h.command("gamemode creative @s")
+        h.command("fill -4 64 -4 12 64 12 minecraft:stone")
+        h.command("fill -4 65 -4 12 72 12 minecraft:air")
+        h.command("tp @s 0.5 65.0 0.5 170 0")
+        h.wait(6)
+
+        # Record a smooth arc crossing the +/-180 deg yaw boundary and a vertical hop.
+        arc_points = [
+            (1.0, 65.0, 0.5, 174.0, 2.0),
+            (1.6, 65.8, 0.7, 178.0, 4.0),
+            (2.3, 66.4, 1.0, -178.0, 6.0),
+            (3.1, 66.8, 1.4, -174.0, 4.0),
+            (4.0, 66.4, 1.9, -170.0, 2.0),
+            (5.0, 65.8, 2.5, -166.0, 0.0),
+            (6.0, 65.0, 3.2, -162.0, -2.0),
+        ]
+        for x, y, z, yaw, pitch in arc_points:
+            h.command(f"tp @s {x} {y} {z} {yaw} {pitch}")
+            h.wait(4)
+        h.wait(10)
+
+        res_s = h.rreturn("scrub start")
+        assert "started" in str(res_s).lower(), f"Scrub did not start: {res_s}"
+        st0 = _parse_res(h.rreturn("scrub status"))
+        assert abs(float(st0.get("playback_speed", 99.0))) < 1e-3, f"Expected paused on scrub start: {st0}"
+        t_anchor = float(st0["current_time"])
+
+        # HUD must expose transport buttons (reverse, play/pause, forward).
+        h.wait(2)
+        bounds = h.rreturn("ui scrub_hud")
+        assert isinstance(bounds, dict), f"Expected dict from ui scrub_hud: {bounds}"
+        for key in ("rev_center", "play_center", "fwd_center"):
+            assert key in bounds and bounds[key][0] > 0 and bounds[key][1] > 0, (
+                f"Missing transport button {key} in scrub_hud: {bounds}"
+            )
+
+        # Start reverse playback (-1.0x) and verify continuous dt-driven rewind.
+        h.rreturn("scrub play -1.0")
+        st_play = _parse_res(h.rreturn("scrub status"))
+        assert abs(float(st_play.get("playback_speed", 0.0)) - (-1.0)) < 0.05, st_play
+        h.wait(8)
+        st_rev1 = _parse_res(h.rreturn("scrub status"))
+        t_rev1 = float(st_rev1["current_time"])
+        assert t_rev1 < t_anchor - 2.0, f"Reverse playback did not rewind smoothly: anchor={t_anchor}, now={t_rev1}"
+
+        # Pause stops movement cleanly.
+        h.rreturn("scrub pause")
+        st_p0 = _parse_res(h.rreturn("scrub status"))
+        assert abs(float(st_p0.get("playback_speed", 99.0))) < 1e-3, st_p0
+        t_paused = float(st_p0["current_time"])
+        h.wait(5)
+        st_p1 = _parse_res(h.rreturn("scrub status"))
+        assert abs(float(st_p1["current_time"]) - t_paused) < 0.05, (
+            f"Time drifted while paused: {t_paused} -> {st_p1['current_time']}"
+        )
+
+        # Forward playback (+2.0x) advances time back toward anchor.
+        h.rreturn("scrub play 2.0")
+        h.wait(6)
+        st_fwd = _parse_res(h.rreturn("scrub status"))
+        t_fwd = float(st_fwd["current_time"])
+        assert t_fwd > t_paused + 2.0, f"Forward playback did not advance: paused={t_paused}, now={t_fwd}"
+        h.rreturn("scrub pause")
+
+        # Sub-tick spline check across the +/-180 deg yaw wrap: no wrap flip to ~0 deg and smooth mid-position.
+        h.rreturn("scrub step 9999.0")
+        h.rreturn("scrub step -26.5")
+        st_mid = _parse_res(h.rreturn("scrub status"))
+        p_mid = h.state().get("player", {})
+        assert "yaw" in p_mid and "position" in p_mid, f"Missing player pose in state(): {p_mid}"
+        yaw_mid = float(p_mid["yaw"])
+        pos_mid = p_mid["position"]
+        assert abs(yaw_mid) > 140.0, (
+            f"Spline yaw wrap glitch across +/-180 deg: got yaw={yaw_mid} at {st_mid}"
+        )
+        assert 0.4 <= pos_mid[0] <= 6.2 and 64.9 <= pos_mid[1] <= 67.0, (
+            f"Spline position out of monotone bounds: pos={pos_mid}"
+        )
+
+        # J / K / L hotkeys control speed directly while scrubbing.
+        h.raw_send("key j tap")
+        h.wait(1)
+        assert abs(float(_parse_res(h.rreturn("scrub status")).get("playback_speed", 0.0)) - (-1.0)) < 0.05
+        h.raw_send("key j tap")
+        h.wait(1)
+        assert abs(float(_parse_res(h.rreturn("scrub status")).get("playback_speed", 0.0)) - (-2.0)) < 0.05
+        h.raw_send("key k tap")
+        h.wait(1)
+        assert abs(float(_parse_res(h.rreturn("scrub status")).get("playback_speed", 99.0))) < 0.05
+        h.raw_send("key l tap")
+        h.wait(1)
+        assert abs(float(_parse_res(h.rreturn("scrub status")).get("playback_speed", 0.0)) - 1.0) < 0.05
+
+        h.rreturn("scrub cancel")
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.rreturn("scrub off")
+        h.wait(2)
+
+
+
 
 
 

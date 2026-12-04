@@ -43,6 +43,7 @@ const RUNTIME_FILES: &[&str] = &[
     "scrub_server_journal.rs",
     "scrub_server_diff.rs",
     "scrub_server.rs",
+    "scrub_spline.rs",
     "scrub_interpolate.rs",
     "scrub_hud.rs",
     "scrub.rs",

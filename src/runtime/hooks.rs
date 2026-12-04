@@ -37,6 +37,9 @@ pub enum ScreenHotkeyAction {
     CommitScrub,
     CancelScrub,
     StepScrub(f64),
+    ToggleScrubPlay,
+    ScrubJkl(i32),
+    StepScrubSpeed(i32),
 }
 
 thread_local! {
@@ -84,6 +87,9 @@ fn execute_screen_hotkey_action(game: &mut Game<'_>, act: ScreenHotkeyAction) {
         ScreenHotkeyAction::CommitScrub => commit_scrub(game),
         ScreenHotkeyAction::CancelScrub => cancel_scrub(game),
         ScreenHotkeyAction::StepScrub(delta) => step_scrub_ticks(delta),
+        ScreenHotkeyAction::ToggleScrubPlay => toggle_scrub_playback(),
+        ScreenHotkeyAction::ScrubJkl(dir) => scrub_jkl_action(dir),
+        ScreenHotkeyAction::StepScrubSpeed(delta) => step_scrub_playback_speed(delta),
     }
 }
 
@@ -149,6 +155,54 @@ pub fn handle_screen_key_pressed_any(
             SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::StepScrub(1.0)))
+            });
+            *canceled = true;
+            return true;
+        }
+        if !repeat && key == "key.keyboard.space" {
+            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            PENDING_SCREEN_HOTKEY.with(|c| {
+                *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::ToggleScrubPlay))
+            });
+            *canceled = true;
+            return true;
+        }
+        if !repeat && key == "key.keyboard.j" {
+            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            PENDING_SCREEN_HOTKEY.with(|c| {
+                *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::ScrubJkl(-1)))
+            });
+            *canceled = true;
+            return true;
+        }
+        if !repeat && key == "key.keyboard.k" {
+            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            PENDING_SCREEN_HOTKEY.with(|c| {
+                *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::ScrubJkl(0)))
+            });
+            *canceled = true;
+            return true;
+        }
+        if !repeat && key == "key.keyboard.l" {
+            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            PENDING_SCREEN_HOTKEY.with(|c| {
+                *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::ScrubJkl(1)))
+            });
+            *canceled = true;
+            return true;
+        }
+        if key == "key.keyboard.left_bracket" || key == "key.keyboard.minus" {
+            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            PENDING_SCREEN_HOTKEY.with(|c| {
+                *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::StepScrubSpeed(-1)))
+            });
+            *canceled = true;
+            return true;
+        }
+        if key == "key.keyboard.right_bracket" || key == "key.keyboard.equal" {
+            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            PENDING_SCREEN_HOTKEY.with(|c| {
+                *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::StepScrubSpeed(1)))
             });
             *canceled = true;
             return true;
@@ -395,6 +449,34 @@ pub fn handle_key(game: &mut Game<'_>, key: &str, action: mod_api::KeyAction) {
             && matches!(action, mod_api::KeyAction::Press)
         {
             step_scrub_ticks(1.0);
+            return;
+        }
+        if key == "key.keyboard.space" && matches!(action, mod_api::KeyAction::Press) {
+            toggle_scrub_playback();
+            return;
+        }
+        if key == "key.keyboard.j" && matches!(action, mod_api::KeyAction::Press) {
+            scrub_jkl_action(-1);
+            return;
+        }
+        if key == "key.keyboard.k" && matches!(action, mod_api::KeyAction::Press) {
+            scrub_jkl_action(0);
+            return;
+        }
+        if key == "key.keyboard.l" && matches!(action, mod_api::KeyAction::Press) {
+            scrub_jkl_action(1);
+            return;
+        }
+        if (key == "key.keyboard.left_bracket" || key == "key.keyboard.minus")
+            && matches!(action, mod_api::KeyAction::Press)
+        {
+            step_scrub_playback_speed(-1);
+            return;
+        }
+        if (key == "key.keyboard.right_bracket" || key == "key.keyboard.equal")
+            && matches!(action, mod_api::KeyAction::Press)
+        {
+            step_scrub_playback_speed(1);
             return;
         }
         return;

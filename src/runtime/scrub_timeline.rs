@@ -110,6 +110,7 @@ pub struct EntityPoseRecord {
     pub yaw: f32,
     pub pitch: f32,
     pub extra_i32: i32,
+    pub extra_u16: u16,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -391,7 +392,8 @@ pub fn sync_mob_appearance_from_template(dst: &mut Mob, tpl: &Mob) {
 
 #[derive(Default)]
 pub struct PreviewEntityPool {
-    pub mob_templates: Vec<Mob>,
+    pub mob_templates: Vec<Option<Mob>>,
+    pub mob_template_ticks: Vec<(i64, i64)>,
     pub mob_latest: FxHashMap<u32, u32>,
     pub dropped: FxHashMap<u32, ItemEntity>,
     pub orbs: FxHashMap<u32, ExperienceOrb>,
@@ -409,6 +411,7 @@ pub struct PreviewEntityPool {
 impl PreviewEntityPool {
     pub fn clear(&mut self) {
         self.mob_templates.clear();
+        self.mob_template_ticks.clear();
         self.mob_latest.clear();
         self.dropped.clear();
         self.orbs.clear();
@@ -423,30 +426,148 @@ impl PreviewEntityPool {
         self.thrown_potions.clear();
     }
 
-    pub fn observe_mob(&mut self, m: &Mob) -> u32 {
+    pub fn get_mob_template(&self, idx: u32) -> Option<&Mob> {
+        self.mob_templates.get(idx as usize).and_then(|o| o.as_ref())
+    }
+
+    pub fn pool_live_counts(&self) -> (usize, usize) {
+        let mobs = self.mob_templates.iter().filter(|o| o.is_some()).count();
+        let ents = self.dropped.len()
+            + self.orbs.len()
+            + self.tnts.len()
+            + self.falling.len()
+            + self.boats.len()
+            + self.carts.len()
+            + self.projectiles.len()
+            + self.crystals.len()
+            + self.tridents.len()
+            + self.rockets.len();
+        (mobs, ents)
+    }
+
+    pub fn gc_unused(&mut self, min_tick: i64, max_tick: i64, frames: &VecDeque<TickHistoryFrame>) {
+        if frames.is_empty() {
+            self.clear();
+            return;
+        }
+        for (slot, &(first_tick, last_tick)) in self
+            .mob_templates
+            .iter_mut()
+            .zip(self.mob_template_ticks.iter())
+        {
+            if slot.is_some() && (last_tick < min_tick || first_tick > max_tick) {
+                *slot = None;
+            }
+        }
+        let templates = &self.mob_templates;
+        self.mob_latest
+            .retain(|_, idx| templates.get(*idx as usize).and_then(|o| o.as_ref()).is_some());
+
+        let mut live_items = HashSet::new();
+        let mut live_orbs = HashSet::new();
+        let mut live_tnts = HashSet::new();
+        let mut live_falling = HashSet::new();
+        let mut live_boats = HashSet::new();
+        let mut live_carts = HashSet::new();
+        let mut live_proj = HashSet::new();
+        let mut live_crystals = HashSet::new();
+        let mut live_tridents = HashSet::new();
+        let mut live_rockets = HashSet::new();
+        for f in frames {
+            for e in &f.items {
+                live_items.insert(e.id);
+            }
+            for e in &f.orbs {
+                live_orbs.insert(e.id);
+            }
+            for e in &f.tnts {
+                live_tnts.insert(e.id);
+            }
+            for e in &f.falling {
+                live_falling.insert(e.id);
+            }
+            for e in &f.boats {
+                live_boats.insert(e.id);
+            }
+            for e in &f.carts {
+                live_carts.insert(e.id);
+            }
+            for e in &f.projectiles {
+                live_proj.insert(e.id);
+            }
+            for e in &f.crystals {
+                live_crystals.insert(e.id);
+            }
+            for e in &f.tridents {
+                live_tridents.insert(e.id);
+            }
+            for e in &f.rockets {
+                live_rockets.insert(e.id);
+            }
+        }
+        self.dropped.retain(|id, _| live_items.contains(id));
+        self.orbs.retain(|id, _| live_orbs.contains(id));
+        self.tnts.retain(|id, _| live_tnts.contains(id));
+        self.falling.retain(|id, _| live_falling.contains(id));
+        self.boats.retain(|id, _| live_boats.contains(id));
+        self.carts.retain(|id, _| live_carts.contains(id));
+        self.projectiles.retain(|id, _| live_proj.contains(id));
+        self.crystals.retain(|id, _| live_crystals.contains(id));
+        self.tridents.retain(|id, _| live_tridents.contains(id));
+        self.rockets.retain(|id, _| live_rockets.contains(id));
+    }
+
+    pub fn observe_mob(&mut self, m: &Mob, now_tick: i64) -> u32 {
         if let Some(&idx) = self.mob_latest.get(&m.id)
-            && let Some(existing) = self.mob_templates.get(idx as usize)
+            && let Some(Some(existing)) = self.mob_templates.get(idx as usize)
             && mob_template_visuals_match(existing, m)
         {
+            if let Some(span) = self.mob_template_ticks.get_mut(idx as usize) {
+                if now_tick < span.0 {
+                    span.0 = now_tick;
+                }
+                if now_tick > span.1 {
+                    span.1 = now_tick;
+                }
+            }
             return idx;
         }
         let idx = self.mob_templates.len() as u32;
-        self.mob_templates.push(m.clone());
+        self.mob_templates.push(Some(m.clone()));
+        self.mob_template_ticks.push((now_tick, now_tick));
         self.mob_latest.insert(m.id, idx);
         idx
     }
 
-    pub fn observe(&mut self, game: &Game<'_>) {
+    pub fn observe(&mut self, game: &Game<'_>, now_tick: i64) {
         for m in game.mobs.iter() {
             if !m.removed {
-                self.observe_mob(m);
+                self.observe_mob(m, now_tick);
             }
         }
         for d in game.dropped.iter() {
-            self.dropped.entry(d.id).or_insert_with(|| d.clone());
+            match self.dropped.get_mut(&d.id) {
+                Some(existing) => {
+                    if existing.stack != d.stack {
+                        *existing = d.clone();
+                    }
+                }
+                None => {
+                    self.dropped.insert(d.id, d.clone());
+                }
+            }
         }
         for o in game.orbs.iter() {
-            self.orbs.entry(o.id).or_insert_with(|| o.clone());
+            match self.orbs.get_mut(&o.id) {
+                Some(existing) => {
+                    if existing.value != o.value {
+                        *existing = o.clone();
+                    }
+                }
+                None => {
+                    self.orbs.insert(o.id, o.clone());
+                }
+            }
         }
         for t in game.tnts.iter() {
             self.tnts.entry(t.id).or_insert_with(|| t.clone());
@@ -519,6 +640,7 @@ pub struct ScrubHistoryRing {
     pub sound_rng_seq: u64,
     pub max_sound_lookback_ticks: i64,
     pub entity_pool: PreviewEntityPool,
+    pub evictions_since_gc: usize,
     pub particle_templates: Vec<Particle>,
     pub prev_particle_positions:
         Vec<(u32, u32, horizon_client::particles::ParticleType, i32, [u64; 3])>,
@@ -710,6 +832,7 @@ impl ScrubHistoryRing {
             sound_rng_seq: 1,
             max_sound_lookback_ticks: 300,
             entity_pool: PreviewEntityPool::default(),
+            evictions_since_gc: 0,
             particle_templates: Vec::new(),
             prev_particle_positions: Vec::new(),
             next_particle_id: 1,
@@ -760,6 +883,7 @@ impl ScrubHistoryRing {
         self.sound_rng_seq = 1;
         self.max_sound_lookback_ticks = 300;
         self.entity_pool.clear();
+        self.evictions_since_gc = 0;
         self.particle_templates.clear();
         self.prev_particle_positions.clear();
         self.next_particle_id = 1;
@@ -798,6 +922,15 @@ impl ScrubHistoryRing {
         let first = self.frames.front()?.game_time;
         let last = self.frames.back()?.game_time;
         Some((first, last))
+    }
+
+    pub fn gc_entity_pool(&mut self) {
+        self.evictions_since_gc = 0;
+        if let Some((min_t, max_t)) = self.time_range() {
+            self.entity_pool.gc_unused(min_t, max_t, &self.frames);
+        } else {
+            self.entity_pool.clear();
+        }
     }
 
     pub fn resolve_particles(&self, pref: &ParticleFrameRef) -> Vec<ParticleTickState> {
@@ -1255,12 +1388,18 @@ impl ScrubHistoryRing {
         delta_frame.light_deltas = light_deltas;
         delta_frame.sounds.clear();
         let max_ticks = scrub_max_history_ticks();
+        let mut evicted_any = false;
         while self.frames.len() >= max_ticks {
-            if let Some(evicted) = self.frames.pop_front()
-                && matches!(evicted.particles, ParticleFrameRef::Inline(_))
-            {
-                self.unsealed_inline_frames = self.unsealed_inline_frames.saturating_sub(1);
+            if let Some(evicted) = self.frames.pop_front() {
+                evicted_any = true;
+                self.evictions_since_gc = self.evictions_since_gc.saturating_add(1);
+                if matches!(evicted.particles, ParticleFrameRef::Inline(_)) {
+                    self.unsealed_inline_frames = self.unsealed_inline_frames.saturating_sub(1);
+                }
             }
+        }
+        if evicted_any && self.evictions_since_gc >= 120 {
+            self.gc_entity_pool();
         }
         if matches!(delta_frame.particles, ParticleFrameRef::Inline(_)) {
             self.unsealed_inline_frames += 1;
@@ -1430,7 +1569,7 @@ impl ScrubHistoryRing {
         let t_deltas = t_deltas_0.elapsed();
 
         let t_entity_0 = std::time::Instant::now();
-        self.entity_pool.observe(game);
+        self.entity_pool.observe(game, now);
         let t_entity_pool = t_entity_0.elapsed();
 
         let mut break_progress = Vec::new();
@@ -1681,6 +1820,7 @@ impl ScrubHistoryRing {
                 yaw: 0.0,
                 pitch: 0.0,
                 extra_i32: d.ticks as i32,
+                extra_u16: d.stack.count.min(u16::MAX as u32) as u16,
             })
             .collect();
 
@@ -1694,6 +1834,7 @@ impl ScrubHistoryRing {
                 yaw: 0.0,
                 pitch: 0.0,
                 extra_i32: o.ticks as i32,
+                extra_u16: o.value.clamp(0, u16::MAX as i32) as u16,
             })
             .collect();
 
@@ -1707,6 +1848,7 @@ impl ScrubHistoryRing {
                 yaw: t.rotation[0],
                 pitch: t.rotation[1],
                 extra_i32: t.fuse,
+                extra_u16: 0,
             })
             .collect();
 
@@ -1720,6 +1862,7 @@ impl ScrubHistoryRing {
                 yaw: f.rotation[0],
                 pitch: f.rotation[1],
                 extra_i32: f.age,
+                extra_u16: 0,
             })
             .collect();
 
@@ -1733,6 +1876,7 @@ impl ScrubHistoryRing {
                 yaw: b.yaw,
                 pitch: 0.0,
                 extra_i32: b.hurt_time,
+                extra_u16: 0,
             })
             .collect();
 
@@ -1746,6 +1890,7 @@ impl ScrubHistoryRing {
                 yaw: c.yaw,
                 pitch: c.pitch,
                 extra_i32: c.hurt_time,
+                extra_u16: 0,
             })
             .collect();
 
@@ -1760,6 +1905,7 @@ impl ScrubHistoryRing {
                 yaw: p.yaw,
                 pitch: p.pitch,
                 extra_i32: p.age as i32,
+                extra_u16: 0,
             })
             .collect();
 
@@ -1773,6 +1919,7 @@ impl ScrubHistoryRing {
                 yaw: tr.yaw,
                 pitch: tr.pitch,
                 extra_i32: tr.in_ground_time,
+                extra_u16: 0,
             })
             .collect();
 
@@ -1786,6 +1933,7 @@ impl ScrubHistoryRing {
                 yaw: r.rotation[0],
                 pitch: r.rotation[1],
                 extra_i32: r.life,
+                extra_u16: 0,
             })
             .collect();
 
@@ -1799,6 +1947,7 @@ impl ScrubHistoryRing {
                 yaw: 0.0,
                 pitch: 0.0,
                 extra_i32: 0,
+                extra_u16: 0,
             })
             .collect();
 
@@ -2004,12 +2153,18 @@ impl ScrubHistoryRing {
         }
 
         let max_ticks = scrub_max_history_ticks();
+        let mut evicted_any = false;
         while self.frames.len() >= max_ticks {
-            if let Some(evicted) = self.frames.pop_front()
-                && matches!(evicted.particles, ParticleFrameRef::Inline(_))
-            {
-                self.unsealed_inline_frames = self.unsealed_inline_frames.saturating_sub(1);
+            if let Some(evicted) = self.frames.pop_front() {
+                evicted_any = true;
+                self.evictions_since_gc = self.evictions_since_gc.saturating_add(1);
+                if matches!(evicted.particles, ParticleFrameRef::Inline(_)) {
+                    self.unsealed_inline_frames = self.unsealed_inline_frames.saturating_sub(1);
+                }
             }
+        }
+        if evicted_any && self.evictions_since_gc >= 120 {
+            self.gc_entity_pool();
         }
 
         let b_tag = game.border.pack();

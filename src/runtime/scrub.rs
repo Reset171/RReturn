@@ -11,7 +11,7 @@ use super::scrub_audio::{reset_scrub_audio_tape, stream_scrub_audio_frame};
 use super::scrub_hud::*;
 use super::scrub_interpolate::{
     apply_block_rewind_to_game, apply_interpolated_poses_to_game, clear_preview_temp_chunks,
-    reset_scrub_ui_preview_cache,
+    reset_scrub_preview_cache_hits, reset_scrub_ui_preview_cache,
 };
 use super::scrub_perf::*;
 use super::scrub_server::{
@@ -119,6 +119,60 @@ pub struct AnchorClientState {
 thread_local! {
     static ANCHOR_STATE: RefCell<Option<AnchorClientState>> = const { RefCell::new(None) };
     static LAST_PREMAT_SENT: RefCell<(i64, Option<Instant>)> = const { RefCell::new((i64::MIN, None)) };
+    static LAST_LAN_ENV_SENT: RefCell<(i64, Option<Instant>)> = const { RefCell::new((i64::MIN, None)) };
+}
+
+fn broadcast_remote_guest_preview_env(
+    srv: &Game<'_>,
+    preview_gt: i64,
+    preview_day: i64,
+    rain_level: f32,
+    thunder_level: f32,
+    clock_rate: f32,
+) {
+    let Some(host) = srv.lan.as_ref() else {
+        return;
+    };
+    let has_remote = host.hub.guests.as_slice().iter().any(|g| {
+        g.address != horizon_client::lan::conn::MEMORY_ADDRESS
+            && g.placed
+            && g.participates_online()
+    });
+    if !has_remote {
+        return;
+    }
+    let overworld_clock = host
+        .hub
+        .sync_data()
+        .id("minecraft:world_clock", "minecraft:overworld")
+        .unwrap_or(0);
+    let time_pkt = C::SetTime(play::SetTime {
+        game_time: preview_gt,
+        clocks: vec![play::ClockState {
+            clock: overworld_clock,
+            total_ticks: preview_day,
+            partial_tick: 0.0,
+            rate: clock_rate,
+        }],
+    });
+    let rain_pkt = C::GameEvent(play::GameEvent {
+        event: 7,
+        param: rain_level,
+    });
+    let thunder_pkt = C::GameEvent(play::GameEvent {
+        event: 8,
+        param: thunder_level,
+    });
+    for g in host.hub.guests.as_slice() {
+        if g.address != horizon_client::lan::conn::MEMORY_ADDRESS
+            && g.placed
+            && g.participates_online()
+        {
+            g.send(&time_pkt);
+            g.send(&rain_pkt);
+            g.send(&thunder_pkt);
+        }
+    }
 }
 
 fn capture_anchor_client_state(game: &mut Game<'_>) -> AnchorClientState {
@@ -804,10 +858,12 @@ pub fn start_scrub(game: &mut Game<'_>) {
         *cell.borrow_mut() = Some(anchor_snapshot);
     });
     reset_scrub_ui_preview_cache();
+    reset_scrub_preview_cache_hits();
     reset_scrub_hud_state();
     reset_scrub_audio_tape(Some(game), true);
     cancel_pre_materialize_target();
     LAST_PREMAT_SENT.with(|cell| *cell.borrow_mut() = (i64::MIN, None));
+    LAST_LAN_ENV_SENT.with(|cell| *cell.borrow_mut() = (i64::MIN, None));
     game.reset_inventory_clicks();
 
     game.stop_mining();
@@ -1013,6 +1069,28 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
                 LAST_PREMAT_SENT.with(|cell| *cell.borrow_mut() = (new_applied, Some(now)));
             } else {
                 release_pre_materialize_in_flight();
+            }
+        }
+        let should_lan_env = LAST_LAN_ENV_SENT.with(|cell| {
+            let (last_t, last_at) = *cell.borrow();
+            new_applied != last_t && last_at.is_none_or(|t| t.elapsed().as_millis() >= 100)
+        });
+        if should_lan_env && server.published().is_some() {
+            let preview_gt = game.world.game_time;
+            let preview_day = game.world.day_time;
+            let preview_rain = game.world.weather.rain_level.1;
+            let preview_thunder = game.world.weather.thunder_level.1;
+            if server.post(move |srv| {
+                broadcast_remote_guest_preview_env(
+                    srv,
+                    preview_gt,
+                    preview_day,
+                    preview_rain,
+                    preview_thunder,
+                    0.0,
+                );
+            }) {
+                LAST_LAN_ENV_SENT.with(|cell| *cell.borrow_mut() = (new_applied, Some(now)));
             }
         }
     }
@@ -1266,6 +1344,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             r.last_dim = Some(game.dim);
             r.last_rollback_epoch = get_rollback_epoch();
             r.prune_dim_snapshots_to_frames(game.dim);
+            r.gc_entity_pool();
         });
         truncate_client_continuity_after(final_tick);
         invalidate_preview_particle_cache();
@@ -1303,6 +1382,15 @@ pub fn commit_scrub(game: &mut Game<'_>) {
                         frozen: srv_was_frozen,
                     });
                     host.hub.broadcast_level(&pkt);
+                    let rate = if srv_was_frozen { 0.0 } else { 1.0 };
+                    broadcast_remote_guest_preview_env(
+                        srv,
+                        srv.world.game_time,
+                        srv.world.day_time,
+                        srv.world.weather.rain_level.1,
+                        srv.world.weather.thunder_level.1,
+                        rate,
+                    );
                 }
             });
         }
@@ -1394,6 +1482,15 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
                     frozen: srv_was_frozen,
                 });
                 host.hub.broadcast_level(&pkt);
+                let rate = if srv_was_frozen { 0.0 } else { 1.0 };
+                broadcast_remote_guest_preview_env(
+                    srv,
+                    srv.world.game_time,
+                    srv.world.day_time,
+                    srv.world.weather.rain_level.1,
+                    srv.world.weather.thunder_level.1,
+                    rate,
+                );
             }
         });
     }

@@ -432,6 +432,7 @@ pub fn report_scrub_continuity_json(game: &Game<'_>) -> String {
     };
     let mut root = serde_json::Map::new();
     root.insert("game_time".to_owned(), serde_json::Value::from(effective_tick));
+    root.insert("client_ticks".to_owned(), serde_json::Value::from(game.ticks));
     root.insert("hand".to_owned(), serde_json::Value::Object(hand_map));
     root.insert("mobs".to_owned(), serde_json::Value::Array(mobs_json));
     root.insert(

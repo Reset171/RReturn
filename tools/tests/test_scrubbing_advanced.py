@@ -1402,7 +1402,8 @@ def test_141_scrub_seamless_mob_animation_and_resurrection_continuity(h):
         h.wait(4)
         assert h.has_entity("@e[tag=t141_dead]"), "Resurrected sheep missing on server after commit"
         c4 = _parse_res(h.rreturn("scrub continuity"))
-        dt = int(c4.get("game_time", 0)) - int(c0.get("game_time", 0))
+        dt = int(c4.get("client_ticks", 0)) - int(c0.get("client_ticks", 0))
+        assert dt >= 4, f"Expected >=4 client ticks after commit, got dt={dt}: c0={c0}, c4={c4}"
         c4_cows = [m for m in c4.get("mobs", []) if m.get("kind") == "minecraft:cow" and _in_pen(m)]
         c4_sheep = [m for m in c4.get("mobs", []) if m.get("kind") == "minecraft:sheep" and _in_pen(m)]
         assert len(c4_cows) == 1 and len(c4_sheep) == 1, f"Pen mobs lost after AddEntity: {c4}"
@@ -1775,6 +1776,7 @@ def test_146_scrub_visual_fx_eye_height_effects_and_titles(h):
         h.command('title @s title "ScrubFX"')
         h.wait(16)
         st_fx = _parse_res(h.rreturn("scrub status"))
+        t_phase1 = int(st_fx["render_game_time"])
         assert float(st_fx["eye_height"]) < 1.40, f"Expected crouched eye_height < 1.40: {st_fx}"
         assert int(st_fx["effects_count"]) >= 2, f"Expected >=2 client effects: {st_fx}"
         assert float(st_fx["nausea_fx"]) > 0.05, f"Expected nausea_fx > 0.05: {st_fx}"
@@ -1791,10 +1793,11 @@ def test_146_scrub_visual_fx_eye_height_effects_and_titles(h):
         assert float(st_clear["nausea_fx"]) < 0.01, f"Expected nausea_fx faded out: {st_clear}"
         assert st_clear["has_title"] is False, f"Expected cleared title: {st_clear}"
 
-        # Rewind preview back into peak of Phase 1 (exact tick offset via seek_ticks).
+        # Rewind preview back into exact peak tick of Phase 1.
         res_s = h.rreturn("scrub start")
         assert "started" in str(res_s).lower(), res_s
-        h.rreturn("scrub seek_ticks -26")
+        anchor1 = int(_parse_res(h.rreturn("scrub status"))["anchor_tick"])
+        h.rreturn(f"scrub seek_ticks {t_phase1 - anchor1}")
         st_prev = _parse_res(h.rreturn("scrub status"))
         assert float(st_prev["eye_height"]) < 1.40, f"eye_height did not rewind to crouch in preview: {st_prev}"
         assert int(st_prev["effects_count"]) >= 2, f"Client potion effects did not rewind in preview: {st_prev}"
@@ -1810,9 +1813,10 @@ def test_146_scrub_visual_fx_eye_height_effects_and_titles(h):
         assert float(st_post_cancel["nausea_fx"]) < 0.01, st_post_cancel
         assert st_post_cancel["has_title"] is False, st_post_cancel
 
-        # Commit in Phase 1 preserves title, nausea FX & effects instead of wiping them on commit.
+        # Commit at exact Phase 1 peak tick preserves title, nausea FX & effects instead of wiping them on commit.
         h.rreturn("scrub start")
-        h.rreturn("scrub seek_ticks -28")
+        anchor2 = int(_parse_res(h.rreturn("scrub status"))["anchor_tick"])
+        h.rreturn(f"scrub seek_ticks {t_phase1 - anchor2}")
         res_c = h.rreturn("scrub commit")
         assert "committed" in str(res_c).lower(), res_c
         st_commit = _parse_res(h.rreturn("scrub status"))
@@ -1981,6 +1985,7 @@ def test_149_scrub_preview_cache_pool_gc_and_item_merge(h):
         )
         h.wait(12)
         st_p1 = _parse_res(h.rreturn("scrub status"))
+        t_phase1 = int(st_p1["render_game_time"])
         assert int(st_p1["dropped_max_count"]) == 17, f"Expected single dropped item count=17: {st_p1}"
         pool_mobs_p1 = int(st_p1["pool_mobs"])
         pool_ents_p1 = int(st_p1["pool_ents"])
@@ -2001,10 +2006,11 @@ def test_149_scrub_preview_cache_pool_gc_and_item_merge(h):
         assert int(st_p2["pool_mobs"]) >= pool_mobs_p1 + 4, f"Pool did not track new mobs: p1={pool_mobs_p1}, p2={st_p2}"
         assert int(st_p2["pool_ents"]) >= pool_ents_p1 + 3, f"Pool did not track new boats: p1={pool_ents_p1}, p2={st_p2}"
 
-        # Enter scrub, rewind into Phase 1, and hold paused to exercise zero-work frame cache.
+        # Enter scrub, rewind to exact Phase 1 tick (strictly before merge, zombies, and boats), and pause.
         res_s = h.rreturn("scrub start")
         assert "started" in str(res_s).lower(), res_s
-        h.rreturn("scrub seek_ticks -32")
+        anchor = int(_parse_res(h.rreturn("scrub status"))["anchor_tick"])
+        h.rreturn(f"scrub seek_ticks {t_phase1 - anchor}")
         h.wait(6)
 
         st_prev = _parse_res(h.rreturn("scrub status"))

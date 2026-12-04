@@ -85,7 +85,7 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
   - Core & config: `types.rs`, `policy.rs`, `snapshots.rs`, `ui.rs`, `commands.rs`, `telemetry.rs`, `hooks.rs`, `adaptive.rs`, `tracker.rs`, `benchmark.rs`.
   - Persistence & hydration: `capture.rs`, `storage.rs`, `rrbin.rs`, `disk_schema.rs`, `persistence.rs`, `load_disk.rs`, `hydration.rs`, `hydration_chunks.rs`, `hydration_entities.rs`, `mob_disk_extra.rs`, `det_rng.rs`.
   - Restoration: `restore.rs`, `restore_level.rs`, `restore_players.rs`, `restore_client.rs`, `ui_snapshot.rs`.
-  - Scrubbing & RRTL: `rrtl.rs`, `scrub_server_types.rs`, `scrub_server_journal.rs`, `scrub_server_diff.rs`, `scrub_server.rs`, `scrub_audio.rs`, `scrub_continuity.rs`, `scrub_timeline.rs`, `scrub_interpolate.rs`, `scrub_hud.rs`, `scrub.rs`, `scrub_perf.rs`.
+  - Scrubbing & RRTL: `rrtl.rs`, `scrub_server_types.rs`, `scrub_server_journal.rs`, `scrub_server_diff.rs`, `scrub_server.rs`, `scrub_audio.rs`, `scrub_continuity.rs`, `scrub_timeline.rs`, `scrub_spline.rs`, `scrub_interpolate.rs`, `scrub_hud.rs`, `scrub.rs`, `scrub_perf.rs`.
   - Custom menu UI: `settings_catalog.rs`, `settings_ui_icons.rs`, `settings_ui_draw.rs`, `settings_ui_tabs.rs`, `settings_ui_players.rs`, `settings_ui.rs`.
 - `assets/rreturn/` — Localizations (`lang/en_us.json`, `ru_ru.json`) and `64x64` UI icons (`textures/rreturn_icons/`).
 - `src/lib.rs` — Standalone unit-test crate for slot validation and atomic checkpoint I/O.

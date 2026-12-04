@@ -10,6 +10,9 @@ use std::cell::RefCell;
 pub enum ScrubHudAction {
     Apply,
     Cancel,
+    Reverse,
+    TogglePlay,
+    Forward,
 }
 
 #[derive(Default)]
@@ -18,6 +21,9 @@ struct ScrubHudState {
     track_rect: [f32; 4],
     apply_rect: [f32; 4],
     cancel_rect: [f32; 4],
+    rev_rect: [f32; 4],
+    play_rect: [f32; 4],
+    fwd_rect: [f32; 4],
     last_layout: (f32, f32, bool),
     locked_layout: Option<(f32, f32, bool)>,
     dragging_track: bool,
@@ -62,11 +68,18 @@ pub fn scrub_hud_bounds_json() -> String {
             "track": st.track_rect,
             "apply_rect": st.apply_rect,
             "cancel_rect": st.cancel_rect,
+            "rev_rect": st.rev_rect,
+            "play_rect": st.play_rect,
+            "fwd_rect": st.fwd_rect,
             "apply_center": center(st.apply_rect),
             "cancel_center": center(st.cancel_rect),
+            "rev_center": center(st.rev_rect),
+            "play_center": center(st.play_rect),
+            "fwd_center": center(st.fwd_rect),
             "track_center": center(st.track_rect),
             "locked": st.locked_layout.is_some(),
             "dragging": st.dragging_track,
+            "playback_speed": get_scrub_playback_speed(),
         })
         .to_string()
     })
@@ -88,9 +101,17 @@ pub fn handle_scrub_hud_mouse_pressed(button: i32, mx: f32, my: f32) -> bool {
     if button != 0 {
         return true;
     }
-    let (apply_r, cancel_r, track_r, capsule_r) = SCRUB_HUD_STATE.with(|c| {
+    let (apply_r, cancel_r, rev_r, play_r, fwd_r, track_r, capsule_r) = SCRUB_HUD_STATE.with(|c| {
         let st = c.borrow();
-        (st.apply_rect, st.cancel_rect, st.track_rect, st.capsule_rect)
+        (
+            st.apply_rect,
+            st.cancel_rect,
+            st.rev_rect,
+            st.play_rect,
+            st.fwd_rect,
+            st.track_rect,
+            st.capsule_rect,
+        )
     });
     if hit_in_rect(mx, my, apply_r) {
         SCRUB_HUD_STATE.with(|c| {
@@ -109,6 +130,30 @@ pub fn handle_scrub_hud_mouse_pressed(button: i32, mx: f32, my: f32) -> bool {
             st.locked_layout = None;
             st.suppress_next_release = true;
             st.pending_action = Some(ScrubHudAction::Cancel);
+        });
+        return true;
+    }
+    if rev_r[2] > 1.0 && hit_in_rect(mx, my, rev_r) {
+        SCRUB_HUD_STATE.with(|c| {
+            let mut st = c.borrow_mut();
+            st.dragging_track = false;
+            st.pending_action = Some(ScrubHudAction::Reverse);
+        });
+        return true;
+    }
+    if play_r[2] > 1.0 && hit_in_rect(mx, my, play_r) {
+        SCRUB_HUD_STATE.with(|c| {
+            let mut st = c.borrow_mut();
+            st.dragging_track = false;
+            st.pending_action = Some(ScrubHudAction::TogglePlay);
+        });
+        return true;
+    }
+    if fwd_r[2] > 1.0 && hit_in_rect(mx, my, fwd_r) {
+        SCRUB_HUD_STATE.with(|c| {
+            let mut st = c.borrow_mut();
+            st.dragging_track = false;
+            st.pending_action = Some(ScrubHudAction::Forward);
         });
         return true;
     }
@@ -275,7 +320,24 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
     let apply_rect = [bar_x + bar_w - 10.0 - apply_w, top_y, apply_w, 15.0];
     let cancel_rect = [apply_rect[0] - 5.0 - cancel_w, top_y, cancel_w, 15.0];
 
+    let playback_speed = get_scrub_playback_speed();
+    let mut rev_rect = [0.0f32; 4];
+    let mut play_rect = [0.0f32; 4];
+    let mut fwd_rect = [0.0f32; 4];
+
     if !compact {
+        let speed_label = if playback_speed.abs() < 1e-4 {
+            "||".to_owned()
+        } else if (playback_speed - playback_speed.round()).abs() < 0.05 {
+            format!("{:+.0}x", playback_speed)
+        } else {
+            format!("{:+.2}x", playback_speed)
+        };
+        let rev_w = 22.0f32;
+        let play_w = (game.native_text_width(draw, &speed_label) + 12.0).clamp(28.0, 56.0);
+        let fwd_w = 22.0f32;
+        let transport_w = rev_w + 3.0 + play_w + 3.0 + fwd_w;
+
         let target_tick = curr.round() as i64;
         let frame_ctx = with_scrub_ring(|ring| {
             ring.frames
@@ -291,10 +353,74 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
                     )
                 })
         });
-        if let Some(ctx_label) = frame_ctx {
-            let avail = (cancel_rect[0] - 8.0) - cursor_x;
-            if avail >= 36.0 {
-                let fit = fit_text(game, draw, &ctx_label, avail - 12.0);
+        let avail_all = (cancel_rect[0] - 8.0) - cursor_x;
+        if avail_all >= transport_w + 4.0 {
+            let mut tx = cursor_x + ((avail_all - transport_w) * 0.5).floor();
+            if let Some(ctx_label) = frame_ctx {
+                let ctx_avail = avail_all - transport_w - 8.0;
+                if ctx_avail >= 40.0 {
+                    let fit = fit_text(game, draw, &ctx_label, ctx_avail - 12.0);
+                    let ctx_w = game.native_text_width(draw, &fit) + 12.0;
+                    draw_pill(game, draw, [cursor_x, top_y, ctx_w, 15.0], &fit, UI_PILL_BG, UI_TEXT_SEC);
+                    tx = (cursor_x + ctx_w + 6.0).min(cancel_rect[0] - 8.0 - transport_w);
+                }
+            }
+            rev_rect = [tx, top_y, rev_w, 15.0];
+            play_rect = [tx + rev_w + 3.0, top_y, play_w, 15.0];
+            fwd_rect = [play_rect[0] + play_w + 3.0, top_y, fwd_w, 15.0];
+
+            let rev_active = playback_speed < -1e-4;
+            let fwd_active = playback_speed > 1e-4;
+            let play_active = rev_active || fwd_active;
+            let rev_hov = hit_in_rect(mx, my, rev_rect);
+            let play_hov = hit_in_rect(mx, my, play_rect);
+            let fwd_hov = hit_in_rect(mx, my, fwd_rect);
+
+            draw_pill(
+                game,
+                draw,
+                rev_rect,
+                "<<",
+                if rev_active {
+                    UI_BLUE
+                } else if rev_hov {
+                    UI_PILL_HOV
+                } else {
+                    UI_PILL_BG
+                },
+                if rev_active { 0xFFFF_FFFF } else { UI_TEXT_PRI },
+            );
+            draw_pill(
+                game,
+                draw,
+                play_rect,
+                &speed_label,
+                if play_active {
+                    if play_hov { 0xFF54_9AFF } else { UI_BLUE }
+                } else if play_hov {
+                    UI_PILL_HOV
+                } else {
+                    UI_PILL_BG
+                },
+                if play_active { 0xFFFF_FFFF } else { UI_TEXT_PRI },
+            );
+            draw_pill(
+                game,
+                draw,
+                fwd_rect,
+                ">>",
+                if fwd_active {
+                    UI_BLUE
+                } else if fwd_hov {
+                    UI_PILL_HOV
+                } else {
+                    UI_PILL_BG
+                },
+                if fwd_active { 0xFFFF_FFFF } else { UI_TEXT_PRI },
+            );
+        } else if let Some(ctx_label) = frame_ctx {
+            if avail_all >= 36.0 {
+                let fit = fit_text(game, draw, &ctx_label, avail_all - 12.0);
                 let ctx_w = game.native_text_width(draw, &fit) + 12.0;
                 draw_pill(game, draw, [cursor_x, top_y, ctx_w, 15.0], &fit, UI_PILL_BG, UI_TEXT_SEC);
             }
@@ -407,6 +533,9 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
         st.track_rect = track_rect;
         st.apply_rect = apply_rect;
         st.cancel_rect = cancel_rect;
+        st.rev_rect = rev_rect;
+        st.play_rect = play_rect;
+        st.fwd_rect = fwd_rect;
     });
 }
 

@@ -268,7 +268,7 @@
   "rreturn.scrub_hud.badge_live": "СЕЙЧАС",
   "rreturn.scrub_hud.apply": "Применить",
   "rreturn.scrub_hud.cancel": "Отмена",
-  "rreturn.scrub_hud.hint": "Колесо / A D  Перемотка   |   %s  Применить   |   Esc  Отмена",
+  "rreturn.scrub_hud.hint": "Пробел / J K L  Плей   |   Колесо / A D  Шаг   |   %s  Применить   |   Esc  Отмена",
   "rreturn.scrub_hud.ctx_creative": "Творчество",
   "rreturn.scrub_hud.ctx_inventory": "Инвентарь",
   "rreturn.scrub_hud.ctx_container": "Контейнер",

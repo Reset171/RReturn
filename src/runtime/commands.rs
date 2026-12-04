@@ -1008,6 +1008,24 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
                 "[RReturn] Scrub mode not active.".to_owned()
             }
         }
+        "play" => {
+            if !with_state(|st| st.scrub_enabled) {
+                return tr("command.rreturn.scrub.disabled");
+            }
+            if !is_scrubbing() {
+                start_scrub(game);
+            }
+            let speed: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(-1.0);
+            set_scrub_playback_speed(speed);
+            format!("[RReturn] Scrub playback speed set to {:.2}x.", get_scrub_playback_speed())
+        }
+        "pause" => {
+            if !with_state(|st| st.scrub_enabled) {
+                return tr("command.rreturn.scrub.disabled");
+            }
+            set_scrub_playback_speed(0.0);
+            "[RReturn] Scrub playback paused.".to_owned()
+        }
         "commit" => {
             commit_scrub(game);
             "[RReturn] Scrub committed.".to_owned()
@@ -1044,15 +1062,16 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
             } else {
                 server_scrub_time_range().unwrap_or((0, 0))
             };
+            let playback_speed = get_scrub_playback_speed();
             if let Some((curr, min_t, max_t)) = get_scrub_info() {
                 format!(
-                    r#"{{"enabled":{},"active":true,"current_time":{:.2},"min_tick":{},"anchor_tick":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
-                    enabled, curr, min_t, max_t, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
+                    r#"{{"enabled":{},"active":true,"current_time":{:.2},"min_tick":{},"anchor_tick":{},"playback_speed":{:.2},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
+                    enabled, curr, min_t, max_t, playback_speed, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
                 )
             } else {
                 let range = with_scrub_ring(|r| r.time_range()).unwrap_or((0, 0));
                 format!(
-                    r#"{{"enabled":{},"active":false,"min_tick":{},"max_tick":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
+                    r#"{{"enabled":{},"active":false,"min_tick":{},"max_tick":{},"playback_speed":0.00,"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
                     enabled, range.0, range.1, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
                 )
             }

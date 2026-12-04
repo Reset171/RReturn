@@ -3,6 +3,7 @@ use super::rrtl::{MobPoseRecord, ParticleTickState};
 use super::scrub::ensure_scrub_pointer_free;
 use super::scrub_audio::play_scrub_sounds;
 use super::scrub_hud::set_scrub_virtual_cursor;
+use super::scrub_spline::{spline_angle_f32, spline_clamped_f32, spline_pos3};
 use super::scrub_timeline::{
     EntityPoseRecord, sync_mob_appearance_from_template, with_scrub_ring,
 };
@@ -125,28 +126,36 @@ pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
     a + wrap_degrees(b - a) * t
 }
 
-pub fn interpolate_mob_pose(
+pub fn interpolate_mob_pose_spline(
+    prev: Option<&MobPoseRecord>,
     left: &MobPoseRecord,
     right: &MobPoseRecord,
+    next: Option<&MobPoseRecord>,
     alpha: f32,
 ) -> InterpolatedMobPose {
     let a64 = f64::from(alpha);
     let pick_right = alpha > 0.5;
+    let p0 = prev.map_or(left.pos, |p| p.pos);
+    let p3 = next.map_or(right.pos, |n| n.pos);
+    let yaw0 = prev.map_or(left.yaw, |p| p.yaw);
+    let yaw3 = next.map_or(right.yaw, |n| n.yaw);
+    let byaw0 = prev.map_or(left.body_yaw, |p| p.body_yaw);
+    let byaw3 = next.map_or(right.body_yaw, |n| n.body_yaw);
+    let hyaw0 = prev.map_or(left.head_yaw, |p| p.head_yaw);
+    let hyaw3 = next.map_or(right.head_yaw, |n| n.head_yaw);
+    let hp0 = prev.map_or(left.head_pitch, |p| p.head_pitch);
+    let hp3 = next.map_or(right.head_pitch, |n| n.head_pitch);
     InterpolatedMobPose {
         template_idx: if pick_right {
             right.template_idx
         } else {
             left.template_idx
         },
-        pos: [
-            lerp_f64(left.pos[0], right.pos[0], a64),
-            lerp_f64(left.pos[1], right.pos[1], a64),
-            lerp_f64(left.pos[2], right.pos[2], a64),
-        ],
-        yaw: lerp_angle(left.yaw, right.yaw, alpha),
-        body_yaw: lerp_angle(left.body_yaw, right.body_yaw, alpha),
-        head_yaw: lerp_angle(left.head_yaw, right.head_yaw, alpha),
-        head_pitch: lerp_f32(left.head_pitch, right.head_pitch, alpha),
+        pos: spline_pos3(p0, left.pos, right.pos, p3, a64, 6.0),
+        yaw: spline_angle_f32(yaw0, left.yaw, right.yaw, yaw3, alpha),
+        body_yaw: spline_angle_f32(byaw0, left.body_yaw, right.body_yaw, byaw3, alpha),
+        head_yaw: spline_angle_f32(hyaw0, left.head_yaw, right.head_yaw, hyaw3, alpha),
+        head_pitch: spline_clamped_f32(hp0, left.head_pitch, right.head_pitch, hp3, alpha, 90.0),
         limb_position: lerp_f32(left.limb_position, right.limb_position, alpha),
         limb_speed: lerp_f32(left.limb_speed, right.limb_speed, alpha),
         attack_anim: lerp_f32(left.attack_anim, right.attack_anim, alpha),
@@ -189,12 +198,33 @@ pub fn interpolate_mob_pose(
     }
 }
 
-fn interpolate_entity_poses(
+pub fn interpolate_mob_pose(
+    left: &MobPoseRecord,
+    right: &MobPoseRecord,
+    alpha: f32,
+) -> InterpolatedMobPose {
+    interpolate_mob_pose_spline(None, left, right, None, alpha)
+}
+
+fn interpolate_entity_poses_spline(
+    prev: &[EntityPoseRecord],
     left: &[EntityPoseRecord],
     right: &[EntityPoseRecord],
+    next: &[EntityPoseRecord],
     alpha: f32,
 ) -> FxHashMap<u32, EntityPoseRecord> {
     let a64 = f64::from(alpha);
+    let sub_tick = alpha > 1e-4 && alpha < 1.0 - 1e-4;
+    let mut prev_map: FxHashMap<u32, &EntityPoseRecord> = FxHashMap::default();
+    let mut next_map: FxHashMap<u32, &EntityPoseRecord> = FxHashMap::default();
+    if sub_tick {
+        for p in prev {
+            prev_map.insert(p.id, p);
+        }
+        for n in next {
+            next_map.insert(n.id, n);
+        }
+    }
     let mut right_map: FxHashMap<u32, &EntityPoseRecord> = FxHashMap::default();
     for r in right {
         right_map.insert(r.id, r);
@@ -202,22 +232,40 @@ fn interpolate_entity_poses(
     let mut out = FxHashMap::default();
     for l in left {
         if let Some(r) = right_map.get(&l.id) {
+            let p0 = prev_map.get(&l.id).map_or(l.pos, |p| p.pos);
+            let p3 = next_map.get(&l.id).map_or(r.pos, |n| n.pos);
+            let y0 = prev_map.get(&l.id).map_or(l.yaw, |p| p.yaw);
+            let y3 = next_map.get(&l.id).map_or(r.yaw, |n| n.yaw);
+            let pt0 = prev_map.get(&l.id).map_or(l.pitch, |p| p.pitch);
+            let pt3 = next_map.get(&l.id).map_or(r.pitch, |n| n.pitch);
             out.insert(
                 l.id,
                 EntityPoseRecord {
                     id: l.id,
-                    pos: [
-                        lerp_f64(l.pos[0], r.pos[0], a64),
-                        lerp_f64(l.pos[1], r.pos[1], a64),
-                        lerp_f64(l.pos[2], r.pos[2], a64),
-                    ],
+                    pos: if sub_tick {
+                        spline_pos3(p0, l.pos, r.pos, p3, a64, 8.0)
+                    } else {
+                        [
+                            lerp_f64(l.pos[0], r.pos[0], a64),
+                            lerp_f64(l.pos[1], r.pos[1], a64),
+                            lerp_f64(l.pos[2], r.pos[2], a64),
+                        ]
+                    },
                     vel: [
                         lerp_f64(l.vel[0], r.vel[0], a64),
                         lerp_f64(l.vel[1], r.vel[1], a64),
                         lerp_f64(l.vel[2], r.vel[2], a64),
                     ],
-                    yaw: lerp_angle(l.yaw, r.yaw, alpha),
-                    pitch: lerp_f32(l.pitch, r.pitch, alpha),
+                    yaw: if sub_tick {
+                        spline_angle_f32(y0, l.yaw, r.yaw, y3, alpha)
+                    } else {
+                        lerp_angle(l.yaw, r.yaw, alpha)
+                    },
+                    pitch: if sub_tick {
+                        spline_clamped_f32(pt0, l.pitch, r.pitch, pt3, alpha, 90.0)
+                    } else {
+                        lerp_f32(l.pitch, r.pitch, alpha)
+                    },
                     extra_i32: lerp_f32(l.extra_i32 as f32, r.extra_i32 as f32, alpha).round()
                         as i32,
                 },
@@ -273,6 +321,22 @@ fn interpolate_thrown_potions(
     out
 }
 
+struct NeighborSplineData {
+    player_pos: [f64; 3],
+    player_yaw: f32,
+    player_pitch: f32,
+    mobs: Vec<MobPoseRecord>,
+    items: Vec<EntityPoseRecord>,
+    orbs: Vec<EntityPoseRecord>,
+    tnts: Vec<EntityPoseRecord>,
+    falling: Vec<EntityPoseRecord>,
+    boats: Vec<EntityPoseRecord>,
+    carts: Vec<EntityPoseRecord>,
+    projectiles: Vec<EntityPoseRecord>,
+    tridents: Vec<EntityPoseRecord>,
+    rockets: Vec<EntityPoseRecord>,
+}
+
 pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
     let Some((
         left_frame,
@@ -282,13 +346,60 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         right_particles,
         left_mobs,
         right_mobs,
+        prev_nb,
+        next_nb,
     )) = with_scrub_ring(|ring| {
-        let (l, r, a) = ring.find_frame_pair(target_time)?;
+        let (p, l, r, n, a) = ring.find_frame_window(target_time)?;
         let lp = ring.resolve_particles(&l.particles);
         let rp = ring.resolve_particles(&r.particles);
         let lm = ring.resolve_mobs(&l.mobs);
         let rm = ring.resolve_mobs(&r.mobs);
-        Some((l.clone(), r.clone(), a, lp, rp, lm, rm))
+        let sub_tick = a > 1e-4 && a < 1.0 - 1e-4 && l.game_time != r.game_time;
+        let (pnb, nnb) = if sub_tick {
+            (
+                Some(NeighborSplineData {
+                    player_pos: p.player_pos,
+                    player_yaw: p.player_yaw,
+                    player_pitch: p.player_pitch,
+                    mobs: if p.game_time == l.game_time {
+                        Vec::new()
+                    } else {
+                        ring.resolve_mobs(&p.mobs)
+                    },
+                    items: p.items.clone(),
+                    orbs: p.orbs.clone(),
+                    tnts: p.tnts.clone(),
+                    falling: p.falling.clone(),
+                    boats: p.boats.clone(),
+                    carts: p.carts.clone(),
+                    projectiles: p.projectiles.clone(),
+                    tridents: p.tridents.clone(),
+                    rockets: p.rockets.clone(),
+                }),
+                Some(NeighborSplineData {
+                    player_pos: n.player_pos,
+                    player_yaw: n.player_yaw,
+                    player_pitch: n.player_pitch,
+                    mobs: if n.game_time == r.game_time {
+                        Vec::new()
+                    } else {
+                        ring.resolve_mobs(&n.mobs)
+                    },
+                    items: n.items.clone(),
+                    orbs: n.orbs.clone(),
+                    tnts: n.tnts.clone(),
+                    falling: n.falling.clone(),
+                    boats: n.boats.clone(),
+                    carts: n.carts.clone(),
+                    projectiles: n.projectiles.clone(),
+                    tridents: n.tridents.clone(),
+                    rockets: n.rockets.clone(),
+                }),
+            )
+        } else {
+            (None, None)
+        };
+        Some((l.clone(), r.clone(), a, lp, rp, lm, rm, pnb, nnb))
     })
     else {
         return;
@@ -389,13 +500,45 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
 
     let scrub_policy = resolve_local_client_policy(game, true);
 
-    let interp_p_pos = [
-        lerp_f64(left_frame.player_pos[0], right_frame.player_pos[0], a64),
-        lerp_f64(left_frame.player_pos[1], right_frame.player_pos[1], a64),
-        lerp_f64(left_frame.player_pos[2], right_frame.player_pos[2], a64),
-    ];
-    let interp_p_yaw = lerp_angle(left_frame.player_yaw, right_frame.player_yaw, alpha);
-    let interp_p_pitch = lerp_f32(left_frame.player_pitch, right_frame.player_pitch, alpha);
+    let (interp_p_pos, interp_p_yaw, interp_p_pitch) = if let (Some(pnb), Some(nnb)) =
+        (&prev_nb, &next_nb)
+    {
+        (
+            spline_pos3(
+                pnb.player_pos,
+                left_frame.player_pos,
+                right_frame.player_pos,
+                nnb.player_pos,
+                a64,
+                6.0,
+            ),
+            spline_angle_f32(
+                pnb.player_yaw,
+                left_frame.player_yaw,
+                right_frame.player_yaw,
+                nnb.player_yaw,
+                alpha,
+            ),
+            spline_clamped_f32(
+                pnb.player_pitch,
+                left_frame.player_pitch,
+                right_frame.player_pitch,
+                nnb.player_pitch,
+                alpha,
+                90.0,
+            ),
+        )
+    } else {
+        (
+            [
+                lerp_f64(left_frame.player_pos[0], right_frame.player_pos[0], a64),
+                lerp_f64(left_frame.player_pos[1], right_frame.player_pos[1], a64),
+                lerp_f64(left_frame.player_pos[2], right_frame.player_pos[2], a64),
+            ],
+            lerp_angle(left_frame.player_yaw, right_frame.player_yaw, alpha),
+            lerp_f32(left_frame.player_pitch, right_frame.player_pitch, alpha),
+        )
+    };
 
     let interp_fov = lerp_f32(left_frame.fov_modifier, right_frame.fov_modifier, alpha);
     if scrub_policy.player_motion && interp_fov > 0.05 {
@@ -571,6 +714,18 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         game.snap_player_model_pitch();
     }
 
+    let mut prev_mobs_by_id: FxHashMap<u32, &MobPoseRecord> = FxHashMap::default();
+    if let Some(pnb) = &prev_nb {
+        for m in &pnb.mobs {
+            prev_mobs_by_id.insert(m.id, m);
+        }
+    }
+    let mut next_mobs_by_id: FxHashMap<u32, &MobPoseRecord> = FxHashMap::default();
+    if let Some(nnb) = &next_nb {
+        for m in &nnb.mobs {
+            next_mobs_by_id.insert(m.id, m);
+        }
+    }
     let mut right_mobs_by_id: FxHashMap<u32, &MobPoseRecord> = FxHashMap::default();
     for m in &right_mobs {
         right_mobs_by_id.insert(m.id, m);
@@ -579,7 +734,16 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
     let mut interpolated_mobs: FxHashMap<u32, InterpolatedMobPose> = FxHashMap::default();
     for left_mob in &left_mobs {
         if let Some(right_mob) = right_mobs_by_id.get(&left_mob.id) {
-            interpolated_mobs.insert(left_mob.id, interpolate_mob_pose(left_mob, right_mob, alpha));
+            interpolated_mobs.insert(
+                left_mob.id,
+                interpolate_mob_pose_spline(
+                    prev_mobs_by_id.get(&left_mob.id).copied(),
+                    left_mob,
+                    right_mob,
+                    next_mobs_by_id.get(&left_mob.id).copied(),
+                    alpha,
+                ),
+            );
         } else if alpha <= 0.5 {
             interpolated_mobs.insert(left_mob.id, interpolated_pose_from_record(left_mob));
         }
@@ -657,7 +821,14 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         );
     }
 
-    let interp_items = interpolate_entity_poses(&left_frame.items, &right_frame.items, alpha);
+    let empty_ents: &[EntityPoseRecord] = &[];
+    let interp_items = interpolate_entity_poses_spline(
+        prev_nb.as_ref().map_or(empty_ents, |p| &p.items),
+        &left_frame.items,
+        &right_frame.items,
+        next_nb.as_ref().map_or(empty_ents, |n| &n.items),
+        alpha,
+    );
     let mut present_items = HashSet::new();
     game.dropped.retain_mut(|item| {
         if let Some(pose) = interp_items.get(&item.id) {
@@ -686,7 +857,13 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    let interp_orbs = interpolate_entity_poses(&left_frame.orbs, &right_frame.orbs, alpha);
+    let interp_orbs = interpolate_entity_poses_spline(
+        prev_nb.as_ref().map_or(empty_ents, |p| &p.orbs),
+        &left_frame.orbs,
+        &right_frame.orbs,
+        next_nb.as_ref().map_or(empty_ents, |n| &n.orbs),
+        alpha,
+    );
     let mut present_orbs = HashSet::new();
     game.orbs.retain_mut(|orb| {
         if let Some(pose) = interp_orbs.get(&orb.id) {
@@ -715,7 +892,13 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    let interp_tnts = interpolate_entity_poses(&left_frame.tnts, &right_frame.tnts, alpha);
+    let interp_tnts = interpolate_entity_poses_spline(
+        prev_nb.as_ref().map_or(empty_ents, |p| &p.tnts),
+        &left_frame.tnts,
+        &right_frame.tnts,
+        next_nb.as_ref().map_or(empty_ents, |n| &n.tnts),
+        alpha,
+    );
     let mut present_tnts = HashSet::new();
     game.tnts.retain_mut(|tnt| {
         if let Some(pose) = interp_tnts.get(&tnt.id) {
@@ -744,8 +927,13 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    let interp_falling =
-        interpolate_entity_poses(&left_frame.falling, &right_frame.falling, alpha);
+    let interp_falling = interpolate_entity_poses_spline(
+        prev_nb.as_ref().map_or(empty_ents, |p| &p.falling),
+        &left_frame.falling,
+        &right_frame.falling,
+        next_nb.as_ref().map_or(empty_ents, |n| &n.falling),
+        alpha,
+    );
     game.falling.clear();
     with_scrub_ring(|ring| {
         for (&id, pose) in &interp_falling {
@@ -760,7 +948,13 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    let interp_boats = interpolate_entity_poses(&left_frame.boats, &right_frame.boats, alpha);
+    let interp_boats = interpolate_entity_poses_spline(
+        prev_nb.as_ref().map_or(empty_ents, |p| &p.boats),
+        &left_frame.boats,
+        &right_frame.boats,
+        next_nb.as_ref().map_or(empty_ents, |n| &n.boats),
+        alpha,
+    );
     game.boats.clear();
     with_scrub_ring(|ring| {
         for (&id, pose) in &interp_boats {
@@ -777,7 +971,13 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    let interp_carts = interpolate_entity_poses(&left_frame.carts, &right_frame.carts, alpha);
+    let interp_carts = interpolate_entity_poses_spline(
+        prev_nb.as_ref().map_or(empty_ents, |p| &p.carts),
+        &left_frame.carts,
+        &right_frame.carts,
+        next_nb.as_ref().map_or(empty_ents, |n| &n.carts),
+        alpha,
+    );
     game.carts.clear();
     with_scrub_ring(|ring| {
         for (&id, pose) in &interp_carts {
@@ -796,8 +996,13 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    let interp_proj =
-        interpolate_entity_poses(&left_frame.projectiles, &right_frame.projectiles, alpha);
+    let interp_proj = interpolate_entity_poses_spline(
+        prev_nb.as_ref().map_or(empty_ents, |p| &p.projectiles),
+        &left_frame.projectiles,
+        &right_frame.projectiles,
+        next_nb.as_ref().map_or(empty_ents, |n| &n.projectiles),
+        alpha,
+    );
     game.creatures.projectiles.clear();
     with_scrub_ring(|ring| {
         for (&id, pose) in &interp_proj {
@@ -816,8 +1021,13 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    let interp_tridents =
-        interpolate_entity_poses(&left_frame.tridents, &right_frame.tridents, alpha);
+    let interp_tridents = interpolate_entity_poses_spline(
+        prev_nb.as_ref().map_or(empty_ents, |p| &p.tridents),
+        &left_frame.tridents,
+        &right_frame.tridents,
+        next_nb.as_ref().map_or(empty_ents, |n| &n.tridents),
+        alpha,
+    );
     let registry = game.pack.assets.registry;
     game.tridents.clear();
     with_scrub_ring(|ring| {
@@ -839,8 +1049,13 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    let interp_rockets =
-        interpolate_entity_poses(&left_frame.rockets, &right_frame.rockets, alpha);
+    let interp_rockets = interpolate_entity_poses_spline(
+        prev_nb.as_ref().map_or(empty_ents, |p| &p.rockets),
+        &left_frame.rockets,
+        &right_frame.rockets,
+        next_nb.as_ref().map_or(empty_ents, |n| &n.rockets),
+        alpha,
+    );
     game.rockets.clear();
     with_scrub_ring(|ring| {
         for (&id, pose) in &interp_rockets {
@@ -860,8 +1075,13 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    let interp_crystals =
-        interpolate_entity_poses(&left_frame.crystals, &right_frame.crystals, alpha);
+    let interp_crystals = interpolate_entity_poses_spline(
+        empty_ents,
+        &left_frame.crystals,
+        &right_frame.crystals,
+        empty_ents,
+        alpha,
+    );
     let mut present_crystals = HashSet::new();
     game.crystals.retain_mut(|c| {
         if let Some(pose) = interp_crystals.get(&c.id) {

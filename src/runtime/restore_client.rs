@@ -73,14 +73,16 @@ pub fn apply_client_level_rollback_with_origin(
     }
     game.clicks.miss_time = 0;
     game.hotbar_pop = [0; 10];
-    let prev_vignette = if game.screen_fx.vignette_brightness >= 0.99 {
-        0.0
-    } else {
-        game.screen_fx.vignette_brightness
-    };
-    game.screen_fx = Default::default();
-    game.screen_fx.vignette_brightness = prev_vignette;
-    game.sculk.darkness = Default::default();
+    if !is_scrub {
+        let prev_vignette = if game.screen_fx.vignette_brightness >= 0.99 {
+            0.0
+        } else {
+            game.screen_fx.vignette_brightness
+        };
+        game.screen_fx = Default::default();
+        game.screen_fx.vignette_brightness = prev_vignette;
+        game.sculk.darkness = Default::default();
+    }
     game.stop_emote();
     game.clear_remote_hooks();
     game.end.clear_remote_eyes();
@@ -110,10 +112,10 @@ pub fn apply_client_level_rollback_with_origin(
         game.transient_blocks.clear();
         game.world.immediate_sections.clear();
         game.destroying.clear();
+        game.item_activation.reset();
+        game.titles = Default::default();
+        game.flash = 0;
     }
-    game.item_activation.reset();
-    game.titles = Default::default();
-    game.flash = 0;
 
     let client_snap = match get_client_slot_snapshot_clone(slot) {
         Some(s) => s,

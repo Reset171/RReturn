@@ -15,7 +15,9 @@ use super::scrub_interpolate::{
 };
 use super::scrub_perf::*;
 use super::scrub_server::{
-    materialize_server_scrub, server_scrub_time_range, truncate_server_scrub_after,
+    cancel_pre_materialize_target, materialize_server_scrub, pre_materialize_server_scrub,
+    release_pre_materialize_in_flight, request_pre_materialize_target, server_scrub_time_range,
+    truncate_server_scrub_after,
 };
 use super::scrub_timeline::{with_scrub_ring, with_scrub_ring_mut};
 use super::scrub_visual_fx::{
@@ -116,6 +118,7 @@ pub struct AnchorClientState {
 
 thread_local! {
     static ANCHOR_STATE: RefCell<Option<AnchorClientState>> = const { RefCell::new(None) };
+    static LAST_PREMAT_SENT: RefCell<(i64, Option<Instant>)> = const { RefCell::new((i64::MIN, None)) };
 }
 
 fn capture_anchor_client_state(game: &mut Game<'_>) -> AnchorClientState {
@@ -803,6 +806,8 @@ pub fn start_scrub(game: &mut Game<'_>) {
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
     reset_scrub_audio_tape(Some(game), true);
+    cancel_pre_materialize_target();
+    LAST_PREMAT_SENT.with(|cell| *cell.borrow_mut() = (i64::MIN, None));
     game.reset_inventory_clicks();
 
     game.stop_mining();
@@ -963,6 +968,8 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
     let prev_t = s.prev_applied_time;
     let target_t = s.current_time;
     s.prev_applied_time = target_t;
+    let anchor_tick = s.anchor_tick;
+    let settled = s.playback_speed.abs() <= 1e-4 && (s.target_time - s.current_time).abs() < 0.05;
     let old_applied = s.applied_block_tick;
     let new_applied = target_t.round() as i64;
     s.applied_block_tick = new_applied;
@@ -990,6 +997,25 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
         block_rewind_us = t_br_0.elapsed().as_micros() as u64;
     }
     stream_scrub_audio_frame(game, prev_t, target_t, dt_sec);
+    if new_applied < anchor_tick
+        && let Some(server) = &game.integrated
+    {
+        let should_send = LAST_PREMAT_SENT.with(|cell| {
+            let (last_tick, last_at) = *cell.borrow();
+            (settled && new_applied != last_tick)
+                || ((new_applied - last_tick).abs() >= 4
+                    && last_at.is_none_or(|t| t.elapsed().as_millis() >= 90))
+        });
+        if should_send && request_pre_materialize_target(new_applied) {
+            if server.post(move |srv| {
+                pre_materialize_server_scrub(srv, new_applied);
+            }) {
+                LAST_PREMAT_SENT.with(|cell| *cell.borrow_mut() = (new_applied, Some(now)));
+            } else {
+                release_pre_materialize_in_flight();
+            }
+        }
+    }
     let total_render_us = t_frame_start.elapsed().as_micros() as u64;
     record_frame_render_perf(
         total_render_us,
@@ -1003,15 +1029,19 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
 }
 
 fn clear_sprint_on_commit(game: &mut Game<'_>) {
+    let keep_sprint = game.rreturn_sprint_held();
     if let Some(p) = game.player.as_mut() {
-        p.sprint_input = Default::default();
-        let _ = p.set_sprinting(false);
+        if !keep_sprint {
+            p.sprint_input = Default::default();
+            let _ = p.set_sprinting(false);
+        }
         if let Ok(spd) = p.attribute("minecraft:movement_speed") {
             p.speed = spd as f32;
         }
     }
-    game.view.fov_modifier = 1.0;
-    game.view.old_fov_modifier = 1.0;
+    let target_fov = game.rreturn_compute_target_fov_modifier();
+    game.view.fov_modifier = target_fov;
+    game.view.old_fov_modifier = target_fov;
 }
 
 pub fn commit_scrub(game: &mut Game<'_>) {
@@ -1049,6 +1079,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
     reset_scrub_audio_tape(Some(game), false);
+    LAST_PREMAT_SENT.with(|cell| *cell.borrow_mut() = (i64::MIN, None));
 
     if final_tick < anchor {
         let (target_ui, target_visual_fx, target_flash): (
@@ -1336,6 +1367,8 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
     reset_scrub_audio_tape(Some(game), false);
+    cancel_pre_materialize_target();
+    LAST_PREMAT_SENT.with(|cell| *cell.borrow_mut() = (i64::MIN, None));
     if let Some(anchor_state) = saved_anchor {
         restore_anchor_client_state(game, anchor_state);
     } else {

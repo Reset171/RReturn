@@ -187,6 +187,7 @@ from tools.tests.test_scrubbing_advanced import (
     test_145_scrub_render_clocks_and_section_light,
     test_146_scrub_visual_fx_eye_height_effects_and_titles,
     test_147_scrub_streaming_audio_tape,
+    test_148_scrub_seamless_commit_prematerialize_and_speed_fov,
 )
 
 HEAVY_WORLD_GROUPS = {"chunks", "dimensions", "portals"}
@@ -376,6 +377,7 @@ def build_test_catalog():
         (145, "Test 145: Scrub Render Clocks and Section Light", "scrubbing", test_145_scrub_render_clocks_and_section_light),
         (146, "Test 146: Scrub Visual FX Eye Height Effects and Titles", "scrubbing", test_146_scrub_visual_fx_eye_height_effects_and_titles),
         (147, "Test 147: Scrub Streaming Tape Audio Engine", "scrubbing", test_147_scrub_streaming_audio_tape),
+        (148, "Test 148: Scrub Seamless Commit Pre-Materialization and Speed FOV", "scrubbing", test_148_scrub_seamless_commit_prematerialize_and_speed_fov),
     ]
 
 

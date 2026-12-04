@@ -2,6 +2,7 @@ use super::super::{Dim, Game};
 use super::capture::{promote_world_block_entity_tickers, snapshot_stopwatches_elapsed};
 use super::det_rng::*;
 use super::rrtl::*;
+use super::scrub::is_scrubbing;
 use super::scrub_perf::*;
 use super::scrub_server_diff::*;
 use super::scrub_server_journal::*;
@@ -1197,27 +1198,69 @@ struct CachedServerScrub {
     result: (Arc<TimelineSnapshot>, Vec<UnloadedChunkRestore>, Vec<PathBuf>),
 }
 
+static PRE_MAT_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static PRE_MAT_WANTED_TICK: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(i64::MIN);
+static PRE_MAT_CACHED_TICK: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(i64::MIN);
+static PRE_MAT_CACHE_HITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 thread_local! {
     static CACHED_SERVER_SCRUB: RefCell<Option<CachedServerScrub>> = const { RefCell::new(None) };
 }
 
+struct PreMatFlightGuard;
+impl Drop for PreMatFlightGuard {
+    fn drop(&mut self) {
+        PRE_MAT_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+pub fn request_pre_materialize_target(target_tick: i64) -> bool {
+    if PRE_MAT_CACHED_TICK.load(std::sync::atomic::Ordering::Acquire) == target_tick {
+        return false;
+    }
+    if PRE_MAT_IN_FLIGHT
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return false;
+    }
+    PRE_MAT_WANTED_TICK.store(target_tick, std::sync::atomic::Ordering::Release);
+    true
+}
+
+pub fn cancel_pre_materialize_target() {
+    PRE_MAT_WANTED_TICK.store(i64::MIN, std::sync::atomic::Ordering::Release);
+}
+
+pub fn release_pre_materialize_in_flight() {
+    PRE_MAT_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+}
+
+pub fn scrub_premat_telemetry() -> (i64, u64) {
+    (
+        PRE_MAT_CACHED_TICK.load(std::sync::atomic::Ordering::Acquire),
+        PRE_MAT_CACHE_HITS.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 pub fn clear_cached_materialization() {
+    PRE_MAT_CACHED_TICK.store(i64::MIN, std::sync::atomic::Ordering::Release);
     CACHED_SERVER_SCRUB.with(|c| *c.borrow_mut() = None);
 }
 
-pub fn pre_materialize_server_scrub(game: &Game<'_>, target_tick: i64) {
-    let already_cached = CACHED_SERVER_SCRUB.with(|c| {
-        c.borrow().as_ref().map_or(false, |m| m.target_tick == target_tick)
-    });
-    if already_cached {
-        return;
-    }
-    let _ = materialize_server_scrub(game, target_tick);
-}
-
-pub fn materialize_server_scrub(
+fn materialize_server_scrub_inner(
     game: &Game<'_>,
     target_tick: i64,
+    count_hit: bool,
 ) -> Option<(Arc<TimelineSnapshot>, Vec<UnloadedChunkRestore>, Vec<PathBuf>)> {
     if let Some(cached) = CACHED_SERVER_SCRUB.with(|c| {
         c.borrow().as_ref().and_then(|m| {
@@ -1228,6 +1271,9 @@ pub fn materialize_server_scrub(
             }
         })
     }) {
+        if count_hit {
+            PRE_MAT_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         return Some(cached);
     }
     SERVER_JOURNAL.with(|cell| {
@@ -1242,8 +1288,35 @@ pub fn materialize_server_scrub(
                 result: res.clone(),
             });
         });
+        PRE_MAT_CACHED_TICK.store(target_tick, std::sync::atomic::Ordering::Release);
         Some(res)
     })
+}
+
+pub fn pre_materialize_server_scrub(game: &Game<'_>, target_tick: i64) {
+    let _guard = PreMatFlightGuard;
+    if !is_scrubbing()
+        || PRE_MAT_WANTED_TICK.load(std::sync::atomic::Ordering::Acquire) != target_tick
+    {
+        return;
+    }
+    let already_cached = CACHED_SERVER_SCRUB.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|m| m.target_tick == target_tick)
+    });
+    if already_cached {
+        PRE_MAT_CACHED_TICK.store(target_tick, std::sync::atomic::Ordering::Release);
+        return;
+    }
+    let _ = materialize_server_scrub_inner(game, target_tick, false);
+}
+
+pub fn materialize_server_scrub(
+    game: &Game<'_>,
+    target_tick: i64,
+) -> Option<(Arc<TimelineSnapshot>, Vec<UnloadedChunkRestore>, Vec<PathBuf>)> {
+    materialize_server_scrub_inner(game, target_tick, true)
 }
 
 pub fn get_server_snapshot_for_tick(target_tick: i64) -> Option<Arc<TimelineSnapshot>> {
@@ -1268,6 +1341,8 @@ pub fn reset_server_load_settle() {
 }
 
 pub fn clear_server_scrub() {
+    cancel_pre_materialize_target();
+    PRE_MAT_CACHE_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
     clear_cached_materialization();
     SERVER_JOURNAL.with(|cell| {
         let mut j = cell.borrow_mut();

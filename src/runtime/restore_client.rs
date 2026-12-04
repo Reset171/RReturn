@@ -305,6 +305,7 @@ pub fn apply_client_level_rollback_with_origin(
     let mut sections_evaluated = 0usize;
     let mut changed_coords = Vec::new();
     let mut changed_biomes = Vec::new();
+    let mut changed_lights = Vec::new();
 
     let candidate_chunks: Option<HashSet<(i32, i32)>> = if slot == "scrub" && !crossed_dim {
         let mut touched = HashSet::new();
@@ -318,6 +319,9 @@ pub fn apply_client_level_rollback_with_origin(
                 }
                 for b in &frame.biome_deltas {
                     touched.insert((b.cx, b.cz));
+                }
+                for l in &frame.light_deltas {
+                    touched.insert((l.cx, l.cz));
                 }
             }
         });
@@ -363,6 +367,9 @@ pub fn apply_client_level_rollback_with_origin(
                 }
                 if snap_sec.biomes != live_sec.biomes {
                     changed_biomes.push((cx, cz, s_idx, snap_sec.biomes.clone()));
+                }
+                if !snap_sec.light.same_as(&live_sec.light) {
+                    changed_lights.push((cx, cz, s_idx, snap_sec.light.clone()));
                 }
                 if let (Some(u1), Some(u2)) =
                     (snap_sec.blocks.uniform(), live_sec.blocks.uniform())
@@ -465,6 +472,29 @@ pub fn apply_client_level_rollback_with_origin(
                 let mut chunk = (*live_chunk).clone();
                 if let Some(sec_arc) = chunk.sections.get_mut(s_idx) {
                     Arc::make_mut(sec_arc).biomes = biomes;
+                }
+                game.world.chunks.insert((cx, cz), Arc::new(chunk));
+            }
+            for dz in -1..=1 {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let s = s_idx as i32 + dy;
+                        if (0..num_sections).contains(&s) {
+                            game.world.dirty_sections.insert((cx + dx, s, cz + dz));
+                        }
+                    }
+                }
+            }
+        }
+        game.world.revision = game.world.revision.wrapping_add(1);
+    }
+    if !changed_lights.is_empty() {
+        let num_sections = game.world.layout().sections() as i32;
+        for (cx, cz, s_idx, light) in changed_lights {
+            if let Some(live_chunk) = game.world.chunks.get(&(cx, cz)).cloned() {
+                let mut chunk = (*live_chunk).clone();
+                if let Some(sec_arc) = chunk.sections.get_mut(s_idx) {
+                    Arc::make_mut(sec_arc).light = light;
                 }
                 game.world.chunks.insert((cx, cz), Arc::new(chunk));
             }

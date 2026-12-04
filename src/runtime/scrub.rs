@@ -10,7 +10,7 @@ use super::restore_client::apply_client_level_rollback;
 use super::scrub_hud::*;
 use super::scrub_interpolate::{
     apply_block_rewind_to_game, apply_interpolated_poses_to_game, apply_timeline_sounds_to_game,
-    reset_scrub_ui_preview_cache,
+    clear_preview_temp_chunks, reset_scrub_ui_preview_cache,
 };
 use super::scrub_perf::*;
 use super::scrub_server::{
@@ -102,6 +102,9 @@ pub struct AnchorClientState {
     pub dim_visual: ClientDimVisualState,
     pub portal_overlay: (f32, f32),
     pub anchor_tick: i64,
+    pub world_game_time: i64,
+    pub texture_ticks: u64,
+    pub visual_offset: i64,
     pub hand_continuity: ClientHandContinuitySnapshot,
     pub remote_mining: Option<RemoteMiningSnapshot>,
 }
@@ -232,6 +235,9 @@ fn capture_anchor_client_state(game: &mut Game<'_>) -> AnchorClientState {
         dim_visual: game.rreturn_capture_dim_visual(),
         portal_overlay: game.rreturn_portal_overlay_state(),
         anchor_tick: game.world.game_time,
+        world_game_time: game.world.game_time,
+        texture_ticks: game.texture_ticks,
+        visual_offset: game.visual_offset,
         hand_continuity: game.rreturn_capture_hand_continuity(),
         remote_mining: game.rreturn_capture_remote_mining(),
     }
@@ -251,6 +257,9 @@ fn restore_anchor_client_state(game: &mut Game<'_>, anchor: AnchorClientState) {
             false,
         );
     }
+    game.world.game_time = anchor.world_game_time;
+    game.texture_ticks = anchor.texture_ticks;
+    game.visual_offset = anchor.visual_offset;
     game.world.day_time = anchor.day_time;
     game.world.weather = anchor.weather;
     game.border = anchor.border;
@@ -1031,6 +1040,10 @@ pub fn commit_scrub(game: &mut Game<'_>) {
     game.extras.frame_partial_ticks = None;
     let saved_anchor = ANCHOR_STATE.with(|cell| cell.borrow_mut().take());
     let anchor_dim = saved_anchor.as_ref().map(|a| a.dim);
+    let anchor_clocks = saved_anchor
+        .as_ref()
+        .map(|a| (a.texture_ticks, a.visual_offset));
+    clear_preview_temp_chunks(game);
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
 
@@ -1137,6 +1150,10 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             fence_drain_us = t_fd.elapsed().as_micros() as u64;
             let t_crb_0 = std::time::Instant::now();
             apply_client_level_rollback_with_origin(game, "scrub", anchor_dim);
+            if let Some((tt, vo)) = anchor_clocks {
+                game.texture_ticks = tt;
+                game.visual_offset = vo;
+            }
             crb_us = t_crb_0.elapsed().as_micros() as u64;
             SCRUB_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
             let t_ui_0 = std::time::Instant::now();
@@ -1301,6 +1318,7 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
     }
 
     let saved_anchor = ANCHOR_STATE.with(|cell| cell.borrow_mut().take());
+    clear_preview_temp_chunks(game);
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
     if let Some(anchor_state) = saved_anchor {

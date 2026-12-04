@@ -44,6 +44,7 @@ const RUNTIME_FILES: &[&str] = &[
     "scrub_server_diff.rs",
     "scrub_server.rs",
     "scrub_spline.rs",
+    "scrub_visual_fx.rs",
     "scrub_interpolate.rs",
     "scrub_hud.rs",
     "scrub.rs",
@@ -120,6 +121,8 @@ use crate::game::ordered_tick::rreturn_ordered::{OrderedExt, OrderedStateSnapsho
 use crate::game::perspective::rreturn_perspective::PerspectiveExt;
 use crate::game::hand::rreturn_hand::{ClientHandContinuitySnapshot, HandExt};
 use crate::game::lan_actions::rreturn_lan_play::{GuestPlayContinuitySnapshot, LanPlayExt};
+use crate::game::lightning::rreturn_lightning::{BoltVisualSnapshot, LightningExt};
+use crate::game::pickups::rreturn_pickups::{PickupVisualSnapshot, PickupsExt};
 use crate::game::pointer_capture::rreturn_pointer_capture::PointerCaptureExt;
 use crate::game::potions::rreturn_potions::{PotionStateExt, ThrownPotionsSnapshot};
 use crate::game::raids::rreturn_raids::{
@@ -151,7 +154,10 @@ use horizon_client::{
     game_mode_switcher::GameModeSwitcher,
     gamerules::GameRules,
     hud::{HudAtlas, HudBatch, rgba},
+    hud_overlays::Titles,
+    item_activation::ItemActivation,
     items::ItemStack,
+    screen_effects::ScreenEffects,
     keybinds,
     lan::{abilities::PlayerAbilities, guest::SavedBody},
     lang,

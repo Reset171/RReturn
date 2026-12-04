@@ -185,6 +185,7 @@ from tools.tests.test_scrubbing_advanced import (
     test_143_scrub_preview_hand_and_mining_freeze_no_jitter,
     test_144_scrub_playback_speed_and_spline_interpolation,
     test_145_scrub_render_clocks_and_section_light,
+    test_146_scrub_visual_fx_eye_height_effects_and_titles,
 )
 
 HEAVY_WORLD_GROUPS = {"chunks", "dimensions", "portals"}
@@ -372,6 +373,7 @@ def build_test_catalog():
         (143, "Test 143: Scrub Preview Hand and Mining Freeze No Jitter", "scrubbing", test_143_scrub_preview_hand_and_mining_freeze_no_jitter),
         (144, "Test 144: Scrub Playback Speed and Spline Interpolation", "scrubbing", test_144_scrub_playback_speed_and_spline_interpolation),
         (145, "Test 145: Scrub Render Clocks and Section Light", "scrubbing", test_145_scrub_render_clocks_and_section_light),
+        (146, "Test 146: Scrub Visual FX Eye Height Effects and Titles", "scrubbing", test_146_scrub_visual_fx_eye_height_effects_and_titles),
     ]
 
 

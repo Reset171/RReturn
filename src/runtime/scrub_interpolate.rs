@@ -4,6 +4,11 @@ use super::scrub::ensure_scrub_pointer_free;
 use super::scrub_audio::play_scrub_sounds;
 use super::scrub_hud::set_scrub_virtual_cursor;
 use super::scrub_spline::{spline_angle_f32, spline_clamped_f32, spline_pos3};
+use super::scrub_visual_fx::{
+    apply_client_visual_fx_preview, apply_interpolated_armor_stands, apply_interpolated_be_anims,
+    apply_interpolated_breath_and_fangs, apply_interpolated_dragon_preview,
+    apply_interpolated_moving_pistons,
+};
 use super::scrub_timeline::{
     EntityPoseRecord, sync_mob_appearance_from_template, with_scrub_ring,
 };
@@ -56,6 +61,7 @@ pub struct InterpolatedMobPose {
     pub limb_position: f32,
     pub limb_speed: f32,
     pub attack_anim: f32,
+    pub prev_swell: i32,
     pub swell: f32,
     pub health: f32,
     pub alive: bool,
@@ -75,7 +81,7 @@ pub struct InterpolatedMobPose {
     pub charged: bool,
     pub invisible: bool,
     pub glowing: bool,
-    pub on_fire: bool,
+    pub fire_ticks: i32,
 }
 
 fn interpolated_pose_from_record(r: &MobPoseRecord) -> InterpolatedMobPose {
@@ -89,6 +95,7 @@ fn interpolated_pose_from_record(r: &MobPoseRecord) -> InterpolatedMobPose {
         limb_position: r.limb_position,
         limb_speed: r.limb_speed,
         attack_anim: r.attack_anim,
+        prev_swell: r.swell.round() as i32,
         swell: r.swell,
         health: r.health,
         alive: r.alive,
@@ -108,7 +115,7 @@ fn interpolated_pose_from_record(r: &MobPoseRecord) -> InterpolatedMobPose {
         charged: r.charged,
         invisible: r.invisible,
         glowing: r.glowing,
-        on_fire: r.on_fire,
+        fire_ticks: r.fire_ticks,
     }
 }
 
@@ -172,19 +179,12 @@ pub fn interpolate_mob_pose_spline(
         limb_position: lerp_f32(left.limb_position, right.limb_position, alpha),
         limb_speed: lerp_f32(left.limb_speed, right.limb_speed, alpha),
         attack_anim: lerp_f32(left.attack_anim, right.attack_anim, alpha),
-        swell: lerp_f32(left.swell, right.swell, alpha),
+        prev_swell: left.swell.round() as i32,
+        swell: right.swell,
         health: lerp_f32(left.health, right.health, alpha),
         alive: if pick_right { right.alive } else { left.alive },
-        hurt_time: if pick_right {
-            right.hurt_time
-        } else {
-            left.hurt_time
-        },
-        death_time: if pick_right {
-            right.death_time
-        } else {
-            left.death_time
-        },
+        hurt_time: lerp_f32(left.hurt_time as f32, right.hurt_time as f32, alpha).round() as i32,
+        death_time: lerp_f32(left.death_time as f32, right.death_time as f32, alpha).round() as i32,
         sheared: if pick_right {
             right.sheared
         } else {
@@ -207,7 +207,7 @@ pub fn interpolate_mob_pose_spline(
             left.invisible
         },
         glowing: if pick_right { right.glowing } else { left.glowing },
-        on_fire: if pick_right { right.on_fire } else { left.on_fire },
+        fire_ticks: lerp_f32(left.fire_ticks as f32, right.fire_ticks as f32, alpha).round() as i32,
     }
 }
 
@@ -473,33 +473,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
     );
     game.flash = chosen_frame.flash;
 
-    let mut be_anims = (*left_frame.be_anims).clone();
-    for (&pos, right_lid) in &right_frame.be_anims.chests {
-        let entry = be_anims.chests.entry(pos).or_insert(ChestLid::default());
-        entry.o_openness = entry.openness;
-        entry.openness = right_lid.openness;
-        entry.should_be_open = right_lid.should_be_open;
-    }
-    for (&pos, right_shulker) in &right_frame.be_anims.shulkers {
-        if let Some(left_shulker) = be_anims.shulkers.get_mut(&pos) {
-            left_shulker.progress_old = left_shulker.progress;
-            left_shulker.progress = right_shulker.progress;
-            left_shulker.status = right_shulker.status;
-        }
-    }
-    for (&pos, right_book) in &right_frame.be_anims.books {
-        if let Some(left_book) = be_anims.books.get_mut(&pos) {
-            left_book.o_open = left_book.open;
-            left_book.open = right_book.open;
-            left_book.o_flip = left_book.flip;
-            left_book.flip = right_book.flip;
-            left_book.o_rot = left_book.rot;
-            left_book.rot = right_book.rot;
-        }
-    }
-    let preserved_kinds = std::mem::take(&mut game.be_anims.kinds);
-    game.be_anims = be_anims;
-    game.be_anims.kinds = preserved_kinds;
+    apply_interpolated_be_anims(game, &left_frame.be_anims, &right_frame.be_anims, alpha);
 
     let mut right_spawners = FxHashMap::default();
     for sp in &right_frame.spawner_spins {
@@ -519,9 +493,22 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     }
 
-    game.world.moving_pistons = left_frame.moving_pistons.clone();
+    apply_interpolated_moving_pistons(
+        game,
+        &left_frame.moving_pistons,
+        &right_frame.moving_pistons,
+        alpha,
+    );
 
     let scrub_policy = resolve_local_client_policy(game, true);
+    apply_client_visual_fx_preview(
+        game,
+        &left_frame.visual_fx,
+        &right_frame.visual_fx,
+        alpha,
+        scrub_policy.player_motion,
+        scrub_policy.player_potion_effects,
+    );
 
     let (interp_p_pos, interp_p_yaw, interp_p_pitch) = if let (Some(pnb), Some(nnb)) =
         (&prev_nb, &next_nb)
@@ -724,7 +711,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         if scrub_policy.player_health {
             p.air = chosen_frame.player_air;
             p.ticks_frozen = chosen_frame.player_ticks_frozen;
-            let _ = p.set_health(chosen_frame.player_health.max(1.0), false);
+            let _ = p.set_health(chosen_frame.player_health.max(0.0), false);
             let _ = p.internal_set_absorption(chosen_frame.player_absorption);
             p.health.hurt_animation_time = chosen_frame.player_hurt_time;
             p.health.hurt_dir = chosen_frame.player_hurt_dir;
@@ -1139,33 +1126,12 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         game.item_frames.push(f.clone());
     }
 
-    game.armor_stands.clear();
-    let mut right_stands: FxHashMap<u32, &horizon_client::entities::ArmorStand> =
-        FxHashMap::default();
-    for rs in right_frame.armor_stands.iter() {
-        right_stands.insert(rs.id, rs);
-    }
-    for ls in left_frame.armor_stands.iter() {
-        let mut s = ls.clone();
-        if let Some(rs) = right_stands.get(&ls.id) {
-            s.position = Vec3::new(
-                lerp_f64(ls.position.x, rs.position.x, a64),
-                lerp_f64(ls.position.y, rs.position.y, a64),
-                lerp_f64(ls.position.z, rs.position.z, a64),
-            );
-            s.previous = s.position;
-            s.yaw = lerp_angle(ls.yaw, rs.yaw, alpha);
-            s.previous_yaw = s.yaw;
-            if alpha > 0.5 {
-                s.equipment = rs.equipment.clone();
-                s.pose = rs.pose;
-            }
-        } else {
-            s.previous = s.position;
-            s.previous_yaw = s.yaw;
-        }
-        game.armor_stands.push(s);
-    }
+    apply_interpolated_armor_stands(
+        game,
+        &left_frame.armor_stands,
+        &right_frame.armor_stands,
+        alpha,
+    );
 
     game.cushions.clear();
     for c in chosen_frame.cushions.iter() {
@@ -1177,43 +1143,20 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         game.others.push(o.clone());
     }
 
-    if let Some(d_snap) = &chosen_frame.dragon {
-        if let Some(d) = d_snap.to_live(game.level.seed) {
-            game.dragon.replace(d);
-        }
-    } else {
-        game.dragon.discard();
-    }
-
-    game.breath_clouds.clear();
-    for bs in chosen_frame.breath_clouds.iter() {
-        if let Some((_, mut cloud)) = super::super::potions::potion_cloud_from_nbt(&bs.nbt) {
-            cloud.id = bs.id;
-            cloud.motion = bs.motion;
-            cloud.from_dragon = bs.from_dragon;
-            cloud.victims = bs.victims.clone();
-            game.breath_clouds.push(cloud);
-        } else if bs.from_dragon || bs.potion_none {
-            game.breath_clouds.push(super::super::dragon::Breath {
-                attachment_lifetime: Default::default(),
-                join: Default::default(),
-                id: bs.id,
-                at: bs.at,
-                motion: bs.motion,
-                radius: bs.radius,
-                age: bs.age,
-                duration: bs.duration,
-                from_dragon: bs.from_dragon,
-                victims: bs.victims.clone(),
-                potion: None,
-            });
-        }
-    }
-
-    game.fangs.list.clear();
-    for f in chosen_frame.fangs.iter() {
-        game.fangs.list.push(f.clone());
-    }
+    apply_interpolated_dragon_preview(
+        game,
+        left_frame.dragon.as_ref(),
+        right_frame.dragon.as_ref(),
+        alpha,
+    );
+    apply_interpolated_breath_and_fangs(
+        game,
+        &left_frame.breath_clouds,
+        &right_frame.breath_clouds,
+        &left_frame.fangs,
+        &right_frame.fangs,
+        alpha,
+    );
 
     let potion_poses = interpolate_thrown_potions(
         &left_frame.thrown_potions,
@@ -1410,8 +1353,8 @@ fn apply_mob_pose(live_mob: &mut super::super::Mob, pose: &InterpolatedMobPose) 
     live_mob.limb_speed = pose.limb_speed;
     live_mob.previous_limb_speed = pose.limb_speed;
 
+    live_mob.previous_swell = pose.prev_swell;
     live_mob.swell = pose.swell.round() as i32;
-    live_mob.previous_swell = live_mob.swell;
 
     live_mob.anim.attack_anim = pose.attack_anim;
     live_mob.anim.attack_anim_o = pose.attack_anim;
@@ -1426,11 +1369,7 @@ fn apply_mob_pose(live_mob: &mut super::super::Mob, pose: &InterpolatedMobPose) 
     live_mob.death_time = if pose.alive { 0 } else { pose.death_time };
     live_mob.invisible = pose.invisible;
     live_mob.glowing = pose.glowing;
-    live_mob.fire_ticks = if pose.on_fire {
-        live_mob.fire_ticks.max(20)
-    } else {
-        0
-    };
+    live_mob.fire_ticks = pose.fire_ticks;
     live_mob.extra.sheared = pose.sheared;
     live_mob.extra.color = pose.color;
     live_mob.extra.size = pose.size;

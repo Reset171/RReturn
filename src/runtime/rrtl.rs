@@ -56,7 +56,7 @@ pub struct MobPoseRecord {
     pub charged: bool,
     pub invisible: bool,
     pub glowing: bool,
-    pub on_fire: bool,
+    pub fire_ticks: i32,
 }
 
 pub fn rrtl_crc32(data: &[u8]) -> u32 {
@@ -717,6 +717,7 @@ fn encode_client_mobs_soa_raw(frames: &[Vec<MobPoseRecord>]) -> Vec<u8> {
     c_i32!(|p: &MobPoseRecord| p.size);
     c_i32!(|p: &MobPoseRecord| p.villager_level);
     c_i32!(|p: &MobPoseRecord| p.age);
+    c_i32!(|p: &MobPoseRecord| p.fire_ticks);
     {
         let mut prev = 0u32;
         for p in &flat {
@@ -747,7 +748,7 @@ fn encode_client_mobs_soa_raw(frames: &[Vec<MobPoseRecord>]) -> Vec<u8> {
         if p.glowing {
             flags |= 64;
         }
-        if p.on_fire {
+        if p.fire_ticks > 0 {
             flags |= 128;
         }
         raw.push(flags);
@@ -838,6 +839,7 @@ fn decode_client_mobs_soa_raw(raw: &[u8]) -> Option<Vec<Vec<MobPoseRecord>>> {
     let sz = read_i32_col(raw, &mut pos)?;
     let vill_lvl = read_i32_col(raw, &mut pos)?;
     let age = read_i32_col(raw, &mut pos)?;
+    let fire_ticks = read_i32_col(raw, &mut pos)?;
     let mut template_idxs = Vec::with_capacity(total);
     {
         let mut prev = 0u32;
@@ -896,7 +898,7 @@ fn decode_client_mobs_soa_raw(raw: &[u8]) -> Option<Vec<Vec<MobPoseRecord>>> {
                 charged: f & 16 != 0,
                 invisible: f & 32 != 0,
                 glowing: f & 64 != 0,
-                on_fire: f & 128 != 0,
+                fire_ticks: fire_ticks[i],
             });
         }
         out.push(frame);

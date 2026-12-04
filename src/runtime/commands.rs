@@ -1066,16 +1066,23 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
             let render_gt = game.world.game_time;
             let tex_ticks = game.texture_ticks;
             let temp_chunks = preview_temp_chunks_count();
+            let eye_h = game.view.eye_height;
+            let portal_fx = game.screen_fx.portal;
+            let nausea_fx = game.screen_fx.nausea;
+            let bolts_n = game.bolts.len();
+            let pickups_n = game.pickups.live.len();
+            let effects_n = game.potions.effects.list.len();
+            let has_title = game.titles.time > 0 || game.titles.overlay_time > 0;
             if let Some((curr, min_t, max_t)) = get_scrub_info() {
                 format!(
-                    r#"{{"enabled":{},"active":true,"current_time":{:.2},"min_tick":{},"anchor_tick":{},"playback_speed":{:.2},"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
-                    enabled, curr, min_t, max_t, playback_speed, render_gt, tex_ticks, temp_chunks, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
+                    r#"{{"enabled":{},"active":true,"current_time":{:.2},"min_tick":{},"anchor_tick":{},"playback_speed":{:.2},"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
+                    enabled, curr, min_t, max_t, playback_speed, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
                 )
             } else {
                 let range = with_scrub_ring(|r| r.time_range()).unwrap_or((0, 0));
                 format!(
-                    r#"{{"enabled":{},"active":false,"min_tick":{},"max_tick":{},"playback_speed":0.00,"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
-                    enabled, range.0, range.1, render_gt, tex_ticks, temp_chunks, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
+                    r#"{{"enabled":{},"active":false,"min_tick":{},"max_tick":{},"playback_speed":0.00,"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
+                    enabled, range.0, range.1, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
                 )
             }
         }

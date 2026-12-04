@@ -1751,3 +1751,85 @@ def test_145_scrub_render_clocks_and_section_light(h):
         h.command("fill 6 64 6 14 70 14 minecraft:air")
         h.rreturn("scrub off")
         h.wait(2)
+
+
+def test_146_scrub_visual_fx_eye_height_effects_and_titles(h):
+    """Verify scrub records and smoothly rewinds eye_height (crouch), client potion effects, screen_fx (nausea), and titles."""
+    _setup_scrub(h)
+    try:
+        h.command("gamemode survival @s")
+        h.command("effect clear @s")
+        h.command("title @s clear")
+        h.command("fill -2 64 -2 2 64 2 minecraft:stone")
+        h.command("fill -2 65 -2 2 69 2 minecraft:air")
+        h.command("tp @s 0.5 65.0 0.5 0 0")
+        h.wait(10)
+
+        st_stand = _parse_res(h.rreturn("scrub status"))
+        assert float(st_stand["eye_height"]) > 1.55, f"Expected standing eye_height ~1.62: {st_stand}"
+
+        # Phase 1: Crouch + Nausea + Night Vision + Title.
+        h.raw_send("key shift down")
+        h.command("effect give @s minecraft:nausea 20 0 true")
+        h.command("effect give @s minecraft:night_vision 20 0 true")
+        h.command('title @s title "ScrubFX"')
+        h.wait(16)
+        st_fx = _parse_res(h.rreturn("scrub status"))
+        assert float(st_fx["eye_height"]) < 1.40, f"Expected crouched eye_height < 1.40: {st_fx}"
+        assert int(st_fx["effects_count"]) >= 2, f"Expected >=2 client effects: {st_fx}"
+        assert float(st_fx["nausea_fx"]) > 0.05, f"Expected nausea_fx > 0.05: {st_fx}"
+        assert st_fx["has_title"] is True, f"Expected active title: {st_fx}"
+
+        # Phase 2: Stand up, clear effects and titles, let nausea fade out.
+        h.raw_send("key shift up")
+        h.command("effect clear @s")
+        h.command("title @s clear")
+        h.wait(22)
+        st_clear = _parse_res(h.rreturn("scrub status"))
+        assert float(st_clear["eye_height"]) > 1.55, f"Expected standing eye_height after uncrouch: {st_clear}"
+        assert int(st_clear["effects_count"]) == 0, f"Expected 0 effects after clear: {st_clear}"
+        assert float(st_clear["nausea_fx"]) < 0.01, f"Expected nausea_fx faded out: {st_clear}"
+        assert st_clear["has_title"] is False, f"Expected cleared title: {st_clear}"
+
+        # Rewind preview back into peak of Phase 1 (exact tick offset via seek_ticks).
+        res_s = h.rreturn("scrub start")
+        assert "started" in str(res_s).lower(), res_s
+        h.rreturn("scrub seek_ticks -26")
+        st_prev = _parse_res(h.rreturn("scrub status"))
+        assert float(st_prev["eye_height"]) < 1.40, f"eye_height did not rewind to crouch in preview: {st_prev}"
+        assert int(st_prev["effects_count"]) >= 2, f"Client potion effects did not rewind in preview: {st_prev}"
+        assert float(st_prev["nausea_fx"]) > 0.05, f"screen_fx.nausea did not rewind in preview: {st_prev}"
+        assert st_prev["has_title"] is True, f"Title did not rewind in preview: {st_prev}"
+
+        # Cancel restores live clear state.
+        h.rreturn("scrub cancel")
+        h.wait(2)
+        st_post_cancel = _parse_res(h.rreturn("scrub status"))
+        assert float(st_post_cancel["eye_height"]) > 1.55, st_post_cancel
+        assert int(st_post_cancel["effects_count"]) == 0, st_post_cancel
+        assert float(st_post_cancel["nausea_fx"]) < 0.01, st_post_cancel
+        assert st_post_cancel["has_title"] is False, st_post_cancel
+
+        # Commit in Phase 1 preserves title, nausea FX & effects instead of wiping them on commit.
+        h.rreturn("scrub start")
+        h.rreturn("scrub seek_ticks -28")
+        res_c = h.rreturn("scrub commit")
+        assert "committed" in str(res_c).lower(), res_c
+        st_commit = _parse_res(h.rreturn("scrub status"))
+        assert st_commit["has_title"] is True, f"Title wiped on scrub commit: {st_commit}"
+        assert float(st_commit["nausea_fx"]) > 0.05, f"Nausea FX wiped on scrub commit: {st_commit}"
+        assert int(st_commit["effects_count"]) >= 2, f"Effects wiped on scrub commit: {st_commit}"
+    finally:
+        try:
+            h.raw_send("key shift up")
+        except Exception:
+            pass
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("effect clear @s")
+        h.command("title @s clear")
+        h.command("gamemode creative @s")
+        h.rreturn("scrub off")
+        h.wait(2)

@@ -4,6 +4,7 @@ use super::super::{
     dragon::Crystal,
 };
 use super::scrub_audio::prewarm_reverse_sound;
+use super::scrub_visual_fx::{capture_client_visual_fx, visual_fx_eq, ClientVisualFxSnapshot};
 use super::scrub_perf::*;
 use super::snapshots::{
     BreathSnapshot, DragonSnapshot, RocketSnapshot, TridentSnapshot, get_rollback_epoch,
@@ -222,6 +223,7 @@ pub struct TickHistoryFrame {
     pub pointer_captured: bool,
     pub ui: Arc<ClientUiSnapshot>,
     pub open_container_bes: Option<Arc<Vec<((i32, i32, i32), BlockEntity)>>>,
+    pub visual_fx: Arc<ClientVisualFxSnapshot>,
 }
 
 fn opt_arc_ptr_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
@@ -541,6 +543,7 @@ pub struct ScrubHistoryRing {
     last_visible_hands: Option<Arc<[(usize, Option<ItemStack>); 2]>>,
     last_ui: Option<Arc<ClientUiSnapshot>>,
     last_open_bes: Option<Arc<Vec<((i32, i32, i32), BlockEntity)>>>,
+    last_visual_fx: Option<Arc<ClientVisualFxSnapshot>>,
 }
 
 pub fn extract_chunk_deltas(
@@ -728,6 +731,7 @@ impl ScrubHistoryRing {
             last_visible_hands: None,
             last_ui: None,
             last_open_bes: None,
+            last_visual_fx: None,
         }
     }
 
@@ -776,6 +780,7 @@ impl ScrubHistoryRing {
         self.last_visible_hands = None;
         self.last_ui = None;
         self.last_open_bes = None;
+        self.last_visual_fx = None;
     }
 
     pub fn time_range(&self) -> Option<(i64, i64)> {
@@ -1522,6 +1527,16 @@ impl ScrubHistoryRing {
             self.last_ui = Some(Arc::clone(&arc));
             arc
         };
+        let live_vfx = capture_client_visual_fx(game);
+        let visual_fx = if let Some(prev) = &self.last_visual_fx
+            && visual_fx_eq(prev, &live_vfx)
+        {
+            Arc::clone(prev)
+        } else {
+            let arc = Arc::new(live_vfx);
+            self.last_visual_fx = Some(Arc::clone(&arc));
+            arc
+        };
         let open_container_bes = if game.container.is_some() {
             let parts = game.container_parts();
             let mut vec = Vec::with_capacity(parts.len());
@@ -1641,7 +1656,7 @@ impl ScrubHistoryRing {
                 charged: m.extra.charged,
                 invisible: m.invisible,
                 glowing: m.glowing,
-                on_fire: m.fire_ticks > 0,
+                fire_ticks: m.fire_ticks,
             });
         }
 
@@ -2057,6 +2072,7 @@ impl ScrubHistoryRing {
             pointer_captured,
             ui,
             open_container_bes,
+            visual_fx,
         });
         if let Some(first_t) = self.frames.front().map(|f| f.game_time) {
             trim_client_continuity_before(first_t);

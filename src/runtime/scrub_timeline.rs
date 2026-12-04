@@ -38,6 +38,7 @@ use std::{
 
 pub const MAX_SCRUB_TICKS: usize = 24_000;
 const SECTION_SWAP_THRESHOLD: usize = 256;
+const MAX_UNLOADED_PREVIEW_CHUNKS: usize = 256;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BlockDeltaRecord {
@@ -59,6 +60,15 @@ pub struct SectionSwapDelta {
 
 #[derive(Clone)]
 pub struct BiomeDeltaRecord {
+    pub cx: i32,
+    pub cz: i32,
+    pub s_idx: usize,
+    pub old_section: Arc<Section>,
+    pub new_section: Arc<Section>,
+}
+
+#[derive(Clone)]
+pub struct LightDeltaRecord {
     pub cx: i32,
     pub cz: i32,
     pub s_idx: usize,
@@ -190,6 +200,7 @@ pub struct TickHistoryFrame {
     pub block_deltas: Vec<BlockDeltaRecord>,
     pub section_swaps: Vec<SectionSwapDelta>,
     pub biome_deltas: Vec<BiomeDeltaRecord>,
+    pub light_deltas: Vec<LightDeltaRecord>,
     pub break_progress: Vec<BreakProgressRecord>,
     pub arm_swing: ArmSwingRecord,
     pub particles: ParticleFrameRef,
@@ -493,6 +504,7 @@ pub struct ScrubHistoryRing {
     pub last_rollback_epoch: u64,
     pub last_dim: Option<Dim>,
     pub reference_chunks: FxHashMap<(i32, i32), Arc<Chunk>>,
+    pub unloaded_chunks: HashMap<(Dim, i32, i32), (i64, Arc<Chunk>)>,
     pub dim_snapshots: HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>>,
     pub dim_visuals: HashMap<Dim, ClientDimVisualState>,
     pub dim_snapshot_ticks: HashMap<Dim, i64>,
@@ -538,10 +550,12 @@ pub fn extract_chunk_deltas(
     Vec<BlockDeltaRecord>,
     Vec<SectionSwapDelta>,
     Vec<BiomeDeltaRecord>,
+    Vec<LightDeltaRecord>,
 ) {
     let mut deltas = Vec::new();
     let mut swaps = Vec::new();
     let mut biome_deltas = Vec::new();
+    let mut light_deltas = Vec::new();
     for (&(cx, cz), live_chunk) in new_chunks.iter() {
         let Some(old_chunk) = old_chunks.get(&(cx, cz)) else {
             continue;
@@ -559,6 +573,15 @@ pub fn extract_chunk_deltas(
             }
             if old_sec.biomes != live_sec.biomes {
                 biome_deltas.push(BiomeDeltaRecord {
+                    cx,
+                    cz,
+                    s_idx,
+                    old_section: Arc::clone(old_sec),
+                    new_section: Arc::clone(live_sec),
+                });
+            }
+            if !old_sec.light.same_as(&live_sec.light) {
+                light_deltas.push(LightDeltaRecord {
                     cx,
                     cz,
                     s_idx,
@@ -614,7 +637,7 @@ pub fn extract_chunk_deltas(
             }
         }
     }
-    (deltas, swaps, biome_deltas)
+    (deltas, swaps, biome_deltas, light_deltas)
 }
 
 fn open_container_be_equal(a: &BlockEntity, b: &BlockEntity) -> bool {
@@ -669,6 +692,7 @@ impl ScrubHistoryRing {
             last_rollback_epoch: get_rollback_epoch(),
             last_dim: None,
             reference_chunks: FxHashMap::default(),
+            unloaded_chunks: HashMap::new(),
             dim_snapshots: HashMap::new(),
             dim_visuals: HashMap::new(),
             dim_snapshot_ticks: HashMap::new(),
@@ -715,6 +739,7 @@ impl ScrubHistoryRing {
         self.last_rollback_epoch = get_rollback_epoch();
         self.last_dim = None;
         self.reference_chunks.clear();
+        self.unloaded_chunks.clear();
         self.dim_snapshots.clear();
         self.dim_visuals.clear();
         self.dim_snapshot_ticks.clear();
@@ -917,6 +942,7 @@ impl ScrubHistoryRing {
             FxHashMap::default();
         let mut swap_ticks: FxHashMap<(Dim, i32, i32, usize), i64> = FxHashMap::default();
         let mut biome_swaps: FxHashMap<(Dim, i32, i32, usize), Arc<Section>> = FxHashMap::default();
+        let mut light_swaps: FxHashMap<(Dim, i32, i32, usize), Arc<Section>> = FxHashMap::default();
         let mut coalesced_blocks: FxHashMap<(Dim, i32, i32, i32), (u32, i64)> =
             FxHashMap::default();
 
@@ -943,6 +969,9 @@ impl ScrubHistoryRing {
             }
             for b in frame.biome_deltas.iter().rev() {
                 biome_swaps.insert((frame.dim, b.cx, b.cz, b.s_idx), Arc::clone(&b.old_section));
+            }
+            for l in frame.light_deltas.iter().rev() {
+                light_swaps.insert((frame.dim, l.cx, l.cz, l.s_idx), Arc::clone(&l.old_section));
             }
             for d in frame.block_deltas.iter().rev() {
                 coalesced_blocks.insert(
@@ -1020,6 +1049,21 @@ impl ScrubHistoryRing {
                 }
             }
         }
+        for ((dim, cx, cz, s_idx), target_sec) in light_swaps {
+            let chunk_map = if dim == active_dim {
+                Some(&mut self.reference_chunks)
+            } else {
+                self.dim_snapshots.get_mut(&dim)
+            };
+            if let Some(map) = chunk_map
+                && let Some(chunk_arc) = map.get_mut(&(cx, cz))
+            {
+                let chunk = Arc::make_mut(chunk_arc);
+                if let Some(sec_arc) = chunk.sections.get_mut(s_idx) {
+                    Arc::make_mut(sec_arc).light = target_sec.light.clone();
+                }
+            }
+        }
     }
 
     fn sync_reference_chunks(&mut self, game: &Game<'_>, chunks_membership_rev: u64) {
@@ -1036,6 +1080,7 @@ impl ScrubHistoryRing {
         Vec<BlockDeltaRecord>,
         Vec<SectionSwapDelta>,
         Vec<BiomeDeltaRecord>,
+        Vec<LightDeltaRecord>,
     ) {
         let extracted = extract_chunk_deltas(&self.reference_chunks, &game.world.chunks);
         for (&coord, live_chunk) in game.world.chunks.iter() {
@@ -1044,6 +1089,7 @@ impl ScrubHistoryRing {
                     self.reference_chunks.insert(coord, Arc::clone(live_chunk));
                 }
             } else {
+                self.unloaded_chunks.remove(&(game.dim, coord.0, coord.1));
                 self.reference_chunks.insert(coord, Arc::clone(live_chunk));
             }
         }
@@ -1062,6 +1108,7 @@ impl ScrubHistoryRing {
         deltas: Vec<BlockDeltaRecord>,
         swaps: Vec<SectionSwapDelta>,
         biome_deltas: Vec<BiomeDeltaRecord>,
+        light_deltas: Vec<LightDeltaRecord>,
     ) {
         let Some(back) = self.frames.back_mut() else {
             return;
@@ -1135,6 +1182,17 @@ impl ScrubHistoryRing {
                 back.biome_deltas.push(b);
             }
         }
+        for l in light_deltas {
+            if let Some(existing) = back
+                .light_deltas
+                .iter_mut()
+                .find(|s| s.cx == l.cx && s.cz == l.cz && s.s_idx == l.s_idx)
+            {
+                existing.new_section = l.new_section;
+            } else {
+                back.light_deltas.push(l);
+            }
+        }
     }
 
     pub fn flush_pending_deltas_for_scrub_start(&mut self, game: &Game<'_>) {
@@ -1148,9 +1206,13 @@ impl ScrubHistoryRing {
         {
             return;
         }
-        let (deltas, swaps, biome_deltas) =
+        let (deltas, swaps, biome_deltas, light_deltas) =
             self.extract_and_advance_chunk_deltas(game, chunks_membership_rev);
-        if deltas.is_empty() && swaps.is_empty() && biome_deltas.is_empty() {
+        if deltas.is_empty()
+            && swaps.is_empty()
+            && biome_deltas.is_empty()
+            && light_deltas.is_empty()
+        {
             return;
         }
         if self.frames.len() >= 2
@@ -1163,6 +1225,7 @@ impl ScrubHistoryRing {
                 deltas,
                 swaps,
                 biome_deltas,
+                light_deltas,
             );
             return;
         }
@@ -1173,6 +1236,7 @@ impl ScrubHistoryRing {
         delta_frame.block_deltas = deltas;
         delta_frame.section_swaps = swaps;
         delta_frame.biome_deltas = biome_deltas;
+        delta_frame.light_deltas = light_deltas;
         delta_frame.sounds.clear();
         let max_ticks = scrub_max_history_ticks();
         while self.frames.len() >= max_ticks {
@@ -1189,6 +1253,7 @@ impl ScrubHistoryRing {
         self.frames.push_back(delta_frame);
         if let Some(first_t) = self.frames.front().map(|f| f.game_time) {
             trim_client_continuity_before(first_t);
+            self.unloaded_chunks.retain(|_, (t, _)| *t >= first_t);
         }
         capture_client_continuity_tick(game, pushed_t);
         self.maybe_seal_client_segment();
@@ -1246,14 +1311,19 @@ impl ScrubHistoryRing {
                     && (game.world.revision != self.last_world_revision
                         || chunks_membership_rev != self.last_chunks_membership_rev)
                 {
-                    let (deltas, swaps, biome_deltas) =
+                    let (deltas, swaps, biome_deltas, light_deltas) =
                         self.extract_and_advance_chunk_deltas(game, chunks_membership_rev);
-                    if !deltas.is_empty() || !swaps.is_empty() || !biome_deltas.is_empty() {
+                    if !deltas.is_empty()
+                        || !swaps.is_empty()
+                        || !biome_deltas.is_empty()
+                        || !light_deltas.is_empty()
+                    {
                         self.merge_chunk_deltas_into_back(
                             game.world.shape.min_y,
                             deltas,
                             swaps,
                             biome_deltas,
+                            light_deltas,
                         );
                     }
                 }
@@ -1326,8 +1396,8 @@ impl ScrubHistoryRing {
         }
 
         let t_deltas_0 = std::time::Instant::now();
-        let (mut block_deltas, mut section_swaps, mut biome_deltas) =
-            (Vec::new(), Vec::new(), Vec::new());
+        let (mut block_deltas, mut section_swaps, mut biome_deltas, mut light_deltas) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         if self.reference_chunks.is_empty() {
             self.sync_reference_chunks(game, chunks_membership_rev);
             self.last_rollback_epoch = current_epoch;
@@ -1339,6 +1409,7 @@ impl ScrubHistoryRing {
             block_deltas = extracted.0;
             section_swaps = extracted.1;
             biome_deltas = extracted.2;
+            light_deltas = extracted.3;
         }
         let t_deltas = t_deltas_0.elapsed();
 
@@ -1964,6 +2035,7 @@ impl ScrubHistoryRing {
             block_deltas,
             section_swaps,
             biome_deltas,
+            light_deltas,
             break_progress,
             arm_swing,
             particles: ParticleFrameRef::Inline(particle_states),
@@ -1988,6 +2060,7 @@ impl ScrubHistoryRing {
         });
         if let Some(first_t) = self.frames.front().map(|f| f.game_time) {
             trim_client_continuity_before(first_t);
+            self.unloaded_chunks.retain(|_, (t, _)| *t >= first_t);
         }
         capture_client_continuity_tick(game, now);
         self.unsealed_inline_frames += 1;
@@ -2172,11 +2245,32 @@ pub fn record_scrub_checkpoint_marker(tick: i64) {
     });
 }
 
-pub fn handle_client_chunk_unload(_game: &mut Game<'_>, _dimension: &str, chunk: [i32; 2]) {
+pub fn handle_client_chunk_unload(game: &mut Game<'_>, dimension: &str, chunk: [i32; 2]) {
     if !with_state(|st| st.scrub_enabled) {
         return;
     }
+    let coord = (chunk[0], chunk[1]);
+    let dim = game.dim;
+    let now = game.world.game_time;
+    let live_fallback = if dimension.is_empty() || dimension == dim.id() {
+        game.world.chunks.get(&coord).cloned()
+    } else {
+        None
+    };
     with_scrub_ring_mut(|r| {
-        r.reference_chunks.remove(&(chunk[0], chunk[1]));
+        let removed = r.reference_chunks.remove(&coord).or(live_fallback);
+        if let Some(chunk_arc) = removed {
+            r.unloaded_chunks.insert((dim, coord.0, coord.1), (now, chunk_arc));
+            if r.unloaded_chunks.len() > MAX_UNLOADED_PREVIEW_CHUNKS {
+                if let Some(oldest_key) = r
+                    .unloaded_chunks
+                    .iter()
+                    .min_by_key(|(_, (t, _))| *t)
+                    .map(|(&k, _)| k)
+                {
+                    r.unloaded_chunks.remove(&oldest_key);
+                }
+            }
+        }
     });
 }

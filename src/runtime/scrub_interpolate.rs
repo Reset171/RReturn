@@ -24,11 +24,24 @@ use std::sync::Arc;
 thread_local! {
     static LAST_PREVIEW_UI: RefCell<Option<Arc<ClientUiSnapshot>>> = const { RefCell::new(None) };
     static LAST_PREVIEW_BES: RefCell<Option<Arc<Vec<((i32, i32, i32), BlockEntity)>>>> = const { RefCell::new(None) };
+    static PREVIEW_TEMP_CHUNKS: RefCell<HashSet<(i32, i32)>> = RefCell::new(HashSet::new());
+}
+
+pub fn preview_temp_chunks_count() -> usize {
+    PREVIEW_TEMP_CHUNKS.with(|c| c.borrow().len())
+}
+
+pub fn clear_preview_temp_chunks(game: &mut Game<'_>) {
+    let extras: Vec<(i32, i32)> = PREVIEW_TEMP_CHUNKS.with(|c| c.borrow_mut().drain().collect());
+    if !extras.is_empty() {
+        game.rreturn_forget_extra_chunks(&extras);
+    }
 }
 
 pub fn reset_scrub_ui_preview_cache() {
     LAST_PREVIEW_UI.with(|c| *c.borrow_mut() = None);
     LAST_PREVIEW_BES.with(|c| *c.borrow_mut() = None);
+    PREVIEW_TEMP_CHUNKS.with(|c| c.borrow_mut().clear());
     reset_chat_restore_cache();
 }
 
@@ -432,7 +445,17 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
 
     game.extras.frame_partial_ticks = Some((alpha, alpha));
 
-    game.world.day_time = left_frame.day_time;
+    let render_tick = left_frame.game_time;
+    game.world.game_time = render_tick;
+    game.texture_ticks = render_tick.max(0) as u64;
+    let target_ms = (target_time * 50.0).round() as i64;
+    game.visual_offset = target_ms.saturating_sub(game.base_visual_millis());
+
+    game.world.day_time = if (right_frame.day_time - left_frame.day_time).abs() <= 24_000 {
+        lerp_f64(left_frame.day_time as f64, right_frame.day_time as f64, a64).round() as i64
+    } else {
+        chosen_frame.day_time
+    };
 
     let l_rain = left_frame.weather.rain_level.1;
     let r_rain = right_frame.weather.rain_level.1;
@@ -667,6 +690,8 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         game.using = chosen_frame.player_using;
         game.use_duration = chosen_frame.player_use_duration;
     }
+
+    ensure_preview_unloaded_chunks(game, chosen_frame.dim, interp_p_pos, left_frame.game_time);
 
     if let Some(p) = game.player.as_mut() {
         if scrub_policy.player_position {
@@ -1266,7 +1291,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
     game.destroying.clear();
     for bp in &chosen_frame.break_progress {
         game.destroying
-            .insert(bp.breaker, (bp.pos, bp.stage, chosen_frame.game_time));
+            .insert(bp.breaker, (bp.pos, bp.stage, left_frame.game_time));
     }
 
     let handled_hand = apply_hand_continuity_to_preview(
@@ -1530,6 +1555,82 @@ pub fn interpolate_lossless_particles(
     })
 }
 
+fn ensure_preview_unloaded_chunks(
+    game: &mut Game<'_>,
+    dim: Dim,
+    pos: [f64; 3],
+    target_tick: i64,
+) {
+    let pcx = (pos[0].floor() as i32) >> 4;
+    let pcz = (pos[2].floor() as i32) >> 4;
+    let radius = (game.streaming.radius as i32).clamp(2, 8);
+    let mut to_insert: Vec<((i32, i32), i64, Arc<horizon_client::chunk::Chunk>)> = Vec::new();
+    with_scrub_ring(|ring| {
+        if ring.unloaded_chunks.is_empty() {
+            return;
+        }
+        for (&(d, cx, cz), (unload_tick, chunk_arc)) in &ring.unloaded_chunks {
+            if d != dim || *unload_tick < target_tick {
+                continue;
+            }
+            if (cx - pcx).abs() <= radius
+                && (cz - pcz).abs() <= radius
+                && !game.world.chunks.contains_key(&(cx, cz))
+            {
+                to_insert.push(((cx, cz), *unload_tick, Arc::clone(chunk_arc)));
+            }
+        }
+    });
+    if to_insert.is_empty() {
+        return;
+    }
+    let min_y = game.world.shape.min_y;
+    for ((cx, cz), unload_tick, chunk_arc) in to_insert {
+        let mut chunk = (*chunk_arc).clone();
+        if unload_tick > target_tick {
+            with_scrub_ring(|ring| {
+                for frame in ring.frames.iter().rev() {
+                    if frame.game_time <= target_tick {
+                        break;
+                    }
+                    if frame.game_time <= unload_tick && frame.dim == dim {
+                        for swap in frame.section_swaps.iter().rev() {
+                            if swap.cx == cx && swap.cz == cz && swap.s_idx < chunk.sections.len() {
+                                let mut values = [0u32; 4096];
+                                swap.old_section.unpack(&mut values);
+                                chunk.replace_blocks(swap.s_idx, &values);
+                                chunk.sections[swap.s_idx] = Arc::clone(&swap.old_section);
+                            }
+                        }
+                        for b in frame.biome_deltas.iter().rev() {
+                            if b.cx == cx && b.cz == cz && b.s_idx < chunk.sections.len() {
+                                Arc::make_mut(&mut chunk.sections[b.s_idx]).biomes =
+                                    b.old_section.biomes.clone();
+                            }
+                        }
+                        for l in frame.light_deltas.iter().rev() {
+                            if l.cx == cx && l.cz == cz && l.s_idx < chunk.sections.len() {
+                                Arc::make_mut(&mut chunk.sections[l.s_idx]).light =
+                                    l.old_section.light.clone();
+                            }
+                        }
+                        for d in frame.block_deltas.iter().rev() {
+                            if (d.x >> 4) == cx && (d.z >> 4) == cz && d.y >= min_y {
+                                chunk.set(d.x & 15, d.y, d.z & 15, d.old_state);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        game.streaming.insert_remote(&mut game.world, chunk);
+        PREVIEW_TEMP_CHUNKS.with(|c| {
+            c.borrow_mut().insert((cx, cz));
+        });
+    }
+    game.world.revision = game.world.revision.wrapping_add(1);
+}
+
 fn mark_section_dirty_3x3(game: &mut Game<'_>, cx: i32, s_idx: usize, cz: i32) {
     let num_sections = game.world.layout().sections() as i32;
     for dz in -1..=1 {
@@ -1560,6 +1661,8 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
     let mut swap_ticks: FxHashMap<(i32, i32, usize), i64> = FxHashMap::default();
     let mut biome_swaps: FxHashMap<(i32, i32, usize), Arc<horizon_client::chunk::Section>> =
         FxHashMap::default();
+    let mut light_swaps: FxHashMap<(i32, i32, usize), Arc<horizon_client::chunk::Section>> =
+        FxHashMap::default();
 
     with_scrub_ring(|ring| {
         if ring.frames.is_empty() {
@@ -1578,6 +1681,9 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
                     }
                     for b in frame.biome_deltas.iter().rev() {
                         biome_swaps.insert((b.cx, b.cz, b.s_idx), Arc::clone(&b.old_section));
+                    }
+                    for l in frame.light_deltas.iter().rev() {
+                        light_swaps.insert((l.cx, l.cz, l.s_idx), Arc::clone(&l.old_section));
                     }
                     for delta in frame.block_deltas.iter().rev() {
                         coalesced_blocks.insert(
@@ -1600,6 +1706,9 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
                     }
                     for b in frame.biome_deltas.iter() {
                         biome_swaps.insert((b.cx, b.cz, b.s_idx), Arc::clone(&b.new_section));
+                    }
+                    for l in frame.light_deltas.iter() {
+                        light_swaps.insert((l.cx, l.cz, l.s_idx), Arc::clone(&l.new_section));
                     }
                     for delta in frame.block_deltas.iter() {
                         coalesced_blocks.insert(
@@ -1687,6 +1796,29 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
             }
         }
         game.world.revision = game.world.revision.wrapping_add(1);
+    }
+
+    if !light_swaps.is_empty() {
+        for ((cx, cz, s_idx), target_sec) in light_swaps {
+            if let Some(live_chunk) = game.world.chunks.get(&(cx, cz)).cloned() {
+                let mut chunk = (*live_chunk).clone();
+                let mut changed = false;
+                if let Some(sec_arc) = chunk.sections.get_mut(s_idx)
+                    && !sec_arc.light.same_as(&target_sec.light)
+                {
+                    Arc::make_mut(sec_arc).light = target_sec.light.clone();
+                    changed = true;
+                }
+                if changed {
+                    game.world.chunks.insert((cx, cz), Arc::new(chunk));
+                    mark_section_dirty_3x3(game, cx, s_idx, cz);
+                    any_world_change = true;
+                }
+            }
+        }
+        if any_world_change {
+            game.world.revision = game.world.revision.wrapping_add(1);
+        }
     }
 
     if any_world_change {

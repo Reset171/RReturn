@@ -184,6 +184,7 @@ from tools.tests.test_scrubbing_advanced import (
     test_142_scrub_seamless_particle_position_velocity_and_age_continuity,
     test_143_scrub_preview_hand_and_mining_freeze_no_jitter,
     test_144_scrub_playback_speed_and_spline_interpolation,
+    test_145_scrub_render_clocks_and_section_light,
 )
 
 HEAVY_WORLD_GROUPS = {"chunks", "dimensions", "portals"}
@@ -370,6 +371,7 @@ def build_test_catalog():
         (142, "Test 142: Scrub Seamless Particle Position Velocity and Age Continuity", "scrubbing", test_142_scrub_seamless_particle_position_velocity_and_age_continuity),
         (143, "Test 143: Scrub Preview Hand and Mining Freeze No Jitter", "scrubbing", test_143_scrub_preview_hand_and_mining_freeze_no_jitter),
         (144, "Test 144: Scrub Playback Speed and Spline Interpolation", "scrubbing", test_144_scrub_playback_speed_and_spline_interpolation),
+        (145, "Test 145: Scrub Render Clocks and Section Light", "scrubbing", test_145_scrub_render_clocks_and_section_light),
     ]
 
 

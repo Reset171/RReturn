@@ -17,6 +17,9 @@ use super::scrub_server::{
     materialize_server_scrub, server_scrub_time_range, truncate_server_scrub_after,
 };
 use super::scrub_timeline::{with_scrub_ring, with_scrub_ring_mut};
+use super::scrub_visual_fx::{
+    capture_client_visual_fx, restore_client_visual_fx_exact, ClientVisualFxSnapshot,
+};
 use super::snapshots::{BreathSnapshot, DragonSnapshot, RocketSnapshot, TridentSnapshot};
 use super::types::*;
 use super::ui_snapshot::*;
@@ -107,6 +110,7 @@ pub struct AnchorClientState {
     pub visual_offset: i64,
     pub hand_continuity: ClientHandContinuitySnapshot,
     pub remote_mining: Option<RemoteMiningSnapshot>,
+    pub visual_fx: ClientVisualFxSnapshot,
 }
 
 thread_local! {
@@ -240,6 +244,7 @@ fn capture_anchor_client_state(game: &mut Game<'_>) -> AnchorClientState {
         visual_offset: game.visual_offset,
         hand_continuity: game.rreturn_capture_hand_continuity(),
         remote_mining: game.rreturn_capture_remote_mining(),
+        visual_fx: capture_client_visual_fx(game),
     }
 }
 
@@ -407,6 +412,7 @@ fn restore_anchor_client_state(game: &mut Game<'_>, anchor: AnchorClientState) {
     game.rreturn_set_portal_overlay_state(anchor.portal_overlay);
     game.rreturn_restore_hand_continuity(&anchor.hand_continuity, true);
     game.rreturn_restore_remote_mining(anchor.remote_mining.as_ref());
+    restore_client_visual_fx_exact(game, &anchor.visual_fx, true);
     game.rreturn_sync_held_attack_use();
     arm_post_commit_mob_continuity(game, anchor.anchor_tick, anchor.dim);
     invalidate_preview_particle_cache();
@@ -1048,11 +1054,16 @@ pub fn commit_scrub(game: &mut Game<'_>) {
     reset_scrub_hud_state();
 
     if final_tick < anchor {
-        let target_ui: Option<ClientUiSnapshot> = with_scrub_ring(|r| {
+        let (target_ui, target_visual_fx, target_flash): (
+            Option<ClientUiSnapshot>,
+            Option<ClientVisualFxSnapshot>,
+            Option<u32>,
+        ) = with_scrub_ring(|r| {
             r.frames
                 .iter()
                 .min_by_key(|f| (f.game_time - final_tick).abs())
-                .map(|f| (*f.ui).clone())
+                .map(|f| (Some((*f.ui).clone()), Some((*f.visual_fx).clone()), Some(f.flash)))
+                .unwrap_or((None, None, None))
         });
         let t_commit_start = std::time::Instant::now();
         apply_interpolated_poses_to_game(game, final_time);
@@ -1160,6 +1171,12 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             let pol = resolve_local_client_policy(game, true);
             if let Some(ui) = target_ui {
                 restore_client_ui_on_scrub_commit(game, &ui, &pol);
+            }
+            if let Some(vfx) = target_visual_fx {
+                restore_client_visual_fx_exact(game, &vfx, pol.player_potion_effects);
+            }
+            if let Some(fl) = target_flash {
+                game.flash = fl;
             }
             client_ui_us = t_ui_0.elapsed().as_micros() as u64;
 

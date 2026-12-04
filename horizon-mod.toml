@@ -163,6 +163,18 @@ file = "crates/horizon-client/src/game/network/lan_actions/shared.rs"
 name = "rreturn_lan_play"
 source = "src/ext/lan_play_ext.rs"
 
+[[native.module]]
+id = "lightning_ext"
+file = "crates/horizon-client/src/game/entities/lightning.rs"
+name = "rreturn_lightning"
+source = "src/ext/lightning_ext.rs"
+
+[[native.module]]
+id = "pickups_ext"
+file = "crates/horizon-client/src/game/entities/pickups.rs"
+name = "rreturn_pickups"
+source = "src/ext/pickups_ext.rs"
+
 [[native.mixin]]
 id = "remote-spawn-entity-post"
 target = "horizon_client::game::remote::Game<'_>::spawn_entity"

@@ -1898,3 +1898,66 @@ def test_147_scrub_streaming_audio_tape(h):
             pass
         h.rreturn("scrub off")
         h.wait(2)
+
+
+def test_148_scrub_seamless_commit_prematerialize_and_speed_fov(h):
+    """Verify background server.post pre-materialization cache hits on commit and legitimate Speed FOV is preserved."""
+    _setup_scrub(h)
+    try:
+        h.command("gamemode survival @s")
+        h.command("effect clear @s")
+        h.command("fill -2 64 -2 2 64 2 minecraft:stone")
+        h.command("fill -2 65 -2 2 69 2 minecraft:air")
+        h.command("tp @s 0.5 65.0 0.5 0 0")
+        h.wait(6)
+
+        # Phase 1: Speed III active (non-sprinting, legitimate elevated FOV).
+        h.command("effect give @s minecraft:speed 30 2 true")
+        h.wait(16)
+        p_speed = h.state().get("player", {})
+        assert not p_speed.get("sprinting", False), f"Expected non-sprinting Speed III state: {p_speed}"
+        assert float(p_speed.get("fov_modifier", 1.0)) > 1.15, (
+            f"Expected Speed III fov_modifier > 1.15 before scrub: {p_speed}"
+        )
+
+        # Phase 2: Modify a block and clear speed.
+        h.command("setblock 2 65 0 minecraft:gold_block")
+        h.command("effect clear @s")
+        h.wait(12)
+
+        res_s = h.rreturn("scrub start")
+        assert "started" in str(res_s).lower(), res_s
+        h.rreturn("scrub seek_ticks -18")
+        # Pause briefly so non-blocking server.post pre-materializes the settled target tick.
+        h.wait(5)
+        st_prev = _parse_res(h.rreturn("scrub status"))
+        target_tick = int(round(float(st_prev["current_time"])))
+        hits_before = int(st_prev["premat_cache_hits"])
+        assert int(st_prev["premat_cached_tick"]) == target_tick, (
+            f"Background pre-materialization did not warm target tick {target_tick}: {st_prev}"
+        )
+
+        res_c = h.rreturn("scrub commit")
+        assert "committed" in str(res_c).lower(), res_c
+
+        st_after = _parse_res(h.rreturn("scrub status"))
+        assert int(st_after["premat_cache_hits"]) >= hits_before + 1, (
+            f"Commit did not hit pre-materialized cache: before={hits_before}, after={st_after}"
+        )
+
+        p_after = h.state().get("player", {})
+        assert not p_after.get("sprinting", False), f"Unexpected sprinting after commit: {p_after}"
+        assert float(p_after.get("fov_modifier", 1.0)) > 1.12, (
+            f"Legitimate Speed III FOV was slammed to 1.0 on scrub commit: {p_after}"
+        )
+        assert "air" in str(h.block(2, 65, 0)).lower(), f"Block did not roll back: {h.block(2, 65, 0)}"
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("effect clear @s")
+        h.command("setblock 2 65 0 minecraft:air")
+        h.command("gamemode creative @s")
+        h.rreturn("scrub off")
+        h.wait(2)

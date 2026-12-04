@@ -1061,6 +1061,7 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
                 (total, last.0, last.1)
             });
             let (tape_frames, tape_voices, tape_rms, tape_dir) = scrub_audio_tape_telemetry();
+            let (premat_cached_tick, premat_cache_hits) = scrub_premat_telemetry();
             let fov = game.view.fov_modifier;
             let walk_dist = game.avatar.walk_dist;
             let day_time = game.world.day_time;
@@ -1086,14 +1087,14 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
             let has_title = game.titles.time > 0 || game.titles.overlay_time > 0;
             if let Some((curr, min_t, max_t)) = get_scrub_info() {
                 format!(
-                    r#"{{"enabled":{},"active":true,"current_time":{:.2},"min_tick":{},"anchor_tick":{},"playback_speed":{:.2},"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"audio_tape_frames":{},"audio_tape_voices":{},"audio_tape_rms":{:.4},"audio_tape_dir":{},"last_sound_vol":{:.2},"last_sound_pitch":{:.2},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
-                    enabled, curr, min_t, max_t, playback_speed, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, tape_frames, tape_voices, tape_rms, tape_dir, last_sound_vol, last_sound_pitch, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
+                    r#"{{"enabled":{},"active":true,"current_time":{:.2},"min_tick":{},"anchor_tick":{},"playback_speed":{:.2},"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"audio_tape_frames":{},"audio_tape_voices":{},"audio_tape_rms":{:.4},"audio_tape_dir":{},"last_sound_vol":{:.2},"last_sound_pitch":{:.2},"premat_cached_tick":{},"premat_cache_hits":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
+                    enabled, curr, min_t, max_t, playback_speed, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, tape_frames, tape_voices, tape_rms, tape_dir, last_sound_vol, last_sound_pitch, premat_cached_tick, premat_cache_hits, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
                 )
             } else {
                 let range = with_scrub_ring(|r| r.time_range()).unwrap_or((0, 0));
                 format!(
-                    r#"{{"enabled":{},"active":false,"min_tick":{},"max_tick":{},"playback_speed":0.00,"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"audio_tape_frames":{},"audio_tape_voices":{},"audio_tape_rms":{:.4},"audio_tape_dir":{},"last_sound_vol":{:.2},"last_sound_pitch":{:.2},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
-                    enabled, range.0, range.1, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, tape_frames, tape_voices, tape_rms, tape_dir, last_sound_vol, last_sound_pitch, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
+                    r#"{{"enabled":{},"active":false,"min_tick":{},"max_tick":{},"playback_speed":0.00,"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"audio_tape_frames":{},"audio_tape_voices":{},"audio_tape_rms":{:.4},"audio_tape_dir":{},"last_sound_vol":{:.2},"last_sound_pitch":{:.2},"premat_cached_tick":{},"premat_cache_hits":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
+                    enabled, range.0, range.1, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, tape_frames, tape_voices, tape_rms, tape_dir, last_sound_vol, last_sound_pitch, premat_cached_tick, premat_cache_hits, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
                 )
             }
         }

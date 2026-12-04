@@ -403,13 +403,21 @@ fn restore_anchor_client_state(game: &mut Game<'_>, anchor: AnchorClientState) {
     invalidate_preview_particle_cache();
 }
 
+const SCRUB_SPEED_STEPS: &[f64] = &[
+    -4.0, -2.0, -1.0, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0, 2.0, 4.0,
+];
+
 pub struct ScrubSession {
     pub active: bool,
     pub anchor_tick: i64,
     pub min_tick: i64,
     pub current_time: f64,
     pub target_time: f64,
+    pub prev_applied_time: f64,
+    pub playback_speed: f64,
+    pub last_frame_time: Option<Instant>,
     pub last_scroll_time: Option<Instant>,
+    pub scroll_velocity: f64,
     pub jog_accel: f64,
     pub start_time: Option<Instant>,
     pub applied_block_tick: i64,
@@ -425,7 +433,11 @@ impl Default for ScrubSession {
             min_tick: 0,
             current_time: 0.0,
             target_time: 0.0,
+            prev_applied_time: 0.0,
+            playback_speed: 0.0,
+            last_frame_time: None,
             last_scroll_time: None,
+            scroll_velocity: 0.0,
             jog_accel: 1.0,
             start_time: None,
             applied_block_tick: 0,
@@ -473,6 +485,105 @@ pub fn get_scrub_info() -> Option<(f64, i64, i64)> {
     Some((s.current_time, s.min_tick, s.anchor_tick))
 }
 
+pub fn get_scrub_playback_speed() -> f64 {
+    session_lock()
+        .lock()
+        .ok()
+        .filter(|s| s.active)
+        .map_or(0.0, |s| s.playback_speed)
+}
+
+pub fn set_scrub_playback_speed(speed: f64) {
+    let mut s = match session_lock().lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    if !s.active {
+        return;
+    }
+    let clamped = if speed.is_finite() {
+        speed.clamp(-8.0, 8.0)
+    } else {
+        0.0
+    };
+    s.playback_speed = if clamped.abs() < 1e-4 { 0.0 } else { clamped };
+    s.target_time = s.current_time;
+    s.last_frame_time = Some(Instant::now());
+}
+
+pub fn toggle_scrub_playback() {
+    let mut s = match session_lock().lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    if !s.active {
+        return;
+    }
+    if s.playback_speed.abs() > 1e-4 {
+        s.playback_speed = 0.0;
+    } else if s.current_time <= s.min_tick as f64 + 0.05 {
+        s.playback_speed = 1.0;
+    } else {
+        s.playback_speed = -1.0;
+    }
+    s.target_time = s.current_time;
+    s.last_frame_time = Some(Instant::now());
+}
+
+pub fn scrub_jkl_action(dir: i32) {
+    let mut s = match session_lock().lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    if !s.active {
+        return;
+    }
+    s.playback_speed = match dir {
+        d if d < 0 => {
+            if s.playback_speed >= -0.05 {
+                -1.0
+            } else if s.playback_speed > -1.5 {
+                -2.0
+            } else {
+                -4.0
+            }
+        }
+        d if d > 0 => {
+            if s.playback_speed <= 0.05 {
+                1.0
+            } else if s.playback_speed < 1.5 {
+                2.0
+            } else {
+                4.0
+            }
+        }
+        _ => 0.0,
+    };
+    s.target_time = s.current_time;
+    s.last_frame_time = Some(Instant::now());
+}
+
+pub fn step_scrub_playback_speed(delta: i32) {
+    let mut s = match session_lock().lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    if !s.active {
+        return;
+    }
+    let cur = s.playback_speed;
+    let idx = SCRUB_SPEED_STEPS
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (*a - cur).abs().total_cmp(&(*b - cur).abs()))
+        .map_or(5, |(i, _)| i);
+    let next_idx = (idx as isize + delta as isize).clamp(0, (SCRUB_SPEED_STEPS.len() - 1) as isize)
+        as usize;
+    s.playback_speed = SCRUB_SPEED_STEPS[next_idx];
+    s.target_time = s.current_time;
+    s.last_frame_time = Some(Instant::now());
+}
+
 pub fn step_scrub_ticks(ticks: f64) {
     let mut s = match session_lock().lock() {
         Ok(guard) => guard,
@@ -481,6 +592,7 @@ pub fn step_scrub_ticks(ticks: f64) {
     if !s.active {
         return;
     }
+    s.playback_speed = 0.0;
     s.target_time = (s.target_time + ticks).clamp(s.min_tick as f64, s.anchor_tick as f64);
 }
 
@@ -492,6 +604,7 @@ pub fn set_scrub_target_fraction(frac: f64, snap_now: bool) {
     if !s.active {
         return;
     }
+    s.playback_speed = 0.0;
     let span = (s.anchor_tick - s.min_tick).max(1) as f64;
     let target = (s.min_tick as f64 + span * frac.clamp(0.0, 1.0))
         .clamp(s.min_tick as f64, s.anchor_tick as f64);
@@ -644,7 +757,11 @@ pub fn start_scrub(game: &mut Game<'_>) {
     s.min_tick = min_tick.min(s.anchor_tick);
     s.current_time = s.anchor_tick as f64;
     s.target_time = s.current_time;
+    s.prev_applied_time = s.current_time;
+    s.playback_speed = 0.0;
+    s.last_frame_time = Some(Instant::now());
     s.last_scroll_time = None;
+    s.scroll_velocity = 0.0;
     s.jog_accel = 1.0;
     s.start_time = Some(Instant::now());
     s.applied_block_tick = client_max_tick.unwrap_or(s.anchor_tick).max(s.anchor_tick);
@@ -703,17 +820,15 @@ pub fn apply_scrub_wheel_delta(wheel_y: f64) -> bool {
         return true;
     }
 
+    s.playback_speed = 0.0;
     let now = Instant::now();
-    if let Some(prev) = s.last_scroll_time {
-        let dt_ms = now.duration_since(prev).as_millis();
-        if dt_ms < 60 {
-            s.jog_accel = (s.jog_accel + 0.8).min(20.0);
-        } else if dt_ms > 200 {
-            s.jog_accel = 1.0;
-        }
-    } else {
-        s.jog_accel = 1.0;
-    }
+    let dt_sec = s
+        .last_scroll_time
+        .map_or(0.25, |prev| now.duration_since(prev).as_secs_f64().clamp(0.001, 1.0));
+    s.scroll_velocity = (s.scroll_velocity * (-6.5 * dt_sec).exp()
+        + wheel_y.abs().min(3.0) * 0.65)
+        .min(15.0);
+    s.jog_accel = (1.0 + s.scroll_velocity).clamp(1.0, 16.0);
     s.last_scroll_time = Some(now);
 
     let step = wheel_y * s.jog_accel * scrub_wheel_sens_factor();
@@ -733,7 +848,9 @@ pub fn apply_scrub_step_command(delta: f64) -> bool {
     if !s.active {
         return false;
     }
+    s.playback_speed = 0.0;
     s.last_scroll_time = None;
+    s.scroll_velocity = 0.0;
     s.jog_accel = 1.0;
     if delta.abs() <= 1e-6 {
         return true;
@@ -775,6 +892,9 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
                 cancel_scrub(game);
                 return;
             }
+            ScrubHudAction::Reverse => scrub_jkl_action(-1),
+            ScrubHudAction::TogglePlay => toggle_scrub_playback(),
+            ScrubHudAction::Forward => scrub_jkl_action(1),
         }
     }
     let mut s = match session_lock().lock() {
@@ -785,17 +905,53 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
         return;
     }
 
-    let diff = s.target_time - s.current_time;
-    if diff.abs() > 1e-3 {
-        s.current_time += diff * 0.35;
+    let now = Instant::now();
+    let dt_sec = s
+        .last_frame_time
+        .map_or(0.0, |prev| now.duration_since(prev).as_secs_f64().clamp(0.0, 0.1));
+    s.last_frame_time = Some(now);
+    if dt_sec > 0.0 && s.scroll_velocity > 0.0 {
+        s.scroll_velocity *= (-8.0 * dt_sec).exp();
+        if s.scroll_velocity < 0.01 {
+            s.scroll_velocity = 0.0;
+        }
+        s.jog_accel = (1.0 + s.scroll_velocity).clamp(1.0, 16.0);
+    }
+
+    let min_f = s.min_tick as f64;
+    let max_f = s.anchor_tick as f64;
+    if s.playback_speed.abs() > 1e-4 {
+        let next = (s.target_time + s.playback_speed * 20.0 * dt_sec).clamp(min_f, max_f);
+        s.target_time = next;
+        s.current_time = next;
+        if (s.playback_speed < 0.0 && next <= min_f + 1e-6)
+            || (s.playback_speed > 0.0 && next >= max_f - 1e-6)
+        {
+            s.playback_speed = 0.0;
+        }
     } else {
-        s.current_time = s.target_time;
+        let diff = s.target_time - s.current_time;
+        if diff.abs() > 1e-3 {
+            let blend = if dt_sec > 1e-6 {
+                1.0 - (-22.0 * dt_sec).exp()
+            } else {
+                0.35
+            };
+            s.current_time += diff * blend;
+        } else {
+            s.current_time = s.target_time;
+        }
     }
 
     let target_t = s.current_time;
+    s.prev_applied_time = target_t;
     let old_applied = s.applied_block_tick;
     let new_applied = target_t.round() as i64;
-    let accel = s.jog_accel;
+    let accel = if s.playback_speed.abs() > 1e-4 {
+        s.playback_speed.abs()
+    } else {
+        s.jog_accel
+    };
     s.applied_block_tick = new_applied;
     drop(s);
 
@@ -865,6 +1021,9 @@ pub fn commit_scrub(game: &mut Game<'_>) {
     let srv_was_frozen = s.server_was_frozen_before_scrub;
     s.active = false;
     s.start_time = None;
+    s.playback_speed = 0.0;
+    s.last_frame_time = None;
+    s.scroll_velocity = 0.0;
     s.jog_accel = 1.0;
     s.applied_block_tick = final_tick;
     drop(s);
@@ -1121,6 +1280,10 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
     s.active = false;
     SCRUB_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
     s.start_time = None;
+    s.playback_speed = 0.0;
+    s.last_frame_time = None;
+    s.scroll_velocity = 0.0;
+    s.jog_accel = 1.0;
     s.current_time = anchor as f64;
     s.target_time = anchor as f64;
     s.applied_block_tick = anchor;

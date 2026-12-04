@@ -1,7 +1,6 @@
 use super::super::{game_mode::mode_from_id, Game};
 use super::rrtl::{MobPoseRecord, ParticleTickState};
 use super::scrub::ensure_scrub_pointer_free;
-use super::scrub_audio::play_scrub_sounds;
 use super::scrub_hud::set_scrub_virtual_cursor;
 use super::scrub_spline::{spline_angle_f32, spline_clamped_f32, spline_pos3};
 use super::scrub_visual_fx::{
@@ -1773,50 +1772,5 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
             })
             .unwrap_or([0, 64, 0]);
         game.world.mark_nearby_dirty_immediate(cam_block, 768.0, 256);
-    }
-}
-
-pub fn apply_timeline_sounds_to_game(
-    game: &Game<'_>,
-    from_tick: i64,
-    to_tick: i64,
-    jog_accel: f64,
-) {
-    if from_tick == to_tick {
-        return;
-    }
-
-    let mut sounds_to_play = Vec::new();
-    with_scrub_ring(|ring| {
-        if ring.frames.is_empty() {
-            return;
-        }
-        if to_tick < from_tick {
-            for frame in ring.frames.iter().rev() {
-                if frame.game_time <= to_tick {
-                    break;
-                }
-                if frame.game_time <= from_tick {
-                    for s in frame.sounds.iter().rev() {
-                        sounds_to_play.push((s.clone(), true));
-                    }
-                }
-            }
-        } else {
-            for frame in ring.frames.iter() {
-                if frame.game_time > to_tick {
-                    break;
-                }
-                if frame.game_time > from_tick {
-                    for s in frame.sounds.iter() {
-                        sounds_to_play.push((s.clone(), false));
-                    }
-                }
-            }
-        }
-    });
-
-    if !sounds_to_play.is_empty() {
-        play_scrub_sounds(game, sounds_to_play, to_tick, jog_accel);
     }
 }

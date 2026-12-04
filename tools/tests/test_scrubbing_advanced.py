@@ -1833,3 +1833,68 @@ def test_146_scrub_visual_fx_eye_height_effects_and_titles(h):
         h.command("gamemode creative @s")
         h.rreturn("scrub off")
         h.wait(2)
+
+
+def test_147_scrub_streaming_audio_tape(h):
+    """Verify streaming tape-scrub audio captures volume/pitch, streams reverse & forward PCM, and silences immediately on pause."""
+    _setup_scrub(h)
+    try:
+        h.command("fill -2 64 -2 2 64 2 minecraft:stone")
+        h.command("fill -2 65 -2 2 69 2 minecraft:air")
+        h.command("tp @s 0.5 65.0 0.5 0 0")
+        h.wait(6)
+
+        # Trigger a loud, sustained positional sound with explicit non-default volume & pitch.
+        h.command("execute at @s run playsound minecraft:block.bell.use master @s ~ ~ ~ 0.8 1.4")
+        # Wait ~20 ticks so the OGG finishes decoding on the worker thread while still inside the bell's decay.
+        h.wait(20)
+
+        st_rec = _parse_res(h.rreturn("scrub status"))
+        assert int(st_rec["sounds"]) >= 1, f"Expected captured sounds >= 1: {st_rec}"
+        assert float(st_rec["last_sound_pitch"]) > 1.2, (
+            f"Expected captured sound pitch > 1.2 (real pitch, not hardcoded 1.0): {st_rec}"
+        )
+        assert float(st_rec["last_sound_vol"]) > 0.2, f"Expected positive captured volume: {st_rec}"
+
+        res_s = h.rreturn("scrub start")
+        assert "started" in str(res_s).lower(), res_s
+
+        # Continuous reverse playback through the bell tail must stream non-zero PCM samples.
+        h.rreturn("scrub play -1.0")
+        h.wait(6)
+        st_rev = _parse_res(h.rreturn("scrub status"))
+        assert int(st_rev["audio_tape_frames"]) >= 2, f"Expected reverse tape audio frames >= 2: {st_rev}"
+        assert int(st_rev["audio_tape_voices"]) >= 1, f"Expected active tape voice during reverse play: {st_rev}"
+        assert float(st_rev["audio_tape_rms"]) > 0.0005, f"Expected non-zero tape RMS during reverse play: {st_rev}"
+        assert int(st_rev["audio_tape_dir"]) == -1, f"Expected audio_tape_dir == -1 during reverse play: {st_rev}"
+
+        # Pausing must immediately drop active voices and RMS to 0 (after fade-out tail).
+        h.rreturn("scrub pause")
+        h.wait(3)
+        st_pause = _parse_res(h.rreturn("scrub status"))
+        assert int(st_pause["audio_tape_voices"]) == 0, f"Tape voices did not silence on pause: {st_pause}"
+        assert float(st_pause["audio_tape_rms"]) == 0.0, f"Tape RMS did not drop to 0 on pause: {st_pause}"
+        assert int(st_pause["audio_tape_dir"]) == 0, f"Tape direction not 0 on pause: {st_pause}"
+
+        # Playing forward through the same sound must stream forward PCM samples.
+        h.rreturn("scrub play 1.0")
+        h.wait(5)
+        st_fwd = _parse_res(h.rreturn("scrub status"))
+        assert int(st_fwd["audio_tape_frames"]) > int(st_rev["audio_tape_frames"]), (
+            f"Expected additional tape frames during forward play: rev={st_rev}, fwd={st_fwd}"
+        )
+        assert int(st_fwd["audio_tape_voices"]) >= 1, f"Expected active tape voice during forward play: {st_fwd}"
+        assert float(st_fwd["audio_tape_rms"]) > 0.0005, f"Expected non-zero tape RMS during forward play: {st_fwd}"
+        assert int(st_fwd["audio_tape_dir"]) == 1, f"Expected audio_tape_dir == 1 during forward play: {st_fwd}"
+
+        h.rreturn("scrub cancel")
+        h.wait(2)
+        st_done = _parse_res(h.rreturn("scrub status"))
+        assert int(st_done["audio_tape_voices"]) == 0, f"Tape voices remained after cancel: {st_done}"
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.rreturn("scrub off")
+        h.wait(2)

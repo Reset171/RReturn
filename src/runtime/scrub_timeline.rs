@@ -3,7 +3,7 @@ use super::super::{
     commands::OtherEntity,
     dragon::Crystal,
 };
-use super::scrub_audio::prewarm_reverse_sound;
+use super::scrub_audio::resolve_and_prewarm_sound;
 use super::scrub_visual_fx::{capture_client_visual_fx, visual_fx_eq, ClientVisualFxSnapshot};
 use super::scrub_perf::*;
 use super::snapshots::{
@@ -132,8 +132,13 @@ pub struct SpawnerSpinRecord {
 #[derive(Clone, Debug)]
 pub struct SoundRecord {
     pub identifier: String,
+    pub sound_key: Option<String>,
     pub position: [f64; 3],
     pub relative: bool,
+    pub volume: f32,
+    pub pitch: f32,
+    pub attenuation_distance: i32,
+    pub looping: bool,
 }
 
 #[derive(Clone)]
@@ -511,6 +516,8 @@ pub struct ScrubHistoryRing {
     pub dim_visuals: HashMap<Dim, ClientDimVisualState>,
     pub dim_snapshot_ticks: HashMap<Dim, i64>,
     pub carried_sounds: Vec<SoundRecord>,
+    pub sound_rng_seq: u64,
+    pub max_sound_lookback_ticks: i64,
     pub entity_pool: PreviewEntityPool,
     pub particle_templates: Vec<Particle>,
     pub prev_particle_positions:
@@ -700,6 +707,8 @@ impl ScrubHistoryRing {
             dim_visuals: HashMap::new(),
             dim_snapshot_ticks: HashMap::new(),
             carried_sounds: Vec::new(),
+            sound_rng_seq: 1,
+            max_sound_lookback_ticks: 300,
             entity_pool: PreviewEntityPool::default(),
             particle_templates: Vec::new(),
             prev_particle_positions: Vec::new(),
@@ -748,6 +757,8 @@ impl ScrubHistoryRing {
         self.dim_visuals.clear();
         self.dim_snapshot_ticks.clear();
         self.carried_sounds.clear();
+        self.sound_rng_seq = 1;
+        self.max_sound_lookback_ticks = 300;
         self.entity_pool.clear();
         self.particle_templates.clear();
         self.prev_particle_positions.clear();
@@ -1930,11 +1941,30 @@ impl ScrubHistoryRing {
             } else {
                 format!("minecraft:{}", sound.event)
             };
-            prewarm_reverse_sound(game, &norm);
+            if norm.starts_with("minecraft:music.") {
+                continue;
+            }
+            self.sound_rng_seq = self.sound_rng_seq.wrapping_add(1);
+            let seed = (game.world.game_time as u64)
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(self.sound_rng_seq.wrapping_mul(1_442_695_040_888_963_407));
+            let resolved = resolve_and_prewarm_sound(game, &norm, seed);
+            let (sound_key, def_vol, def_pitch, atten_dist) = match resolved {
+                Some((k, v, p, a)) => (Some(k), v, p, a),
+                None => (None, 1.0, 1.0, 16),
+            };
+            if norm.starts_with("minecraft:music_disc.") {
+                self.max_sound_lookback_ticks = self.max_sound_lookback_ticks.max(4800);
+            }
             sounds.push(SoundRecord {
                 identifier: norm,
+                sound_key,
                 position: sound.position,
                 relative: false,
+                volume: (sound.volume * def_vol).clamp(0.0, 4.0),
+                pitch: (sound.pitch * def_pitch).clamp(0.5, 2.0),
+                attenuation_distance: atten_dist,
+                looping: false,
             });
         }
         let notifications = std::mem::take(&mut game.audio.engine.notifications);
@@ -1944,12 +1974,31 @@ impl ScrubHistoryRing {
             } else {
                 format!("minecraft:{}", notif.identifier)
             };
+            if norm.starts_with("minecraft:music.") {
+                continue;
+            }
             if !sounds.iter().any(|s| s.identifier == norm) {
-                prewarm_reverse_sound(game, &norm);
+                self.sound_rng_seq = self.sound_rng_seq.wrapping_add(1);
+                let seed = (game.world.game_time as u64)
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(self.sound_rng_seq.wrapping_mul(1_442_695_040_888_963_407));
+                let resolved = resolve_and_prewarm_sound(game, &norm, seed);
+                let (sound_key, def_vol, def_pitch, atten_dist) = match resolved {
+                    Some((k, v, p, a)) => (Some(k), v, p, a),
+                    None => (None, 1.0, 1.0, 16),
+                };
+                if norm.starts_with("minecraft:music_disc.") {
+                    self.max_sound_lookback_ticks = self.max_sound_lookback_ticks.max(4800);
+                }
                 sounds.push(SoundRecord {
                     identifier: norm,
+                    sound_key,
                     position: notif.position,
                     relative: notif.relative,
+                    volume: def_vol.clamp(0.0, 4.0),
+                    pitch: def_pitch.clamp(0.5, 2.0),
+                    attenuation_distance: atten_dist,
+                    looping: notif.looping,
                 });
             }
         }

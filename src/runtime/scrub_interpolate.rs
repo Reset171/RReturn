@@ -21,7 +21,7 @@ use horizon_client::{
 };
 use horizon_core::geometry::Vec3;
 use horizon_world::registry::BlockStateId;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -29,10 +29,21 @@ thread_local! {
     static LAST_PREVIEW_UI: RefCell<Option<Arc<ClientUiSnapshot>>> = const { RefCell::new(None) };
     static LAST_PREVIEW_BES: RefCell<Option<Arc<Vec<((i32, i32, i32), BlockEntity)>>>> = const { RefCell::new(None) };
     static PREVIEW_TEMP_CHUNKS: RefCell<HashSet<(i32, i32)>> = RefCell::new(HashSet::new());
+    static LAST_APPLIED_PREVIEW_STATE: Cell<Option<(Dim, u64, f32)>> = const { Cell::new(None) };
+    static LAST_STATIC_ENT_PTRS: Cell<(usize, usize, usize, usize)> = const { Cell::new((0, 0, 0, 0)) };
+    static PREVIEW_CACHE_HITS: Cell<u64> = const { Cell::new(0) };
 }
 
 pub fn preview_temp_chunks_count() -> usize {
     PREVIEW_TEMP_CHUNKS.with(|c| c.borrow().len())
+}
+
+pub fn scrub_preview_cache_hits() -> u64 {
+    PREVIEW_CACHE_HITS.with(|c| c.get())
+}
+
+pub fn reset_scrub_preview_cache_hits() {
+    PREVIEW_CACHE_HITS.with(|c| c.set(0));
 }
 
 pub fn clear_preview_temp_chunks(game: &mut Game<'_>) {
@@ -46,6 +57,8 @@ pub fn reset_scrub_ui_preview_cache() {
     LAST_PREVIEW_UI.with(|c| *c.borrow_mut() = None);
     LAST_PREVIEW_BES.with(|c| *c.borrow_mut() = None);
     PREVIEW_TEMP_CHUNKS.with(|c| c.borrow_mut().clear());
+    LAST_APPLIED_PREVIEW_STATE.with(|c| c.set(None));
+    LAST_STATIC_ENT_PTRS.with(|c| c.set((0, 0, 0, 0)));
     reset_chat_restore_cache();
 }
 
@@ -280,6 +293,7 @@ fn interpolate_entity_poses_spline(
                     },
                     extra_i32: lerp_f32(l.extra_i32 as f32, r.extra_i32 as f32, alpha).round()
                         as i32,
+                    extra_u16: if alpha > 0.5 { r.extra_u16 } else { l.extra_u16 },
                 },
             );
         } else if alpha <= 0.5 {
@@ -350,6 +364,16 @@ struct NeighborSplineData {
 }
 
 pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
+    let target_bits = target_time.to_bits();
+    if let Some((cached_dim, cached_bits, cached_alpha)) = LAST_APPLIED_PREVIEW_STATE.with(|c| c.get())
+        && cached_dim == game.dim
+        && cached_bits == target_bits
+    {
+        game.extras.frame_partial_ticks = Some((cached_alpha, cached_alpha));
+        PREVIEW_CACHE_HITS.with(|c| c.set(c.get().saturating_add(1)));
+        return;
+    }
+
     let Some((
         left_frame,
         right_frame,
@@ -773,8 +797,8 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
                 && let Some(rm) = right_mobs_by_id.get(id)
                 && lm.template_idx != rm.template_idx
                 && let (Some(lt), Some(rt)) = (
-                    ring.entity_pool.mob_templates.get(lm.template_idx as usize),
-                    ring.entity_pool.mob_templates.get(rm.template_idx as usize),
+                    ring.entity_pool.get_mob_template(lm.template_idx),
+                    ring.entity_pool.get_mob_template(rm.template_idx),
                 )
                 && !Arc::ptr_eq(&lt.kind, &rt.kind)
                 && lt.kind.id != rt.kind.id
@@ -790,7 +814,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
                 mobs_structure_changed = true;
                 return false;
             };
-            let Some(tpl) = ring.entity_pool.mob_templates.get(pose.template_idx as usize) else {
+            let Some(tpl) = ring.entity_pool.get_mob_template(pose.template_idx) else {
                 mobs_structure_changed = true;
                 return false;
             };
@@ -807,7 +831,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         });
         for (&id, pose) in &interpolated_mobs {
             if !present_mobs.contains(&id)
-                && let Some(tpl) = ring.entity_pool.mob_templates.get(pose.template_idx as usize)
+                && let Some(tpl) = ring.entity_pool.get_mob_template(pose.template_idx)
             {
                 let mut resurrected = tpl.clone();
                 resurrected.removed = false;
@@ -848,6 +872,9 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
             item.previous = item.position;
             item.velocity = Vec3::ZERO;
             item.ticks = pose.extra_i32.max(0) as u32;
+            if pose.extra_u16 > 0 {
+                item.stack.count = u32::from(pose.extra_u16);
+            }
             true
         } else {
             false
@@ -863,6 +890,9 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
                 d.previous = d.position;
                 d.velocity = Vec3::ZERO;
                 d.ticks = pose.extra_i32.max(0) as u32;
+                if pose.extra_u16 > 0 {
+                    d.stack.count = u32::from(pose.extra_u16);
+                }
                 game.dropped.push(d);
             }
         }
@@ -883,6 +913,9 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
             orb.previous = orb.position;
             orb.velocity = Vec3::ZERO;
             orb.ticks = pose.extra_i32.max(0) as u32;
+            if pose.extra_u16 > 0 {
+                orb.value = i32::from(pose.extra_u16);
+            }
             true
         } else {
             false
@@ -898,6 +931,9 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
                 o.previous = o.position;
                 o.velocity = Vec3::ZERO;
                 o.ticks = pose.extra_i32.max(0) as u32;
+                if pose.extra_u16 > 0 {
+                    o.value = i32::from(pose.extra_u16);
+                }
                 game.orbs.push(o);
             }
         }
@@ -945,10 +981,22 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         next_nb.as_ref().map_or(empty_ents, |n| &n.falling),
         alpha,
     );
-    game.falling.clear();
+    let mut present_falling = HashSet::new();
+    game.falling.retain(|f| interp_falling.contains_key(&f.id));
+    game.falling.for_each_mut(|f| {
+        if let Some(pose) = interp_falling.get(&f.id) {
+            present_falling.insert(f.id);
+            f.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
+            f.previous = f.position;
+            f.velocity = Vec3::ZERO;
+            f.age = pose.extra_i32;
+        }
+    });
     with_scrub_ring(|ring| {
         for (&id, pose) in &interp_falling {
-            if let Some(template) = ring.entity_pool.falling.get(&id) {
+            if !present_falling.contains(&id)
+                && let Some(template) = ring.entity_pool.falling.get(&id)
+            {
                 let mut f = template.clone();
                 f.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
                 f.previous = f.position;
@@ -966,10 +1014,24 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         next_nb.as_ref().map_or(empty_ents, |n| &n.boats),
         alpha,
     );
-    game.boats.clear();
+    let mut present_boats = HashSet::new();
+    game.boats.retain(|b| interp_boats.contains_key(&b.id));
+    game.boats.for_each_mut(|b| {
+        if let Some(pose) = interp_boats.get(&b.id) {
+            present_boats.insert(b.id);
+            b.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
+            b.previous = b.position;
+            b.velocity = Vec3::ZERO;
+            b.yaw = pose.yaw;
+            b.previous_yaw = pose.yaw;
+            b.hurt_time = pose.extra_i32;
+        }
+    });
     with_scrub_ring(|ring| {
         for (&id, pose) in &interp_boats {
-            if let Some(template) = ring.entity_pool.boats.get(&id) {
+            if !present_boats.contains(&id)
+                && let Some(template) = ring.entity_pool.boats.get(&id)
+            {
                 let mut b = template.clone();
                 b.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
                 b.previous = b.position;
@@ -989,10 +1051,26 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         next_nb.as_ref().map_or(empty_ents, |n| &n.carts),
         alpha,
     );
-    game.carts.clear();
+    let mut present_carts = HashSet::new();
+    game.carts.retain(|c| interp_carts.contains_key(&c.id));
+    game.carts.for_each_mut(|c| {
+        if let Some(pose) = interp_carts.get(&c.id) {
+            present_carts.insert(c.id);
+            c.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
+            c.previous = c.position;
+            c.velocity = Vec3::ZERO;
+            c.yaw = pose.yaw;
+            c.previous_yaw = pose.yaw;
+            c.pitch = pose.pitch;
+            c.previous_pitch = pose.pitch;
+            c.hurt_time = pose.extra_i32;
+        }
+    });
     with_scrub_ring(|ring| {
         for (&id, pose) in &interp_carts {
-            if let Some(template) = ring.entity_pool.carts.get(&id) {
+            if !present_carts.contains(&id)
+                && let Some(template) = ring.entity_pool.carts.get(&id)
+            {
                 let mut c = template.clone();
                 c.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
                 c.previous = c.position;
@@ -1014,10 +1092,28 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         next_nb.as_ref().map_or(empty_ents, |n| &n.projectiles),
         alpha,
     );
-    game.creatures.projectiles.clear();
+    let mut present_proj = HashSet::new();
+    game.creatures
+        .projectiles
+        .retain(|p| interp_proj.contains_key(&p.id));
+    game.creatures.projectiles.for_each_mut(|p| {
+        if let Some(pose) = interp_proj.get(&p.id) {
+            present_proj.insert(p.id);
+            p.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
+            p.previous = p.position;
+            p.velocity = Vec3::ZERO;
+            p.yaw = pose.yaw;
+            p.previous_yaw = pose.yaw;
+            p.pitch = pose.pitch;
+            p.previous_pitch = pose.pitch;
+            p.age = pose.extra_i32.max(0) as u32;
+        }
+    });
     with_scrub_ring(|ring| {
         for (&id, pose) in &interp_proj {
-            if let Some(template) = ring.entity_pool.projectiles.get(&id) {
+            if !present_proj.contains(&id)
+                && let Some(template) = ring.entity_pool.projectiles.get(&id)
+            {
                 let mut p = template.clone();
                 p.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
                 p.previous = p.position;
@@ -1039,26 +1135,43 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         next_nb.as_ref().map_or(empty_ents, |n| &n.tridents),
         alpha,
     );
-    let registry = game.pack.assets.registry;
-    game.tridents.clear();
-    with_scrub_ring(|ring| {
-        for (&id, pose) in &interp_tridents {
-            if let Some(ts) = ring.entity_pool.tridents.get(&id)
-                && let Some(n) = horizon_client::entity_nbt::trident_from_nbt(&ts.nbt)
-            {
-                let mut tr =
-                    horizon_gameplay::trident::ThrownTrident::from_nbt(n, &ts.nbt, registry);
-                tr.id = id;
-                tr.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
-                tr.previous = tr.position;
-                tr.velocity = Vec3::ZERO;
-                tr.yaw = pose.yaw;
-                tr.pitch = pose.pitch;
-                tr.in_ground_time = pose.extra_i32;
-                game.tridents.push(tr);
-            }
+    let mut present_tridents = HashSet::new();
+    game.tridents.retain_mut(|tr| {
+        if let Some(pose) = interp_tridents.get(&tr.id) {
+            present_tridents.insert(tr.id);
+            tr.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
+            tr.previous = tr.position;
+            tr.velocity = Vec3::ZERO;
+            tr.yaw = pose.yaw;
+            tr.pitch = pose.pitch;
+            tr.in_ground_time = pose.extra_i32;
+            true
+        } else {
+            false
         }
     });
+    if present_tridents.len() < interp_tridents.len() {
+        let registry = game.pack.assets.registry;
+        with_scrub_ring(|ring| {
+            for (&id, pose) in &interp_tridents {
+                if !present_tridents.contains(&id)
+                    && let Some(ts) = ring.entity_pool.tridents.get(&id)
+                    && let Some(n) = horizon_client::entity_nbt::trident_from_nbt(&ts.nbt)
+                {
+                    let mut tr =
+                        horizon_gameplay::trident::ThrownTrident::from_nbt(n, &ts.nbt, registry);
+                    tr.id = id;
+                    tr.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
+                    tr.previous = tr.position;
+                    tr.velocity = Vec3::ZERO;
+                    tr.yaw = pose.yaw;
+                    tr.pitch = pose.pitch;
+                    tr.in_ground_time = pose.extra_i32;
+                    game.tridents.push(tr);
+                }
+            }
+        });
+    }
 
     let interp_rockets = interpolate_entity_poses_spline(
         prev_nb.as_ref().map_or(empty_ents, |p| &p.rockets),
@@ -1067,24 +1180,40 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         next_nb.as_ref().map_or(empty_ents, |n| &n.rockets),
         alpha,
     );
-    game.rockets.clear();
-    with_scrub_ring(|ring| {
-        for (&id, pose) in &interp_rockets {
-            if let Some(rs) = ring.entity_pool.rockets.get(&id)
-                && let Some(rn) =
-                    horizon_client::entity_nbt::firework_rocket_from_nbt(&rs.nbt, None)
-            {
-                let mut r = horizon_gameplay::fireworks::Rocket::from_nbt(rn);
-                r.id = id;
-                r.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
-                r.previous = r.position;
-                r.velocity = Vec3::ZERO;
-                r.rotation = [pose.yaw, pose.pitch];
-                r.life = pose.extra_i32;
-                game.rockets.push(r);
-            }
+    let mut present_rockets = HashSet::new();
+    game.rockets.retain_mut(|r| {
+        if let Some(pose) = interp_rockets.get(&r.id) {
+            present_rockets.insert(r.id);
+            r.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
+            r.previous = r.position;
+            r.velocity = Vec3::ZERO;
+            r.rotation = [pose.yaw, pose.pitch];
+            r.life = pose.extra_i32;
+            true
+        } else {
+            false
         }
     });
+    if present_rockets.len() < interp_rockets.len() {
+        with_scrub_ring(|ring| {
+            for (&id, pose) in &interp_rockets {
+                if !present_rockets.contains(&id)
+                    && let Some(rs) = ring.entity_pool.rockets.get(&id)
+                    && let Some(rn) =
+                        horizon_client::entity_nbt::firework_rocket_from_nbt(&rs.nbt, None)
+                {
+                    let mut r = horizon_gameplay::fireworks::Rocket::from_nbt(rn);
+                    r.id = id;
+                    r.position = Vec3::new(pose.pos[0], pose.pos[1], pose.pos[2]);
+                    r.previous = r.position;
+                    r.velocity = Vec3::ZERO;
+                    r.rotation = [pose.yaw, pose.pitch];
+                    r.life = pose.extra_i32;
+                    game.rockets.push(r);
+                }
+            }
+        });
+    }
 
     let interp_crystals = interpolate_entity_poses_spline(
         empty_ents,
@@ -1115,14 +1244,24 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     });
 
-    game.paintings.clear();
-    for p in chosen_frame.paintings.iter() {
-        game.paintings.push(p.clone());
+    let cur_ptrs = (
+        Arc::as_ptr(&chosen_frame.paintings) as usize,
+        Arc::as_ptr(&chosen_frame.item_frames) as usize,
+        Arc::as_ptr(&chosen_frame.cushions) as usize,
+        Arc::as_ptr(&chosen_frame.others) as usize,
+    );
+    let prev_ptrs = LAST_STATIC_ENT_PTRS.with(|c| c.get());
+    if cur_ptrs.0 != prev_ptrs.0 {
+        game.paintings.clear();
+        for p in chosen_frame.paintings.iter() {
+            game.paintings.push(p.clone());
+        }
     }
-
-    game.item_frames.clear();
-    for f in chosen_frame.item_frames.iter() {
-        game.item_frames.push(f.clone());
+    if cur_ptrs.1 != prev_ptrs.1 {
+        game.item_frames.clear();
+        for f in chosen_frame.item_frames.iter() {
+            game.item_frames.push(f.clone());
+        }
     }
 
     apply_interpolated_armor_stands(
@@ -1132,15 +1271,19 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         alpha,
     );
 
-    game.cushions.clear();
-    for c in chosen_frame.cushions.iter() {
-        game.cushions.push(c.clone());
+    if cur_ptrs.2 != prev_ptrs.2 {
+        game.cushions.clear();
+        for c in chosen_frame.cushions.iter() {
+            game.cushions.push(c.clone());
+        }
     }
-
-    game.others.clear();
-    for o in chosen_frame.others.iter() {
-        game.others.push(o.clone());
+    if cur_ptrs.3 != prev_ptrs.3 {
+        game.others.clear();
+        for o in chosen_frame.others.iter() {
+            game.others.push(o.clone());
+        }
     }
+    LAST_STATIC_ENT_PTRS.with(|c| c.set(cur_ptrs));
 
     apply_interpolated_dragon_preview(
         game,
@@ -1324,6 +1467,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
             game.particles.elder_guardian();
         }
     }
+    LAST_APPLIED_PREVIEW_STATE.with(|c| c.set(Some((game.dim, target_bits, alpha))));
 }
 
 fn apply_mob_pose(live_mob: &mut super::super::Mob, pose: &InterpolatedMobPose) {

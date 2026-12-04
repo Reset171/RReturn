@@ -7,10 +7,11 @@ use super::super::{
 use super::policy::RollbackPolicy;
 use super::restore::apply_timeline_snapshot_on_server;
 use super::restore_client::apply_client_level_rollback;
+use super::scrub_audio::{reset_scrub_audio_tape, stream_scrub_audio_frame};
 use super::scrub_hud::*;
 use super::scrub_interpolate::{
-    apply_block_rewind_to_game, apply_interpolated_poses_to_game, apply_timeline_sounds_to_game,
-    clear_preview_temp_chunks, reset_scrub_ui_preview_cache,
+    apply_block_rewind_to_game, apply_interpolated_poses_to_game, clear_preview_temp_chunks,
+    reset_scrub_ui_preview_cache,
 };
 use super::scrub_perf::*;
 use super::scrub_server::{
@@ -801,6 +802,7 @@ pub fn start_scrub(game: &mut Game<'_>) {
     });
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
+    reset_scrub_audio_tape(Some(game), true);
     game.reset_inventory_clicks();
 
     game.stop_mining();
@@ -958,15 +960,11 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
         }
     }
 
+    let prev_t = s.prev_applied_time;
     let target_t = s.current_time;
     s.prev_applied_time = target_t;
     let old_applied = s.applied_block_tick;
     let new_applied = target_t.round() as i64;
-    let accel = if s.playback_speed.abs() > 1e-4 {
-        s.playback_speed.abs()
-    } else {
-        s.jog_accel
-    };
     s.applied_block_tick = new_applied;
     drop(s);
 
@@ -990,10 +988,8 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
         let t_br_0 = std::time::Instant::now();
         apply_block_rewind_to_game(game, effective_from, new_applied);
         block_rewind_us = t_br_0.elapsed().as_micros() as u64;
-        if scrub_reverse_audio_enabled() && old_applied != new_applied {
-            apply_timeline_sounds_to_game(game, old_applied, new_applied, accel);
-        }
     }
+    stream_scrub_audio_frame(game, prev_t, target_t, dt_sec);
     let total_render_us = t_frame_start.elapsed().as_micros() as u64;
     record_frame_render_perf(
         total_render_us,
@@ -1052,6 +1048,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
     clear_preview_temp_chunks(game);
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
+    reset_scrub_audio_tape(Some(game), false);
 
     if final_tick < anchor {
         let (target_ui, target_visual_fx, target_flash): (
@@ -1338,6 +1335,7 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
     clear_preview_temp_chunks(game);
     reset_scrub_ui_preview_cache();
     reset_scrub_hud_state();
+    reset_scrub_audio_tape(Some(game), false);
     if let Some(anchor_state) = saved_anchor {
         restore_anchor_client_state(game, anchor_state);
     } else {

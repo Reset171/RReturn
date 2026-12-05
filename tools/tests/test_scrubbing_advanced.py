@@ -329,24 +329,45 @@ def test_96_scrub_mass_block_fill_and_restore(h):
 
 def test_97_scrub_weather_rain_and_thunder_rollback(h):
     _setup_scrub(h)
-    h.tp(0.5, 65, 0.5)
-    h.wait(10)
+    try:
+        h.tp(0.5, 65, 0.5)
+        h.wait(10)
 
-    h.command("weather clear")
-    h.wait(10)
-    st_clear = _parse_res(h.rreturn("scrub status"))
-    assert st_clear.get("rain_level", 0.0) < 0.1, f"Expected clear rain level: {st_clear}"
+        h.command("weather clear")
+        st_clear = {}
+        for _ in range(15):
+            st_clear = _parse_res(h.rreturn("scrub status"))
+            if st_clear.get("rain_level", 1.0) < 0.05:
+                break
+            h.wait(2)
+        assert st_clear.get("rain_level", 0.0) < 0.1, f"Expected clear rain level: {st_clear}"
+        clear_tick = int(st_clear.get("render_game_time") or _server_tick(h))
 
-    h.command("weather thunder")
-    h.wait(15)
+        h.command("weather thunder")
+        st_rain = {}
+        for _ in range(20):
+            st_rain = _parse_res(h.rreturn("scrub status"))
+            if st_rain.get("rain_level", 0.0) >= 0.2:
+                break
+            h.wait(2)
+        assert st_rain.get("rain_level", 0.0) >= 0.2, f"Expected rain to ramp up before scrub: {st_rain}"
 
-    h.rreturn("scrub start")
-    h.rreturn("scrub step -15.0")
-    h.rreturn("scrub commit")
-    h.wait(4)
+        h.rreturn("scrub start")
+        _scrub_seek_to_tick(h, clear_tick)
+        h.rreturn("scrub commit")
+        h.wait(1)
 
-    st_after = _parse_res(h.rreturn("scrub status"))
-    assert st_after.get("rain_level", 0.0) < 0.1, f"Weather was not restored to clear: {st_after}"
+        st_after = _parse_res(h.rreturn("scrub status"))
+        assert st_after.get("rain_level", 0.0) < 0.1, f"Weather was not restored to clear: {st_after}"
+    finally:
+        try:
+            if h.rreturn("ui state").get("scrubbing"):
+                h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("weather clear")
+        h.rreturn("scrub off")
+        h.wait(2)
 
 
 def test_98_scrub_flying_arrow_trajectory_rollback(h):
@@ -443,45 +464,68 @@ def test_100_scrub_rewind_subcommand_full_cycle(h):
 
 def test_101_scrub_dispenser_prng_selection_determinism(h):
     _setup_scrub(h)
-    h.tp(0.5, 65, 0.5)
-    h.wait(10)
+    try:
+        h.tp(0.5, 65, 0.5)
+        h.wait(10)
 
-    h.command(
-        "setblock 2 65 0 minecraft:dispenser[facing=north]{Items:["
-        "{Slot:0b,id:'minecraft:emerald',count:5}"
-        "]}"
-    )
-    h.wait(15)
+        h.command("kill @e[type=item]")
+        h.command(
+            "setblock 2 65 0 minecraft:dispenser[facing=north]{Items:["
+            "{Slot:0b,id:'minecraft:emerald',count:5}"
+            "]}"
+        )
+        raw_init = ""
+        for _ in range(15):
+            raw_init = str(h.data_get_block(2, 65, 0, "Items"))
+            if "emerald" in raw_init.lower() and ("count: 5" in raw_init.lower() or "count: 5b" in raw_init.lower()):
+                break
+            h.wait(2)
+        assert "emerald" in raw_init.lower(), f"Dispenser items not initialized: {raw_init}"
+        h.wait(2)
+        pre_shot_tick = _server_tick(h)
 
-    h.command("setblock 2 66 0 minecraft:redstone_block")
-    h.wait(6)
+        h.command("setblock 2 66 0 minecraft:redstone_block")
+        for _ in range(15):
+            if h.has_entity("@e[type=item,distance=..6]"):
+                break
+            h.wait(2)
 
-    dropped_1 = str(h.data_get_entity("@e[type=item,limit=1,distance=..6]", "Item.id"))
-    assert "emerald" in dropped_1, f"No emerald dispensed on first run: {dropped_1}"
-    h.command("kill @e[type=item]")
-    h.command("setblock 2 66 0 minecraft:air")
+        dropped_1 = str(h.data_get_entity("@e[type=item,limit=1,distance=..6]", "Item.id"))
+        assert "emerald" in dropped_1, f"No emerald dispensed on first run: {dropped_1}"
+        h.command("kill @e[type=item]")
+        h.command("setblock 2 66 0 minecraft:air")
+        h.wait(2)
 
-    h.rreturn("scrub start")
-    h.rreturn("scrub step -12.0")
-    h.rreturn("scrub commit")
-    h.wait(4)
+        h.rreturn("scrub start")
+        _scrub_seek_to_tick(h, pre_shot_tick)
+        h.rreturn("scrub commit")
 
-    raw_inv = str(h.data_get_block(2, 65, 0, "Items"))
-    assert "count: 5" in raw_inv.lower() or "count: 5b" in raw_inv.lower(), (
-        f"Dispenser items not restored: {raw_inv}"
-    )
+        raw_inv = str(h.data_get_block(2, 65, 0, "Items"))
+        assert "count: 5" in raw_inv.lower() or "count: 5b" in raw_inv.lower(), (
+            f"Dispenser items not restored: {raw_inv} (pre_shot_tick={pre_shot_tick})"
+        )
 
-    h.command("setblock 2 66 0 minecraft:redstone_block")
-    h.wait(6)
+        h.command("setblock 2 66 0 minecraft:redstone_block")
+        for _ in range(15):
+            if h.has_entity("@e[type=item,distance=..6]"):
+                break
+            h.wait(2)
 
-    dropped_2 = str(h.data_get_entity("@e[type=item,limit=1,distance=..6]", "Item.id"))
-    h.command("kill @e[type=item]")
-    h.command("setblock 2 65 0 minecraft:air")
-    h.command("setblock 2 66 0 minecraft:air")
-
-    assert dropped_1 == dropped_2, (
-        f"Dispenser output deviated across scrub: {dropped_1} vs {dropped_2}"
-    )
+        dropped_2 = str(h.data_get_entity("@e[type=item,limit=1,distance=..6]", "Item.id"))
+        assert dropped_1 == dropped_2, (
+            f"Dispenser output deviated across scrub: {dropped_1} vs {dropped_2}"
+        )
+    finally:
+        try:
+            if h.rreturn("ui state").get("scrubbing"):
+                h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.rreturn("scrub off")
+        h.command("kill @e[type=item]")
+        h.command("setblock 2 65 0 minecraft:air")
+        h.command("setblock 2 66 0 minecraft:air")
+        h.wait(2)
 
 
 def test_102_scrub_chest_loot_table_seed_determinism(h):
@@ -595,45 +639,65 @@ def test_107_scrub_seamless_continuity_mobs_particles_and_cracks(h):
 
 def test_108_scrub_villager_profession_and_mass_tnt_continuity(h):
     _setup_scrub(h)
-    h.tp(0.5, 65, 0.5)
-    h.wait(10)
+    try:
+        h.tp(0.5, 65, 0.5)
+        h.wait(10)
 
-    h.command("kill @e[tag=test108_vil]")
-    h.wait(2)
+        h.command("kill @e[tag=test108_vil]")
+        h.wait(2)
 
-    h.command("summon minecraft:villager 1.5 65.0 1.5 {VillagerData:{profession:\"minecraft:none\",level:1},Tags:['test108_vil'],NoAI:1b}")
-    h.wait(30)
-    assert h.has_entity("@e[tag=test108_vil]"), "Villager did not spawn"
-    prof_before = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.profession")
-    assert "none" in prof_before.lower(), f"Expected unemployed villager, got {prof_before}"
+        h.command("summon minecraft:villager 1.5 65.0 1.5 {VillagerData:{profession:\"minecraft:none\",level:1},Tags:['test108_vil'],NoAI:1b}")
+        for _ in range(20):
+            if h.has_entity("@e[tag=test108_vil]"):
+                break
+            h.wait(2)
+        assert h.has_entity("@e[tag=test108_vil]"), "Villager did not spawn"
+        prof_before = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.profession")
+        assert "none" in prof_before.lower(), f"Expected unemployed villager, got {prof_before}"
+        h.wait(2)
+        unemployed_tick = _server_tick(h)
 
-    h.command("data merge entity @e[tag=test108_vil,limit=1] {VillagerData:{profession:\"minecraft:farmer\",level:2}}")
-    h.wait(10)
-    prof_mid = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.profession")
-    assert "farmer" in prof_mid.lower(), f"Expected farmer villager, got {prof_mid}"
+        h.command("data merge entity @e[tag=test108_vil,limit=1] {VillagerData:{profession:\"minecraft:farmer\",level:2}}")
+        prof_mid = ""
+        for _ in range(15):
+            prof_mid = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.profession")
+            if "farmer" in prof_mid.lower():
+                break
+            h.wait(2)
+        assert "farmer" in prof_mid.lower(), f"Expected farmer villager, got {prof_mid}"
 
-    h.command("fill ~2 ~ ~2 ~11 ~9 ~11 minecraft:tnt")
-    h.wait(10)
-    tnt_block = h.block(2, 65, 2)
-    assert "tnt" in tnt_block.get("block", "").lower(), f"Expected TNT block, got {tnt_block}"
+        h.command("fill ~2 ~ ~2 ~11 ~9 ~11 minecraft:tnt")
+        tnt_block = {}
+        for _ in range(15):
+            tnt_block = h.block(2, 65, 2)
+            if "tnt" in tnt_block.get("block", "").lower():
+                break
+            h.wait(2)
+        assert "tnt" in tnt_block.get("block", "").lower(), f"Expected TNT block, got {tnt_block}"
 
-    h.rreturn("scrub start")
-    h.rreturn("scrub step -18.0")
-    h.rreturn("scrub commit")
-    h.wait(4)
+        h.rreturn("scrub start")
+        _scrub_seek_to_tick(h, unemployed_tick)
+        h.rreturn("scrub commit")
+        h.wait(2)
 
-    assert h.has_entity("@e[tag=test108_vil]"), "Villager disappeared after scrub commit"
-    prof_after = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.profession")
-    assert "none" in prof_after.lower(), f"Expected villager profession reverted to none, got {prof_after}"
-    lvl_after = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.level")
-    assert "1" in lvl_after, f"Expected villager level 1, got {lvl_after}"
+        assert h.has_entity("@e[tag=test108_vil]"), "Villager disappeared after scrub commit"
+        prof_after = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.profession")
+        assert "none" in prof_after.lower(), f"Expected villager profession reverted to none, got {prof_after}"
+        lvl_after = h.data_get_entity("@e[tag=test108_vil,limit=1]", "VillagerData.level")
+        assert "1" in lvl_after, f"Expected villager level 1, got {lvl_after}"
 
-    block_restored = h.block(2, 65, 2)
-    assert "tnt" not in block_restored.get("block", "").lower(), f"Expected TNT block removed, got {block_restored}"
-
-    h.command("kill @e[tag=test108_vil]")
-    h.command("fill ~2 ~ ~2 ~11 ~9 ~11 minecraft:air")
-    h.wait(2)
+        block_restored = h.block(2, 65, 2)
+        assert "tnt" not in block_restored.get("block", "").lower(), f"Expected TNT block removed, got {block_restored}"
+    finally:
+        try:
+            if h.rreturn("ui state").get("scrubbing"):
+                h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.rreturn("scrub off")
+        h.command("kill @e[tag=test108_vil]")
+        h.command("fill ~2 ~ ~2 ~11 ~9 ~11 minecraft:air")
+        h.wait(2)
 
 
 def test_109_scrub_commit_no_sprint_effect(h):
@@ -742,16 +806,26 @@ def test_110_scrub_commit_no_sound_channel_leak(h):
             ah.command(f"summon minecraft:chest_minecart 0.5 100.0 {off_z} {{Tags:['test110_cart']}}")
         ah.wait(8)
 
-        sounds_before = ah.status().get("sounds", {})
-        events_before = dict(sounds_before.get("events", []))
-        minecart_before = events_before.get("minecraft:entity.minecart.riding", 0)
+        minecart_before = 0
+        sounds_before = {}
+        for _ in range(15):
+            sounds_before = ah.status().get("sounds", {})
+            events_before = dict(sounds_before.get("events", []))
+            minecart_before = events_before.get("minecraft:entity.minecart.riding", 0)
+            if minecart_before >= 55:
+                break
+            ah.wait(2)
         assert minecart_before >= 55, (
             f"Expected >=55 active minecart SoundEngine channels (audio enabled), got {sounds_before}"
         )
 
         ah.command("execute at @s run playsound minecraft:block.anvil.land master @s ~ ~ ~ 1.0 1.0")
-        ah.wait(1)
-        events_base = dict(ah.status().get("sounds", {}).get("events", []))
+        events_base = {}
+        for _ in range(15):
+            events_base = dict(ah.status().get("sounds", {}).get("events", []))
+            if events_base.get("minecraft:block.anvil.land", 0) >= 1:
+                break
+            ah.wait(1)
         assert events_base.get("minecraft:block.anvil.land", 0) >= 1, (
             f"Baseline anvil sound failed to start before scrub: {events_base}"
         )
@@ -1234,15 +1308,42 @@ def test_140_scrub_seamless_hand_swing_and_block_breaking_continuity(h):
         h.command("setblock 0 65 3 minecraft:oak_log")
         h.tp(0.5, 65.0, 0.5)
         h.raw_send("look 0 22")
-        h.wait(8)
+        for _ in range(25):
+            st_aim = h.state()
+            tgt = st_aim.get("looking_at", {}).get("block") or {}
+            if (
+                st_aim.get("gamemode") == "survival"
+                and tgt.get("pos") == [0, 65, 3]
+                and "oak_log" in str(tgt.get("id", ""))
+            ):
+                break
+            h.wait(1)
 
         # Part A: Hold LMB to break block partially, scrub back mid-break,
         # commit with LMB held, verify T+0 exact match and T+N seamless advance.
+        t_start_mine = _server_tick(h)
         h.raw_send("mouse left down")
-        h.wait(18)
+        mid_break_tick = None
+        for _ in range(20):
+            h.wait(1)
+            snap_m = _parse_res(h.rreturn("scrub continuity"))
+            sh_m = snap_m.get("hand", {})
+            prog_m = float(sh_m.get("mining_progress", 0.0))
+            if sh_m.get("mining", False) and 0.15 <= prog_m <= 0.65:
+                mid_break_tick = int(snap_m.get("game_time", 0))
+                break
         h.rreturn("scrub start")
         h.raw_send("mouse left up")
-        h.rreturn("scrub seek_ticks -6")
+        if mid_break_tick is not None:
+            _scrub_seek_to_tick(h, mid_break_tick)
+        else:
+            anchor_a = int(_parse_res(h.rreturn("scrub status")).get("anchor_tick", 0))
+            for cand_a in range(max(t_start_mine, anchor_a - 40), anchor_a + 1):
+                _scrub_seek_to_tick(h, cand_a)
+                snap_a = _parse_res(h.rreturn("scrub continuity"))
+                sh_a = snap_a.get("hand", {})
+                if sh_a.get("mining", False) and 0.10 < float(sh_a.get("mining_progress", 0.0)) < 0.85:
+                    break
         prev = _parse_res(h.rreturn("scrub continuity"))
         prev_hand = prev.get("hand", {})
         assert prev_hand.get("swinging", False), f"Expected mid-swing in preview: {prev}"
@@ -1273,13 +1374,13 @@ def test_140_scrub_seamless_hand_swing_and_block_breaking_continuity(h):
         h.wait(1)
         c_live = _parse_res(h.rreturn("scrub continuity"))
         c_hand = c_live.get("hand", {})
-        dt = int(c_live.get("game_time", 0)) - int(prev.get("game_time", 0))
-        assert dt >= 1, f"Game time did not advance after commit: prev={prev}, live={c_live}"
+        dc = int(c_live.get("client_ticks", 0)) - int(c0.get("client_ticks", 0))
+        assert dc >= 1, f"Client ticks did not advance after commit: c0={c0}, live={c_live}"
         assert c_hand.get("remote_is_destroying", False), f"Mining stopped after commit: {c_live}"
-        assert c_hand.get("mining_ticks") == prev_hand.get("mining_ticks", 0) + dt, (
-            f"mining_ticks did not increment by +{dt}: prev={prev_hand}, live={c_hand}"
+        assert c_hand.get("mining_ticks") == prev_hand.get("mining_ticks", 0) + dc, (
+            f"mining_ticks did not increment by +{dc}: prev={prev_hand}, c0={c0_hand}, live={c_hand}"
         )
-        expected_done = prev_prog + (dt / 60.0)
+        expected_done = prev_prog + (dc / 60.0)
         assert abs(float(c_hand.get("remote_done", 0.0)) - expected_done) < 0.02, (
             f"Mining speed stalled or penalized (on_ground lost?): expected ~{expected_done:.4f}, got {c_hand}"
         )
@@ -1313,31 +1414,36 @@ def test_140_scrub_seamless_hand_swing_and_block_breaking_continuity(h):
         h.tp(0.5, 65.0, 0.5)
         h.raw_send("look 0 -10")
         h.wait(6)
+        t_before_click = _server_tick(h)
         h.raw_send("mouse left click")
-        t_mid = None
-        for _ in range(5):
-            h.wait(1)
-            snap = _parse_res(h.rreturn("scrub continuity"))
-            sh = snap.get("hand", {})
-            if sh.get("swinging", False) and 1 <= sh.get("swing_ticks", 0) <= 3:
-                t_mid = int(snap.get("game_time", 0))
-                break
-        assert t_mid is not None, (
-            f"Expected mid-swing during air click warmup: {_parse_res(h.rreturn('scrub continuity'))}"
-        )
         h.wait(8)
 
         h.rreturn("scrub start")
-        anchor = int(_parse_res(h.rreturn("scrub status")).get("anchor_tick", 0))
-        h.rreturn(f"scrub seek_ticks {t_mid - anchor}")
-        prev_full = _parse_res(h.rreturn("scrub continuity"))
+        st_b = _parse_res(h.rreturn("scrub status"))
+        min_b = int(st_b.get("min_tick", t_before_click))
+        anchor = int(st_b.get("anchor_tick", 0))
+        search_start = max(min_b, t_before_click)
+        t_mid = None
+        prev_full = None
+        for cand in range(search_start, anchor + 1):
+            _scrub_seek_to_tick(h, cand)
+            snap = _parse_res(h.rreturn("scrub continuity"))
+            sh = snap.get("hand", {})
+            if sh.get("swinging", False) and 1 <= sh.get("swing_ticks", 0) <= 3:
+                t_mid = cand
+                prev_full = snap
+                break
+        assert t_mid is not None and prev_full is not None, (
+            f"Expected mid-swing during air click in [{search_start}..{anchor}]: {_parse_res(h.rreturn('scrub continuity'))}"
+        )
         prev = prev_full.get("hand", {})
         assert prev.get("swinging", False) and 1 <= prev.get("swing_ticks", 0) <= 4, (
             f"Expected early/mid-swing before commit: {prev}"
         )
         h.rreturn("scrub commit")
 
-        c0 = _parse_res(h.rreturn("scrub continuity_commit")).get("hand", {})
+        c0_full = _parse_res(h.rreturn("scrub continuity_commit"))
+        c0 = c0_full.get("hand", {})
         assert c0.get("swinging", False), f"Air swing snapped off at commit T+0: {c0}"
         assert c0.get("swing_ticks") == prev.get("swing_ticks"), (
             f"Air swing ticks changed at commit T+0: prev={prev}, commit={c0}"
@@ -1347,12 +1453,12 @@ def test_140_scrub_seamless_hand_swing_and_block_breaking_continuity(h):
         )
         c_live_full = _parse_res(h.rreturn("scrub continuity"))
         c_live = c_live_full.get("hand", {})
-        dt = int(c_live_full.get("game_time", 0)) - int(prev_full.get("game_time", 0))
-        expected_next = prev.get("swing_ticks", 0) + dt
+        dc = int(c_live_full.get("client_ticks", 0)) - int(c0_full.get("client_ticks", 0))
+        expected_next = prev.get("swing_ticks", 0) + dc
         dur = prev.get("swing_duration", 6)
-        if 0 < dt and expected_next < dur:
+        if 0 < dc and expected_next < dur:
             assert c_live.get("swinging", False) and c_live.get("swing_ticks") == expected_next, (
-                f"Air swing did not advance cleanly on T+{dt}: expected {expected_next}, got {c_live}"
+                f"Air swing did not advance cleanly on T+{dc}: expected {expected_next}, got {c_live}"
             )
     finally:
         try:
@@ -1765,11 +1871,16 @@ def test_145_scrub_render_clocks_and_section_light(h):
 
         light_dark = _block_light(10, 66, 10)
         assert light_dark == 0, f"Expected dark room before torch, got block_light={light_dark}"
+        st_dark = _parse_res(h.rreturn("scrub status"))
+        dark_tick = int(st_dark.get("render_game_time") or _server_tick(h))
 
         # Place torch and jump day_time forward.
         h.command("setblock 10 65 10 minecraft:torch")
         h.command("time set 13000")
-        h.wait(16)
+        for _ in range(15):
+            if _block_light(10, 66, 10) >= 12 and _server_tick(h) >= dark_tick + 18:
+                break
+            h.wait(2)
         light_lit = _block_light(10, 66, 10)
         assert light_lit >= 12, f"Expected bright room after torch, got block_light={light_lit}"
 
@@ -1780,7 +1891,7 @@ def test_145_scrub_render_clocks_and_section_light(h):
         anchor_tex = int(st_anchor["texture_ticks"])
 
         # Rewind back before torch & time jump.
-        h.rreturn("scrub step -22.0")
+        _scrub_seek_to_tick(h, dark_tick)
         st_prev = _parse_res(h.rreturn("scrub status"))
         prev_gt = int(st_prev["render_game_time"])
         prev_tex = int(st_prev["texture_ticks"])
@@ -1799,10 +1910,10 @@ def test_145_scrub_render_clocks_and_section_light(h):
 
         # Commit at dark moment removes torch and light cleanly.
         h.rreturn("scrub start")
-        h.rreturn("scrub step -24.0")
+        _scrub_seek_to_tick(h, dark_tick)
         res_c = h.rreturn("scrub commit")
         assert "committed" in str(res_c).lower(), f"Scrub commit failed: {res_c}"
-        h.wait(2)
+        h.wait(1)
         assert _block_light(10, 66, 10) == 0, f"Light remained after dark scrub commit: {_block_light(10, 66, 10)}"
     finally:
         try:
@@ -1977,21 +2088,31 @@ def test_148_scrub_seamless_commit_prematerialize_and_speed_fov(h):
 
         # Phase 1: Speed III active (non-sprinting, legitimate elevated FOV).
         h.command("effect give @s minecraft:speed 30 2 true")
-        h.wait(16)
-        p_speed = h.state().get("player", {})
+        p_speed = {}
+        for _ in range(15):
+            p_speed = h.state().get("player", {})
+            if float(p_speed.get("fov_modifier", 1.0)) > 1.15:
+                break
+            h.wait(2)
         assert not p_speed.get("sprinting", False), f"Expected non-sprinting Speed III state: {p_speed}"
         assert float(p_speed.get("fov_modifier", 1.0)) > 1.15, (
             f"Expected Speed III fov_modifier > 1.15 before scrub: {p_speed}"
         )
+        phase1_tick = _server_tick(h)
 
         # Phase 2: Modify a block and clear speed.
         h.command("setblock 2 65 0 minecraft:gold_block")
         h.command("effect clear @s")
-        h.wait(12)
+        for _ in range(15):
+            blk_now = str(h.block(2, 65, 0)).lower()
+            fov_now = float(h.state().get("player", {}).get("fov_modifier", 1.0))
+            if "gold_block" in blk_now and fov_now < 1.05:
+                break
+            h.wait(2)
 
         res_s = h.rreturn("scrub start")
         assert "started" in str(res_s).lower(), res_s
-        h.rreturn("scrub seek_ticks -18")
+        _scrub_seek_to_tick(h, phase1_tick)
         # Pause briefly so non-blocking server.post pre-materializes the settled target tick.
         h.wait(5)
         st_prev = _parse_res(h.rreturn("scrub status"))

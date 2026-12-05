@@ -37,6 +37,24 @@ def _setup_scrub(h):
     h.rreturn("scrub on")
 
 
+def _server_tick(h):
+    st = _parse_res(h.rreturn("status --json"))
+    assert isinstance(st.get("game_time"), int), f"Invalid status JSON: {st}"
+    return st["game_time"]
+
+
+def _scrub_seek_to_tick(h, target_tick):
+    info = h.rreturn("scrub seek_ticks 0")
+    m = re.search(r"to tick\s+(-?\d+(?:\.\d+)?)\s+\(", str(info))
+    assert m is not None, f"Unexpected scrub seek output: {info}"
+    curr_tick = float(m.group(1))
+    delta = round(float(target_tick) - curr_tick)
+    res = h.rreturn(f"scrub seek_ticks {delta}")
+    assert re.search(r"to tick\s+(-?\d+(?:\.\d+)?)\s+\(", str(res)) is not None, (
+        f"Failed scrub seek to {target_tick} (delta={delta}): {res}"
+    )
+
+
 def test_88_scrub_continuous_mob_motion_no_stutter(h):
     _setup_scrub(h)
     h.tp(0.5, 65, 0.5)
@@ -84,6 +102,7 @@ def test_89_scrub_armor_and_equipment_rollback(h):
 
     h.command("clear @s")
     h.wait(10)
+    clear_tick = _server_tick(h)
 
     h.command("give @s minecraft:diamond_helmet")
     h.command("give @s minecraft:shield")
@@ -94,7 +113,7 @@ def test_89_scrub_armor_and_equipment_rollback(h):
     assert "shield" in raw_armor, f"Shield not given: {raw_armor}"
 
     h.rreturn("scrub start")
-    h.rreturn("scrub step -14.0")
+    _scrub_seek_to_tick(h, clear_tick)
     h.rreturn("scrub commit")
     h.wait(4)
 
@@ -252,29 +271,37 @@ def test_94_scrub_container_furnace_cook_time_rollback(h):
 
 def test_95_scrub_redstone_lamp_power_toggle_rollback(h):
     _setup_scrub(h)
-    h.tp(0.5, 65, 0.5)
-    h.wait(10)
+    try:
+        h.tp(0.5, 65, 0.5)
+        h.wait(10)
 
-    h.command("setblock 2 65 1 minecraft:redstone_lamp")
-    h.command("setblock 2 65 0 minecraft:redstone_block")
-    h.wait(10)
-    lamp_lit = h.block(2, 65, 1).get("block", "")
-    assert "lit=true" in lamp_lit or "redstone_lamp" in lamp_lit, f"Lamp not powered: {lamp_lit}"
+        h.command("setblock 2 65 1 minecraft:redstone_lamp")
+        h.command("setblock 2 65 0 minecraft:redstone_block")
+        h.wait(10)
+        lamp_lit = h.block(2, 65, 1).get("block", "")
+        assert "lit=true" in lamp_lit or "redstone_lamp" in lamp_lit, f"Lamp not powered: {lamp_lit}"
+        lit_tick = _server_tick(h)
 
-    h.command("setblock 2 65 0 minecraft:air")
-    h.wait(10)
-    lamp_unlit = h.block(2, 65, 1).get("block", "")
-    assert "lit=false" in lamp_unlit or "air" in h.block(2, 65, 0).get("block", ""), f"Lamp power not removed: {lamp_unlit}"
+        h.command("setblock 2 65 0 minecraft:air")
+        h.wait(10)
+        lamp_unlit = h.block(2, 65, 1).get("block", "")
+        assert "lit=false" in lamp_unlit or "air" in h.block(2, 65, 0).get("block", ""), f"Lamp power not removed: {lamp_unlit}"
 
-    h.rreturn("scrub start")
-    h.rreturn("scrub step -12.0")
-    h.rreturn("scrub commit")
-    h.wait(4)
+        h.rreturn("scrub start")
+        _scrub_seek_to_tick(h, lit_tick)
+        h.rreturn("scrub commit")
+        h.wait(4)
 
-    assert "redstone_block" in h.block(2, 65, 0).get("block", ""), "Redstone block was not restored on scrub rewind!"
-    h.command("setblock 2 65 1 minecraft:air")
-    h.command("setblock 2 65 0 minecraft:air")
-    h.wait(2)
+        assert "redstone_block" in h.block(2, 65, 0).get("block", ""), "Redstone block was not restored on scrub rewind!"
+    finally:
+        try:
+            if h.rreturn("ui state").get("scrubbing"):
+                h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("setblock 2 65 1 minecraft:air")
+        h.command("setblock 2 65 0 minecraft:air")
+        h.wait(2)
 
 
 def test_96_scrub_mass_block_fill_and_restore(h):
@@ -324,37 +351,46 @@ def test_97_scrub_weather_rain_and_thunder_rollback(h):
 
 def test_98_scrub_flying_arrow_trajectory_rollback(h):
     _setup_scrub(h)
-    h.tp(0.5, 65, 0.5)
-    h.wait(10)
+    try:
+        h.tp(0.5, 65, 0.5)
+        h.wait(10)
 
-    h.command("kill @e[tag=test98_arrow]")
-    h.wait(2)
+        h.command("kill @e[tag=test98_arrow]")
+        h.wait(2)
 
-    h.command("summon minecraft:arrow 0.5 70.0 0.5 {Tags:['test98_arrow'],Motion:[0.0,0.6,0.0]}")
-    h.wait(6)
-    raw_mid = h.data_get_entity("@e[tag=test98_arrow,limit=1]", "Pos")
-    pos_mid = _parse_pos(raw_mid)
-    assert pos_mid is not None, f"Could not parse arrow mid Pos: {raw_mid}"
+        h.command("summon minecraft:arrow 0.5 70.0 0.5 {Tags:['test98_arrow'],Motion:[0.0,0.6,0.0]}")
+        h.wait(6)
+        t1 = _server_tick(h)
+        raw_mid = h.data_get_entity("@e[tag=test98_arrow,limit=1]", "Pos")
+        t2 = _server_tick(h)
+        mid_tick = round((t1 + t2) / 2.0)
+        pos_mid = _parse_pos(raw_mid)
+        assert pos_mid is not None, f"Could not parse arrow mid Pos: {raw_mid}"
 
-    h.wait(12)
-    raw_late = h.data_get_entity("@e[tag=test98_arrow,limit=1]", "Pos")
-    pos_late = _parse_pos(raw_late)
+        h.wait(12)
+        raw_late = h.data_get_entity("@e[tag=test98_arrow,limit=1]", "Pos")
+        pos_late = _parse_pos(raw_late)
 
-    h.rreturn("scrub start")
-    h.rreturn("scrub step -8.0")
-    h.rreturn("scrub commit")
-    h.wait(4)
+        h.rreturn("scrub start")
+        _scrub_seek_to_tick(h, mid_tick)
+        h.rreturn("scrub commit")
+        h.wait(1)
 
-    raw_rewound = h.data_get_entity("@e[tag=test98_arrow,limit=1]", "Pos")
-    pos_rewound = _parse_pos(raw_rewound)
-    assert pos_rewound is not None, f"Could not parse rewound arrow: {raw_rewound}"
+        raw_rewound = h.data_get_entity("@e[tag=test98_arrow,limit=1]", "Pos")
+        pos_rewound = _parse_pos(raw_rewound)
+        assert pos_rewound is not None, f"Could not parse rewound arrow: {raw_rewound}"
 
-    assert abs(pos_rewound[1] - pos_mid[1]) < 1.0, (
-        f"Arrow trajectory did not rewind: rewound Y={pos_rewound[1]}, mid Y={pos_mid[1]}, late Y={pos_late[1] if pos_late else 'dead'}"
-    )
-
-    h.command("kill @e[tag=test98_arrow]")
-    h.wait(2)
+        assert abs(pos_rewound[1] - pos_mid[1]) < 1.0, (
+            f"Arrow trajectory did not rewind: rewound Y={pos_rewound[1]}, mid Y={pos_mid[1]}, late Y={pos_late[1] if pos_late else 'dead'}"
+        )
+    finally:
+        try:
+            if h.rreturn("ui state").get("scrubbing"):
+                h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("kill @e[tag=test98_arrow]")
+        h.wait(2)
 
 
 def test_99_scrub_cursor_bounds_clamping(h):
@@ -1504,13 +1540,37 @@ def test_143_scrub_preview_hand_and_mining_freeze_no_jitter(h):
         h.command("setblock 0 65 3 minecraft:oak_log")
         h.tp(0.5, 65.0, 0.5)
         h.raw_send("look 0 22")
-        h.wait(8)
+        for _ in range(30):
+            st_pre = h.state()
+            blk = (st_pre.get("looking_at") or {}).get("block") or {}
+            if (
+                st_pre.get("gamemode") == "survival"
+                and blk.get("pos") == [0, 65, 3]
+                and "oak_log" in str(blk.get("block", ""))
+            ):
+                break
+            h.wait(1)
+        st_chk = h.state()
+        assert "oak_log" in str(((st_chk.get("looking_at") or {}).get("block") or {}).get("block", "")), (
+            f"Player not aiming at oak_log before mining: {st_chk}"
+        )
 
         h.raw_send("mouse left down")
-        h.wait(16)
+        for _ in range(15):
+            if h.state().get("mining") is not None:
+                break
+            h.wait(1)
+        assert h.state().get("mining") is not None, f"Mining did not start on LMB hold: {h.state()}"
+        h.wait(6)
+        mine_tick = _server_tick(h)
+        h.wait(5)
         h.rreturn("scrub start")
-        # Stop at a fractional tick mid-break so sub-tick hand continuity runs.
-        h.rreturn("scrub seek_ticks -4.35")
+        # Stop at a fractional tick mid-break inside active mining so sub-tick hand continuity runs.
+        info = h.rreturn("scrub seek_ticks 0")
+        m_cur = re.search(r"to tick\s+(-?\d+(?:\.\d+)?)\s+\(", str(info))
+        assert m_cur is not None, f"Unexpected scrub seek output: {info}"
+        delta = round(float(mine_tick) - float(m_cur.group(1))) - 0.35
+        h.rreturn(f"scrub seek_ticks {delta:.2f}")
 
         p0 = _parse_res(h.rreturn("scrub continuity")).get("hand", {})
         assert p0.get("swinging", False), f"Expected mid-swing in sub-tick preview: {p0}"

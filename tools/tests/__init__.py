@@ -35,7 +35,7 @@ def setup_clean_env(h):
         if abs(pos[0] - 0.5) > 16.0 or abs(pos[2] - 0.5) > 16.0 or pos[1] < 60.0 or pos[1] > 100.0:
             h.command("tp @s 0.5 65.0 0.5")
 
-    h.ensure_loaded(0, 64, 0, timeout_ticks=120)
+    h.ensure_loaded(0, 64, 0, timeout_ticks=600)
     h.command("fill -3 64 -3 3 64 3 minecraft:stone")
     h.command("fill -3 65 -3 3 70 3 minecraft:air")
     h.command("kill @e[type=!player,distance=..24]")

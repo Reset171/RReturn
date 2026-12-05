@@ -5,38 +5,44 @@ from . import setup_clean_env
 
 def test_6_remote_chunks_mob_cleanup(h):
     setup_clean_env(h)
-    h.tp(1111.5, 120, 1111.5)
-    h.command("kill @e[type=zombie,distance=..64]")
-    h.command("kill @e[type=cow,distance=..64]")
-    h.command("kill @e[type=oak_boat,distance=..64]")
-    h.command("setblock 1111 119 1111 minecraft:air")
-    h.wait(3)
+    try:
+        h.tp(1111.5, 120, 1111.5)
+        h.command("kill @e[type=zombie,distance=..64]")
+        h.command("kill @e[type=cow,distance=..64]")
+        h.command("kill @e[type=oak_boat,distance=..64]")
+        h.command("setblock 1111 119 1111 minecraft:air")
+        h.wait(3)
 
-    h.tp(0.5, 65, 0.5)
-    h.wait(3)
+        h.tp(0.5, 65, 0.5)
+        h.wait(3)
 
-    h.rreturn("set")
-    h.wait(2)
+        h.rreturn("set")
+        h.wait(2)
 
-    h.tp(1111.5, 120, 1111.5)
-    h.command("setblock 1111 119 1111 minecraft:stone")
-    h.command("summon zombie 1111.5 120 1111.5")
-    h.command("summon cow 1111.5 120 1111.5")
-    h.command("summon oak_boat 1111.5 120 1111.5")
-    h.wait(4)
-    assert h.has_entity("@e[type=zombie,distance=..32]"), "Zombie was not spawned in remote chunk"
+        h.tp(1111.5, 120, 1111.5)
+        h.command("setblock 1111 119 1111 minecraft:stone")
+        h.command("summon zombie 1111.5 120 1111.5")
+        h.command("summon cow 1111.5 120 1111.5")
+        h.command("summon oak_boat 1111.5 120 1111.5")
+        h.wait(4)
+        assert h.has_entity("@e[type=zombie,distance=..32]"), "Zombie was not spawned in remote chunk"
 
-    h.tp(2222.5, 120, 2222.5)
-    h.wait(4)
+        h.tp(2222.5, 120, 2222.5)
+        h.wait(4)
 
-    h.rreturn("load")
-    h.wait(6)
+        h.rreturn("load")
+        h.wait(6)
 
-    h.tp(1111.5, 120, 1111.5)
-    h.wait(6)
-    assert not h.has_entity("@e[type=zombie,distance=..32]"), "Zombies remained in remote chunk after rollback"
-    assert not h.has_entity("@e[type=cow,distance=..32]"), "Cows remained in remote chunk after rollback"
-    assert not h.has_entity("@e[type=oak_boat,distance=..32]"), "Boats remained in remote chunk after rollback"
+        h.tp(1111.5, 120, 1111.5)
+        h.wait(6)
+        assert not h.has_entity("@e[type=zombie,distance=..32]"), "Zombies remained in remote chunk after rollback"
+        assert not h.has_entity("@e[type=cow,distance=..32]"), "Cows remained in remote chunk after rollback"
+        assert not h.has_entity("@e[type=oak_boat,distance=..32]"), "Boats remained in remote chunk after rollback"
+    finally:
+        try:
+            h.tp(0.5, 65, 0.5)
+        except Exception:
+            pass
 
 
 def test_7_villager_ai_determinism(h):

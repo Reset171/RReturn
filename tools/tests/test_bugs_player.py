@@ -221,18 +221,25 @@ def test_71_combat_legacy_reset(h):
 
 def test_73_mace_wind_burst_reset(h):
     setup_clean_env(h)
-    h.tp(0.5, 75.0, 0.5)
-    h.command("give @s minecraft:mace 1")
-    h.select_slot(1)
-    h.wait(2)
-    h.rreturn("set")
-    h.wait(2)
-    h.tp(0.5, 65.0, 0.5)
-    h.wait(2)
-    h.rreturn("load")
-    h.wait(4)
-    pos = h.state().get("player", {}).get("position", [0, 0, 0])
-    assert pos[1] >= 70.0, f"Vertical height not restored after mace checkpoint: {pos}"
+    try:
+        h.command("setblock 0 74 0 minecraft:glass")
+        h.tp(0.5, 75.0, 0.5)
+        h.command("give @s minecraft:mace 1")
+        h.select_slot(1)
+        h.wait(2)
+        pos_saved = h.state().get("player", {}).get("position", [0, 0, 0])
+        assert pos_saved[1] >= 74.0, f"Player not standing on elevated platform before save: {pos_saved}"
+        h.rreturn("set")
+        h.wait(2)
+        h.command("setblock 0 74 0 minecraft:air")
+        h.tp(0.5, 65.0, 0.5)
+        h.wait(2)
+        h.rreturn("load")
+        h.wait(4)
+        pos = h.state().get("player", {}).get("position", [0, 0, 0])
+        assert pos[1] >= 70.0, f"Vertical height not restored after mace checkpoint: {pos}"
+    finally:
+        h.command("setblock 0 74 0 minecraft:air")
 
 
 def test_78_archaeology_brush_reset(h):

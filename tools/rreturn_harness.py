@@ -120,6 +120,7 @@ class RReturnHarness:
         self.launched_new_process = False
         self.created_worlds = {self.world}
         self.current_test_id = 0
+        self._rx_buf = b""
 
     def __enter__(self):
         return self
@@ -233,6 +234,7 @@ class RReturnHarness:
         purge_test_worlds_on_disk(self.instance)
 
     def close(self):
+        self._rx_buf = b""
         if self.sock:
             try:
                 self.sock.close()
@@ -277,14 +279,21 @@ class RReturnHarness:
         if not self.sock:
             self.connect()
         msg = (line.strip() + "\n").encode("utf-8")
-        self.sock.sendall(msg)
-        buf = b""
-        while not buf.endswith(b"\n"):
-            chunk = self.sock.recv(8192)
-            if not chunk:
-                raise ConnectionResetError("Socket closed by remote")
-            buf += chunk
-        return json.loads(buf.decode("utf-8"))
+        try:
+            self.sock.sendall(msg)
+            while True:
+                nl = self._rx_buf.find(b"\n")
+                if nl != -1:
+                    raw = self._rx_buf[:nl]
+                    self._rx_buf = self._rx_buf[nl + 1 :]
+                    return json.loads(raw.decode("utf-8"))
+                chunk = self.sock.recv(8192)
+                if not chunk:
+                    raise ConnectionResetError("Socket closed by remote")
+                self._rx_buf += chunk
+        except Exception:
+            self._rx_buf = b""
+            raise
 
     def command(self, cmd):
         cmd = cmd.strip()
@@ -357,7 +366,7 @@ class RReturnHarness:
     def block(self, x, y, z):
         return self.raw_send(f"block {int(x)} {int(y)} {int(z)}")
 
-    def ensure_loaded(self, x, y, z, timeout_ticks=240):
+    def ensure_loaded(self, x, y, z, timeout_ticks=600):
         bx, by, bz = int(x), int(y), int(z)
         steps = max(1, timeout_ticks // 2)
         for _ in range(steps):
@@ -392,9 +401,9 @@ class RReturnHarness:
             cmd += f" {entity_type}"
         return self.raw_send(cmd)
 
-    def tp(self, x, y, z):
+    def tp(self, x, y, z, timeout_ticks=600):
         res = self.command(f"tp @s {x} {y} {z}")
-        self.ensure_loaded(x, y, z)
+        self.ensure_loaded(x, y, z, timeout_ticks=timeout_ticks)
         return res
 
     def wait(self, ticks=5):

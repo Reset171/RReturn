@@ -355,13 +355,17 @@ def test_119_crafting_table_scrub_and_post_rollback_interaction(h):
         assert ui_open["screen"] == "inventory", ui_open
         assert ui_open["craft_size"] == 3, f"Expected craft_size 3: {ui_open}"
         assert ui_open["craft_table"] == [0, 65, 2], f"Expected craft_table [0,65,2]: {ui_open}"
+        craft_tick = _tick(h)
+        h.wait(3)
         h.raw_send("key esc tap")
         h.wait(10)
         assert _ui(h)["screen"] == "playing"
+        playing_tick = _tick(h)
+        h.wait(3)
 
         h.raw_send("key u tap")
         h.wait(2)
-        h.rreturn("scrub seek_ticks -15")
+        _scrub_seek_to_tick(h, craft_tick)
         h.wait(2)
         ui_prev = _ui(h)
         assert ui_prev["scrubbing"] is True
@@ -376,13 +380,13 @@ def test_119_crafting_table_scrub_and_post_rollback_interaction(h):
             f"Expected compact 1-row scrub HUD when Inventory/Crafting is open: {hud_craft}"
         )
 
-        h.rreturn("scrub seek_ticks 12")
+        _scrub_seek_to_tick(h, playing_tick)
         h.wait(2)
         ui_fwd_play = _ui(h)
         assert ui_fwd_play["screen"] == "playing" and ui_fwd_play["scrubbing"] is True, ui_fwd_play
         assert ui_fwd_play["pointer_captured"] is False, f"Re-grabbed cursor on Playing during scrub: {ui_fwd_play}"
 
-        h.rreturn("scrub seek_ticks -12")
+        _scrub_seek_to_tick(h, craft_tick)
         h.wait(2)
         h.raw_send("key enter tap")
         h.wait(3)
@@ -396,7 +400,7 @@ def test_119_crafting_table_scrub_and_post_rollback_interaction(h):
         h.wait(2)
         assert _ui(h)["craft_size"] == 3, f"Opening scrub collapsed 3x3 craft table at anchor: {_ui(h)}"
         assert _ui(h)["pointer_captured"] is False
-        h.rreturn("scrub seek_ticks -12")
+        _scrub_seek_to_tick(h, craft_tick)
         h.wait(2)
         h.raw_send("key esc tap")
         h.wait(3)
@@ -411,7 +415,7 @@ def test_119_crafting_table_scrub_and_post_rollback_interaction(h):
         h.raw_send("look 0 25")
         h.wait(1)
         h.raw_send("mouse right click")
-        h.wait(3)
+        h.wait(6)
         ui_post = _ui(h)
         scr_post = h.screen()
         assert ui_post["screen"] == "inventory", ui_post
@@ -531,16 +535,20 @@ def test_121_scrub_creative_survival_hud_mode_and_xp_transitions(h):
         h.wait(20)
         ui_cr = _ui(h)
         assert ui_cr["creative"] is True and ui_cr["client_game_mode"] == 1, ui_cr
+        cr_tick = _tick(h)
+        h.wait(3)
 
         h.command("gamemode survival")
         h.command("xp set @s 7 levels")
         h.wait(20)
         ui_sv = _ui(h)
         assert ui_sv["creative"] is False and ui_sv["client_game_mode"] == 0 and ui_sv["xp_level"] == 7, ui_sv
+        sv_tick = _tick(h)
+        h.wait(3)
 
         h.raw_send("key u tap")
         h.wait(2)
-        h.rreturn("scrub seek_ticks -30")
+        _scrub_seek_to_tick(h, cr_tick)
         h.wait(2)
         ui_rewound_cr = _ui(h)
         assert ui_rewound_cr["scrubbing"] is True
@@ -549,7 +557,7 @@ def test_121_scrub_creative_survival_hud_mode_and_xp_transitions(h):
         )
         assert h.state().get("gamemode") == "creative", h.state()
 
-        h.rreturn("scrub seek_ticks 25")
+        _scrub_seek_to_tick(h, sv_tick)
         h.wait(2)
         ui_fwd_sv = _ui(h)
         assert ui_fwd_sv["creative"] is False and ui_fwd_sv["client_game_mode"] == 0, ui_fwd_sv
@@ -563,7 +571,7 @@ def test_121_scrub_creative_survival_hud_mode_and_xp_transitions(h):
 
         h.raw_send("key u tap")
         h.wait(2)
-        h.rreturn("scrub seek_ticks -30")
+        _scrub_seek_to_tick(h, cr_tick)
         h.wait(2)
         h.raw_send("key enter tap")
         h.wait(4)
@@ -603,11 +611,15 @@ def test_122_scrub_f3_f4_gamemode_switcher_display(h):
         ui_sw1 = _ui(h)
         assert h.screen().get("screen") == "gamemode-switcher", h.screen()
         assert ui_sw1["screen"] == "game_mode_switcher" and ui_sw1["gamemode_switcher_selected"] == 0, ui_sw1
+        sw1_tick = _tick(h)
+        h.wait(3)
 
         h.raw_send("key f4 tap")
         h.wait(10)
         ui_sw2 = _ui(h)
         assert ui_sw2["screen"] == "game_mode_switcher" and ui_sw2["gamemode_switcher_selected"] == 2, ui_sw2
+        sw2_tick = _tick(h)
+        h.wait(3)
 
         h.raw_send("key f3 up")
         h.wait(10)
@@ -615,7 +627,7 @@ def test_122_scrub_f3_f4_gamemode_switcher_display(h):
 
         h.raw_send("key u tap")
         h.wait(2)
-        h.rreturn("scrub seek_ticks -15")
+        _scrub_seek_to_tick(h, sw2_tick)
         h.wait(2)
         ui_preview2 = _ui(h)
         assert ui_preview2["scrubbing"] is True
@@ -624,7 +636,7 @@ def test_122_scrub_f3_f4_gamemode_switcher_display(h):
         assert ui_preview2["gamemode_switcher_selected"] == 2, ui_preview2
         assert ui_preview2["creative"] is True and ui_preview2["client_game_mode"] == 1, ui_preview2
 
-        h.rreturn("scrub seek_ticks -8")
+        _scrub_seek_to_tick(h, sw1_tick)
         h.wait(2)
         ui_preview1 = _ui(h)
         assert ui_preview1["screen"] == "game_mode_switcher", ui_preview1
@@ -637,6 +649,10 @@ def test_122_scrub_f3_f4_gamemode_switcher_display(h):
         assert ui_end["scrubbing"] is False and ui_end["screen"] == "playing", ui_end
         assert h.state().get("gamemode") == "adventure", h.state()
     finally:
+        try:
+            h.raw_send("key f3 up")
+        except Exception:
+            pass
         try:
             if _ui(h).get("scrubbing"):
                 h.rreturn("scrub cancel")
@@ -694,16 +710,28 @@ def test_125_chat_history_rollback_and_scrub(h):
 
         h.wait(10)
         h.raw_send("chat scrub_t1_msg")
-        h.wait(28)
+        for _ in range(15):
+            msgs_t1, log_t1 = chat_texts()
+            if any("scrub_t1_msg" in m for m in msgs_t1) and any("scrub_t1_msg" in m for m in log_t1):
+                break
+            h.wait(1)
+        h.wait(6)
+        t1_tick = _tick(h)
+        h.wait(6)
         h.raw_send("chat scrub_t2_msg")
-        h.wait(12)
+        for _ in range(15):
+            msgs_before_u, log_before_u = chat_texts()
+            if any("scrub_t2_msg" in m for m in msgs_before_u) and any("scrub_t2_msg" in m for m in log_before_u):
+                break
+            h.wait(1)
+        h.wait(4)
 
         msgs_before_u, log_before_u = chat_texts()
         assert any("scrub_t2_msg" in m for m in msgs_before_u) and any("scrub_t2_msg" in m for m in log_before_u)
 
         h.raw_send("key u tap")
         h.wait(2)
-        h.rreturn("scrub seek_ticks -24")
+        _scrub_seek_to_tick(h, t1_tick)
         h.wait(3)
         msgs_prev, log_prev = chat_texts()
         assert any("scrub_t1_msg" in m for m in log_prev), f"Expected scrub_t1_msg in scrub preview: {log_prev}"
@@ -719,7 +747,7 @@ def test_125_chat_history_rollback_and_scrub(h):
 
         h.raw_send("key u tap")
         h.wait(2)
-        h.rreturn("scrub seek_ticks -24")
+        _scrub_seek_to_tick(h, t1_tick)
         h.wait(3)
         h.raw_send("key enter tap")
         h.wait(3)
@@ -939,19 +967,33 @@ def test_131_f5_perspective_save_rollback_and_scrub(h):
 def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
     """Item placed directly from creative menu into active hotbar slot must clear from visible hand on scrub."""
     setup_clean_env(h)
+
+    def _wait_creative_tab(tab_id="minecraft:colored_blocks"):
+        for _ in range(25):
+            ui_st = _ui(h)
+            if ui_st.get("screen") == "creative" and tab_id in ui_st.get("creative_tabs", {}):
+                return ui_st
+            h.wait(1)
+        raise AssertionError(f"Creative tab '{tab_id}' did not appear: {_ui(h)}")
+
     try:
         h.command("gamemode creative")
         h.command("clear @s")
         h.select_slot(0)
-        h.wait(4)
+        for _ in range(15):
+            ui_init = _ui(h)
+            if ui_init.get("creative") and ui_init.get("visible_main_hand") is None:
+                break
+            h.wait(1)
         assert _ui(h)["visible_main_hand"] is None, f"Expected empty hand initially: {_ui(h)}"
 
         h.rreturn("scrub on")
         h.wait(14)
+        empty1_tick = _tick(h)
+        h.wait(4)
 
         h.raw_send("key e tap")
-        h.wait(3)
-        ui_tabs = _ui(h)
+        ui_tabs = _wait_creative_tab("minecraft:colored_blocks")
         cb_pos = ui_tabs["creative_tabs"]["minecraft:colored_blocks"]
         h.raw_send(f"click-at {cb_pos[0]} {cb_pos[1]}")
         h.wait(2)
@@ -964,7 +1006,7 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
         scr = h.screen()
         hotbar0_rect = None
         for sl in scr.get("slots", []):
-            if sl.get("id") == 0 and isinstance(sl.get("rect"), list) and len(sl["rect"]) == 4:
+            if sl.get("slot") == 0 and isinstance(sl.get("rect"), list) and len(sl["rect"]) == 4:
                 hotbar0_rect = sl["rect"]
                 break
         if hotbar0_rect is not None:
@@ -981,10 +1023,12 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
         assert ui_held["visible_main_hand"] is not None, (
             f"Expected placed creative item in visible_main_hand: {ui_held}"
         )
+        held1_tick = _tick(h)
+        h.wait(4)
 
         h.raw_send("key u tap")
         h.wait(2)
-        h.rreturn("scrub seek_ticks -45")
+        _scrub_seek_to_tick(h, empty1_tick)
         h.wait(2)
 
         ui_prev = _ui(h)
@@ -995,13 +1039,13 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
         inv_prev = h.inventory().get("hotbar", [])
         assert inv_prev and inv_prev[0]["item"] is None, f"Hotbar slot 0 not empty on scrub preview: {inv_prev}"
 
-        h.rreturn("scrub seek_ticks 40")
+        _scrub_seek_to_tick(h, held1_tick)
         h.wait(2)
         assert _ui(h)["visible_main_hand"] is not None, (
             f"Scrub forward failed to restore creative hand item: {_ui(h)}"
         )
 
-        h.rreturn("scrub seek_ticks -45")
+        _scrub_seek_to_tick(h, empty1_tick)
         h.wait(2)
         assert _ui(h)["visible_main_hand"] is None
         h.raw_send("key enter tap")
@@ -1021,9 +1065,10 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
         h.wait(2)
         h.rreturn("scrub on")
         h.wait(14)
+        empty2_tick = _tick(h)
+        h.wait(4)
         h.raw_send("key e tap")
-        h.wait(3)
-        cb_pos = _ui(h)["creative_tabs"]["minecraft:colored_blocks"]
+        cb_pos = _wait_creative_tab("minecraft:colored_blocks")["creative_tabs"]["minecraft:colored_blocks"]
         h.raw_send(f"click-at {cb_pos[0]} {cb_pos[1]}")
         h.wait(2)
         slot0 = _ui(h)["creative_slot0"]
@@ -1035,7 +1080,7 @@ def test_132_creative_hotbar_direct_place_clears_hand_on_scrub(h):
 
         h.raw_send("key u tap")
         h.wait(2)
-        h.rreturn("scrub seek_ticks -32")
+        _scrub_seek_to_tick(h, empty2_tick)
         h.wait(2)
         assert _ui(h)["visible_main_hand"] is None, (
             f"Inside-creative scrub preview kept item in hand! {_ui(h)}"
@@ -1343,27 +1388,31 @@ def test_138_scrub_commit_chunk_streaming_and_no_lod_holes(h):
     fresh_world = f"{orig_world}_fresh_chunks_{h.current_test_id}"
     try:
         def _start_flying():
-            for _ in range(5):
+            for _ in range(12):
                 if h.state().get("player", {}).get("flying"):
                     return True
                 h.raw_send("key space down")
                 h.wait(1)
                 h.raw_send("key space up")
-                h.wait(2)
+                h.wait(1)
                 h.raw_send("key space down")
                 h.wait(1)
                 h.raw_send("key space up")
-                h.wait(2)
+                h.wait(1)
             return bool(h.state().get("player", {}).get("flying"))
 
         h.open_world(fresh_world, seed=12345, mode="creative")
         h.rreturn("dev on")
         h.command("gamemode creative")
-        h.wait(3)
+        for _ in range(40):
+            st_ready = h.rreturn("status --json")
+            if isinstance(st_ready, dict) and not st_ready.get("streaming_busy", False):
+                break
+            h.wait(2)
         st_init = h.state()
         p0 = st_init.get("player", {}).get("position", [0.5, 80.0, 0.5])
         h.tp(p0[0], 185.0, p0[2])
-        h.wait(3)
+        h.wait(2)
         assert h.state().get("player", {}).get("position", [0, 0, 0])[1] >= 165.0, (
             f"Initial tp above terrain failed: {h.state()}"
         )
@@ -1462,17 +1511,17 @@ def test_139_scrub_nether_portal_to_overworld_lighting_and_seamless(h):
     fresh_world = f"{orig_world}_t139"
     try:
         def _start_flying():
-            for _ in range(5):
+            for _ in range(12):
                 if h.state().get("player", {}).get("flying"):
                     return True
                 h.raw_send("key space down")
                 h.wait(1)
                 h.raw_send("key space up")
-                h.wait(2)
+                h.wait(1)
                 h.raw_send("key space down")
                 h.wait(1)
                 h.raw_send("key space up")
-                h.wait(2)
+                h.wait(1)
             return bool(h.state().get("player", {}).get("flying"))
 
         h.open_world(fresh_world, seed=12345, mode="creative")

@@ -266,6 +266,19 @@ def test_64_nether_spawn_determinism(h):
 
 def test_65_bow_arrow_spread_determinism(h):
     setup_clean_env(h)
+
+    def _step_and_wait(steps):
+        gt0 = h.rreturn("status --json")["game_time"]
+        h.command(f"tick step {int(steps)}")
+        for _ in range(100):
+            st = h.rreturn("status --json")
+            if st.get("game_time", -1) >= gt0 + int(steps):
+                return
+            h.wait(2)
+        raise AssertionError(
+            f"Server did not finish tick step {steps} from {gt0}: {h.rreturn('status --json')}"
+        )
+
     try:
         h.tp(0.5, 65.0, 0.5)
         h.command("fill -3 64 -3 16 64 3 minecraft:stone")
@@ -276,16 +289,16 @@ def test_65_bow_arrow_spread_determinism(h):
         h.rreturn("set")
         h.wait(2)
         h.command("summon arrow 0.5 67.0 0.5 {Motion:[0.5,0.2,0.0]}")
-        h.command("tick step 25")
-        h.wait(4)
+        _step_and_wait(25)
+        h.wait(2)
         assert h.has_entity("@e[type=arrow]"), "Arrow disappeared before pos1 check"
         pos1 = h.data_get_entity("@e[type=arrow,limit=1]", "Pos")
         h.command("kill @e[type=arrow]")
         h.rreturn("load")
         h.wait(2)
         h.command("summon arrow 0.5 67.0 0.5 {Motion:[0.5,0.2,0.0]}")
-        h.command("tick step 25")
-        h.wait(4)
+        _step_and_wait(25)
+        h.wait(2)
         assert h.has_entity("@e[type=arrow]"), "Arrow disappeared before pos2 check"
         pos2 = h.data_get_entity("@e[type=arrow,limit=1]", "Pos")
         assert pos1 == pos2, f"Arrow landing deviated across rollbacks: {pos1} vs {pos2}"

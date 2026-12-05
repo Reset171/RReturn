@@ -115,17 +115,31 @@ def _run_tnt11_chain_and_capture(h, label):
 
     h.command("tick unfreeze")
     waited = 105
-    for _ in range(45):
-        if not h.has_entity("@e[type=minecraft:tnt]"):
+    for _ in range(60):
+        st_now = h.rreturn("status --json")
+        if st_now.get("server_tnts", 0) == 0 and not h.has_entity("@e[type=minecraft:tnt]"):
             break
         h.wait(10)
         waited += 10
-    assert not h.has_entity("@e[type=minecraft:tnt]"), f"{label}: primed TNT did not finish exploding within {waited} ticks"
-    h.wait(10)
-    final_blocks = _capture_tnt_volume(h)
+    st_end = h.rreturn("status --json")
+    assert st_end.get("server_tnts", 0) == 0 and not h.has_entity("@e[type=minecraft:tnt]"), (
+        f"{label}: primed TNT did not finish exploding within {waited} ticks (server_tnts={st_end.get('server_tnts')})"
+    )
+    h.wait(4)
+    h.command("tick freeze")
+    h.wait(2)
     final_srv_blocks = _capture_tnt_volume(h, server=True)
+    final_blocks = _capture_tnt_volume(h)
+    for _ in range(25):
+        if final_blocks == final_srv_blocks:
+            break
+        h.wait(2)
+        final_blocks = _capture_tnt_volume(h)
     assert final_blocks["counts_high"].get("minecraft:tnt", 0) == 0, (
         f"{label}: unexploded TNT remained: {final_blocks['counts_high']}"
+    )
+    assert final_srv_blocks["counts_high"].get("minecraft:tnt", 0) == 0, (
+        f"{label}: unexploded server TNT remained: {final_srv_blocks['counts_high']}"
     )
     return {
         "gt_pre": gt_pre,
@@ -141,33 +155,48 @@ def _run_tnt11_chain_and_capture(h, label):
     }
 
 
+def _vol_diff_summary(base_vol, got_vol):
+    diffs = []
+    for k in ("counts_low", "counts_high"):
+        if base_vol[k] != got_vol[k]:
+            diffs.append(f"{k}: base={base_vol[k]} got={got_vol[k]}")
+    for k in ("blocks_low", "blocks_high"):
+        if base_vol[k] != got_vol[k]:
+            b_set = set(map(repr, base_vol[k]))
+            g_set = set(map(repr, got_vol[k]))
+            only_b = sorted(b_set - g_set)[:3]
+            only_g = sorted(g_set - b_set)[:3]
+            diffs.append(f"{k}: len {len(base_vol[k])} vs {len(got_vol[k])}, -base={only_b}, +got={only_g}")
+    return "; ".join(diffs)
+
+
 def _assert_run_matches(label, run_x, baseline):
     assert run_x["pre_sig"] == baseline["pre_sig"], (
         f"{label} pre-ignition server state diverged! base={baseline['pre_sig']} got={run_x['pre_sig']}"
     )
     assert run_x["mid85_blocks"] == baseline["mid85_blocks"], (
-        f"{label} +85t client blocks diverged! base={baseline['mid85_blocks']['counts_high']} got={run_x['mid85_blocks']['counts_high']}"
+        f"{label} +85t client blocks diverged! {_vol_diff_summary(baseline['mid85_blocks'], run_x['mid85_blocks'])}"
     )
     assert run_x["mid85_srv_blocks"] == baseline["mid85_srv_blocks"], (
-        f"{label} +85t server blocks diverged! base={baseline['mid85_srv_blocks']['counts_high']} got={run_x['mid85_srv_blocks']['counts_high']}"
+        f"{label} +85t server blocks diverged! {_vol_diff_summary(baseline['mid85_srv_blocks'], run_x['mid85_srv_blocks'])}"
     )
     assert run_x["mid85_sig"] == baseline["mid85_sig"], (
         f"{label} +85t server entities/RNG diverged! base={baseline['mid85_sig']} got={run_x['mid85_sig']}"
     )
     assert run_x["mid105_blocks"] == baseline["mid105_blocks"], (
-        f"{label} +105t client blocks diverged! base={baseline['mid105_blocks']['counts_high']} got={run_x['mid105_blocks']['counts_high']}"
+        f"{label} +105t client blocks diverged! {_vol_diff_summary(baseline['mid105_blocks'], run_x['mid105_blocks'])}"
     )
     assert run_x["mid105_srv_blocks"] == baseline["mid105_srv_blocks"], (
-        f"{label} +105t server blocks diverged! base={baseline['mid105_srv_blocks']['counts_high']} got={run_x['mid105_srv_blocks']['counts_high']}"
+        f"{label} +105t server blocks diverged! {_vol_diff_summary(baseline['mid105_srv_blocks'], run_x['mid105_srv_blocks'])}"
     )
     assert run_x["mid105_sig"] == baseline["mid105_sig"], (
         f"{label} +105t server entities/RNG diverged! base={baseline['mid105_sig']} got={run_x['mid105_sig']}"
     )
-    assert run_x["final_blocks"] == baseline["final_blocks"], (
-        f"{label} final client crater diverged! base={baseline['final_blocks']['counts_low']} got={run_x['final_blocks']['counts_low']}"
-    )
     assert run_x["final_srv_blocks"] == baseline["final_srv_blocks"], (
-        f"{label} final server crater diverged! base={baseline['final_srv_blocks']['counts_low']} got={run_x['final_srv_blocks']['counts_low']}"
+        f"{label} final server crater diverged! {_vol_diff_summary(baseline['final_srv_blocks'], run_x['final_srv_blocks'])}"
+    )
+    assert run_x["final_blocks"] == baseline["final_blocks"], (
+        f"{label} final client crater diverged! {_vol_diff_summary(baseline['final_blocks'], run_x['final_blocks'])}"
     )
 
 

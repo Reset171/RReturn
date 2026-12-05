@@ -190,6 +190,7 @@ from tools.tests.test_scrubbing_advanced import (
     test_147_scrub_streaming_audio_tape,
     test_148_scrub_seamless_commit_prematerialize_and_speed_fov,
     test_149_scrub_preview_cache_pool_gc_and_item_merge,
+    test_151_scrub_freezes_player_water_current_and_gravity,
 )
 
 HEAVY_WORLD_GROUPS = {"chunks", "dimensions", "portals"}
@@ -382,6 +383,7 @@ def build_test_catalog():
         (147, "Test 147: Scrub Streaming Tape Audio Engine", "scrubbing", test_147_scrub_streaming_audio_tape),
         (148, "Test 148: Scrub Seamless Commit Pre-Materialization and Speed FOV", "scrubbing", test_148_scrub_seamless_commit_prematerialize_and_speed_fov),
         (149, "Test 149: Scrub Preview Cache Pool GC and Item Merge", "scrubbing", test_149_scrub_preview_cache_pool_gc_and_item_merge),
+        (151, "Test 151: Scrub Freezes Player Water Current and Gravity", "scrubbing", test_151_scrub_freezes_player_water_current_and_gravity),
     ]
 
 

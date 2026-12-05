@@ -195,6 +195,38 @@ helper = "src/hooks/hook_poll_remote_pre.rs"
 bindings = []
 
 [[native.mixin]]
+id = "remote-tick-local-player-pre"
+target = "horizon_client::game::remote::Game<'_>::tick_local_player"
+kind = "HEAD"
+cancellable = true
+helper = "src/hooks/hook_tick_local_player_pre.rs"
+bindings = []
+
+[[native.mixin]]
+id = "fov-tick-pre"
+target = "horizon_client::game::fov::Game<'_>::tick_fov"
+kind = "HEAD"
+cancellable = true
+helper = "src/hooks/hook_tick_fov_pre.rs"
+bindings = []
+
+[[native.mixin]]
+id = "potions-tick-client-effects-pre"
+target = "horizon_client::game::potions::Game<'_>::tick_client_effects"
+kind = "HEAD"
+cancellable = true
+helper = "src/hooks/hook_tick_client_effects_pre.rs"
+bindings = []
+
+[[native.mixin]]
+id = "client-ambient-tick-pre"
+target = "horizon_client::game::client_ambient::Game<'_>::tick_client_ambient"
+kind = "HEAD"
+cancellable = true
+helper = "src/hooks/hook_tick_client_ambient_pre.rs"
+bindings = []
+
+[[native.mixin]]
 id = "hand-tick-pre"
 target = "horizon_client::game::hand::Game<'_>::tick_hand"
 kind = "HEAD"

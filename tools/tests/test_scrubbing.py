@@ -33,6 +33,25 @@ def _parse_health(chat_str):
     return float(nums[0]) if nums else None
 
 
+def _server_tick(h):
+    st = h.rreturn("status --json")
+    assert isinstance(st, dict) and "game_time" in st, f"Missing game_time in status: {st}"
+    return int(st["game_time"])
+
+
+def _scrub_seek_to_tick(h, target_tick):
+    info = h.rreturn("scrub seek_ticks 0")
+    m = re.search(r"to tick\s+(-?\d+(?:\.\d+)?)\s+\(", str(info))
+    assert m is not None, f"Unexpected scrub seek output: {info}"
+    cur_tick = float(m.group(1))
+    delta = target_tick - cur_tick
+    res = h.rreturn(f"scrub seek_ticks {delta:.2f}")
+    assert re.search(r"to tick\s+(-?\d+(?:\.\d+)?)\s+\(", str(res)) is not None, (
+        f"Failed scrub seek to {target_tick} (delta={delta}): {res}"
+    )
+    return res
+
+
 def test_83_interactive_time_scrubbing_and_rewind(h):
     setup_clean_env(h)
     h.tp(0.5, 65, 0.5)
@@ -121,123 +140,157 @@ def test_83_interactive_time_scrubbing_and_rewind(h):
 
 def test_84_scrub_mob_motion_freeze_and_no_extrapolation(h):
     setup_clean_env(h)
-    h.rreturn("scrub on")
-    h.tp(0.5, 65, 0.5)
-    h.wait(10)
+    try:
+        h.rreturn("scrub on")
+        h.tp(0.5, 65, 0.5)
+        h.wait(10)
 
-    h.command("kill @e[tag=scrub_villager]")
-    h.wait(2)
+        h.command("kill @e[tag=scrub_villager]")
+        h.wait(2)
 
-    h.command("summon minecraft:villager 0.5 65.0 5.0 {Tags:['scrub_villager'],NoAI:0b,Motion:[0.0,0.0,0.25]}")
-    h.wait(14)
-    assert h.has_entity("@e[tag=scrub_villager]"), "Villager did not spawn"
+        h.command("summon minecraft:villager 0.5 65.0 5.0 {Tags:['scrub_villager'],NoAI:0b}")
+        for _ in range(15):
+            if h.has_entity("@e[tag=scrub_villager]"):
+                break
+            h.wait(1)
+        assert h.has_entity("@e[tag=scrub_villager]"), "Villager did not spawn"
+        h.wait(2)
+        t_before_dash = _server_tick(h)
+        raw_before = h.data_get_entity("@e[tag=scrub_villager,limit=1]", "Pos")
+        pos_before = _parse_pos(raw_before)
+        assert pos_before is not None, f"Could not parse entity Pos before motion: {raw_before}"
 
-    res = h.rreturn("scrub start")
-    assert "started" in str(res).lower(), f"Unexpected scrub start response: {res}"
+        h.command("data merge entity @e[tag=scrub_villager,limit=1] {Motion:[0.0d,0.0d,0.65d]}")
+        h.wait(14)
 
-    raw_start = h.data_get_entity("@e[tag=scrub_villager,limit=1]", "Pos")
-    pos_start = _parse_pos(raw_start)
-    assert pos_start is not None, f"Could not parse entity Pos at scrub start: {raw_start}"
-    z_start = pos_start[2]
+        res = h.rreturn("scrub start")
+        assert "started" in str(res).lower(), f"Unexpected scrub start response: {res}"
 
-    h.wait(6)
-    raw_frozen = h.data_get_entity("@e[tag=scrub_villager,limit=1]", "Pos")
-    pos_frozen = _parse_pos(raw_frozen)
-    assert pos_frozen is not None, f"Could not parse entity Pos during scrub: {raw_frozen}"
-    z_frozen = pos_frozen[2]
+        raw_start = h.data_get_entity("@e[tag=scrub_villager,limit=1]", "Pos")
+        pos_start = _parse_pos(raw_start)
+        assert pos_start is not None, f"Could not parse entity Pos at scrub start: {raw_start}"
+        z_start = pos_start[2]
+        assert z_start > pos_before[2] + 0.15, (
+            f"Villager did not advance after motion merge: before={pos_before}, start={pos_start}"
+        )
 
-    assert abs(z_frozen - z_start) < 0.001, (
-        f"Mob advanced forward during scrub freeze! At start: {z_start}, After wait: {z_frozen}"
-    )
+        h.wait(6)
+        raw_frozen = h.data_get_entity("@e[tag=scrub_villager,limit=1]", "Pos")
+        pos_frozen = _parse_pos(raw_frozen)
+        assert pos_frozen is not None, f"Could not parse entity Pos during scrub: {raw_frozen}"
+        z_frozen = pos_frozen[2]
 
-    h.rreturn("scrub step -8.0")
-    res_commit = str(h.rreturn("scrub commit"))
-    assert "committed" in res_commit.lower(), f"Unexpected scrub commit response: {res_commit}"
-    h.wait(1)
+        assert abs(z_frozen - z_start) < 0.001, (
+            f"Mob advanced forward during scrub freeze! At start: {z_start}, After wait: {z_frozen}"
+        )
 
-    raw_rewound = h.data_get_entity("@e[tag=scrub_villager,limit=1]", "Pos")
-    pos_rewound = _parse_pos(raw_rewound)
-    assert pos_rewound is not None, f"Could not parse rewound Pos: {raw_rewound}"
-    z_rewound = pos_rewound[2]
-    assert z_rewound < z_start - 0.05, (
-        f"Mob did not rewind backwards after commit! Start Z: {z_start}, Rewound Z: {z_rewound}"
-    )
+        _scrub_seek_to_tick(h, t_before_dash)
+        res_commit = str(h.rreturn("scrub commit"))
+        assert "committed" in res_commit.lower(), f"Unexpected scrub commit response: {res_commit}"
 
-    h.command("kill @e[tag=scrub_villager]")
-    h.wait(4)
+        raw_rewound = h.data_get_entity("@e[tag=scrub_villager,limit=1]", "Pos")
+        pos_rewound = _parse_pos(raw_rewound)
+        assert pos_rewound is not None, f"Could not parse rewound Pos: {raw_rewound}"
+        z_rewound = pos_rewound[2]
+        assert z_rewound < z_start - 0.05, (
+            f"Mob did not rewind backwards after commit! Start Z: {z_start}, Rewound Z: {z_rewound}"
+        )
+    finally:
+        try:
+            if h.rreturn("ui state").get("scrubbing"):
+                h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.rreturn("scrub off")
+        h.command("kill @e[tag=scrub_villager]")
+        h.wait(4)
 
 
 def test_85_scrub_fov_bobbing_and_hurt_overlay(h):
     setup_clean_env(h)
-    h.rreturn("scrub on")
-    h.tp(0.5, 65, 0.5)
-    h.wait(10)
+    try:
+        h.rreturn("scrub on")
+        h.tp(0.5, 65, 0.5)
+        h.wait(10)
 
-    h.command("kill @e[tag=scrub_cow]")
-    h.command("summon minecraft:cow 0.5 65.0 4.0 {Tags:['scrub_cow']}")
-    h.wait(20)
-    assert h.has_entity("@e[tag=scrub_cow]"), "Cow did not spawn"
+        h.command("kill @e[tag=scrub_cow]")
+        h.command("summon minecraft:cow 0.5 65.0 4.0 {Tags:['scrub_cow']}")
+        for _ in range(15):
+            if h.has_entity("@e[tag=scrub_cow]"):
+                break
+            h.wait(1)
+        assert h.has_entity("@e[tag=scrub_cow]"), "Cow did not spawn"
+        h.wait(2)
 
-    h.command("damage @e[tag=scrub_cow,limit=1] 2")
-    h.wait(2)
-    t_dmg_str = str(h.command("time query gametime"))
-    dmg_nums = re.findall(r"\d+", t_dmg_str)
-    dmg_tick = int(dmg_nums[0]) if dmg_nums else 0
+        dmg_tick = None
+        ht_during_damage = ""
+        for _ in range(4):
+            h.command("damage @e[tag=scrub_cow,limit=1] 2")
+            t1 = _server_tick(h)
+            ht_during_damage = h.data_get_entity("@e[tag=scrub_cow,limit=1]", "HurtTime")
+            t2 = _server_tick(h)
+            nums = re.findall(r"\d+", ht_during_damage)
+            ht_val = int(nums[0]) if nums else 0
+            if ht_val > 0 and (t2 - t1) < ht_val:
+                dmg_tick = t2
+                break
+            h.wait(12)
+        assert dmg_tick is not None, f"Expected hurt time > 0 right after damage: {ht_during_damage}"
 
-    ht_during_damage = h.data_get_entity("@e[tag=scrub_cow,limit=1]", "HurtTime")
-    nums = re.findall(r"\d+", ht_during_damage)
-    ht_val = int(nums[0]) if nums else 0
-    assert ht_val > 0, f"Expected hurt time > 0 right after damage: {ht_during_damage}"
+        for _ in range(15):
+            ht_recovered = h.data_get_entity("@e[tag=scrub_cow,limit=1]", "HurtTime")
+            nums = re.findall(r"\d+", ht_recovered)
+            ht_rec_val = int(nums[0]) if nums else -1
+            if ht_rec_val == 0:
+                break
+            h.wait(2)
+        assert ht_rec_val == 0, f"Expected hurt time to recover to 0: {ht_recovered}"
 
-    h.wait(10)
-    ht_recovered = h.data_get_entity("@e[tag=scrub_cow,limit=1]", "HurtTime")
-    nums = re.findall(r"\d+", ht_recovered)
-    ht_rec_val = int(nums[0]) if nums else -1
-    assert ht_rec_val == 0, f"Expected hurt time to recover to 0: {ht_recovered}"
+        res = h.rreturn("scrub start")
+        assert "started" in str(res).lower(), f"Unexpected scrub start: {res}"
 
-    res = h.rreturn("scrub start")
-    assert "started" in str(res).lower(), f"Unexpected scrub start: {res}"
+        _scrub_seek_to_tick(h, dmg_tick)
+        res_commit = str(h.rreturn("scrub commit"))
+        assert "committed" in res_commit.lower(), f"Unexpected commit: {res_commit}"
 
-    status = _parse_res(h.rreturn("scrub status"))
-    anchor_tick = status.get("anchor_tick", 0)
-    if anchor_tick > dmg_tick and dmg_tick > 0:
-        step_val = -float(anchor_tick - dmg_tick) / 1.5
-    else:
-        step_val = -10.0
+        ht_rewound = h.data_get_entity("@e[tag=scrub_cow,limit=1]", "HurtTime")
+        nums = re.findall(r"\d+", ht_rewound)
+        ht_rewound_val = int(nums[0]) if nums else 0
+        assert ht_rewound_val > 0, f"Cow hurt_time was not restored on rewind: {ht_rewound} (dmg_tick={dmg_tick})"
 
-    h.rreturn(f"scrub step {step_val:.2f}")
-    res_commit = str(h.rreturn("scrub commit"))
-    assert "committed" in res_commit.lower(), f"Unexpected commit: {res_commit}"
-    h.wait(2)
+        h.command("effect give @s minecraft:speed 10 3 true")
+        h.wait(8)
+        st_fast = _parse_res(h.rreturn("scrub status"))
+        fov_fast = st_fast.get("fov_modifier", 1.0)
+        fast_tick = int(st_fast.get("render_game_time") or _server_tick(h))
+        assert fov_fast > 1.05, f"Expected higher FOV modifier with speed: {fov_fast}"
 
-    ht_rewound = h.data_get_entity("@e[tag=scrub_cow,limit=1]", "HurtTime")
-    nums = re.findall(r"\d+", ht_rewound)
-    ht_rewound_val = int(nums[0]) if nums else 0
-    assert ht_rewound_val > 0, f"Cow hurt_time was not restored on rewind: {ht_rewound}"
+        h.command("effect clear @s")
+        for _ in range(15):
+            st_normal = _parse_res(h.rreturn("scrub status"))
+            fov_normal = st_normal.get("fov_modifier", 1.0)
+            if fov_normal < 1.02:
+                break
+            h.wait(2)
+        assert fov_normal < fov_fast, f"Expected FOV modifier to return to normal: {fov_normal}"
 
-    h.command("kill @e[tag=scrub_cow]")
-    h.wait(2)
-
-    h.command("effect give @s minecraft:speed 10 3 true")
-    h.wait(8)
-    st_fast = _parse_res(h.rreturn("scrub status"))
-    fov_fast = st_fast.get("fov_modifier", 1.0)
-    assert fov_fast > 1.05, f"Expected higher FOV modifier with speed: {fov_fast}"
-
-    h.command("effect clear @s")
-    h.wait(12)
-    st_normal = _parse_res(h.rreturn("scrub status"))
-    fov_normal = st_normal.get("fov_modifier", 1.0)
-    assert fov_normal < fov_fast, f"Expected FOV modifier to return to normal: {fov_normal}"
-
-    h.rreturn("scrub start")
-    h.rreturn("scrub step -8.0")
-    st_rewound_fov = _parse_res(h.rreturn("scrub status"))
-    fov_rewound = st_rewound_fov.get("fov_modifier", 1.0)
-    assert fov_rewound > fov_normal, f"Expected FOV to expand on rewind to speed burst: {fov_rewound} vs normal {fov_normal}"
-
-    h.rreturn("scrub cancel")
-    h.wait(2)
+        h.rreturn("scrub start")
+        _scrub_seek_to_tick(h, fast_tick)
+        st_rewound_fov = _parse_res(h.rreturn("scrub status"))
+        fov_rewound = st_rewound_fov.get("fov_modifier", 1.0)
+        assert fov_rewound > fov_normal, (
+            f"Expected FOV to expand on rewind to speed burst: {fov_rewound} vs normal {fov_normal}"
+        )
+    finally:
+        try:
+            if h.rreturn("ui state").get("scrubbing"):
+                h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.rreturn("scrub off")
+        h.command("effect clear @s")
+        h.command("kill @e[tag=scrub_cow]")
+        h.wait(2)
 
 
 def test_86_scrub_player_inventory_health_and_effects_no_dupe(h):

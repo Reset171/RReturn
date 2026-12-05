@@ -1381,26 +1381,46 @@ def test_137_scrub_commit_camera_turn_and_world_load_gate(h):
         h.open_world(orig_world, seed=12345)
 
 
+def _ensure_creative_flight(h, keep_pos=None):
+    for _ in range(3):
+        if h.state().get("player", {}).get("flying"):
+            return True
+        h.raw_send("key space down")
+        h.wait(1)
+        h.raw_send("key space up")
+        h.wait(1)
+        h.raw_send("key space down")
+        h.wait(1)
+        h.raw_send("key space up")
+        h.wait(1)
+    if not h.state().get("player", {}).get("flying"):
+        # At 10 ticks/frame on software Vulkan, wait(1) exceeds the 7-tick
+        # double-tap window; spectator->creative in mid-air preserves flying=True
+        # on Horizon's server abilities check once server position is above ground.
+        if keep_pos is not None:
+            h.tp(keep_pos[0], keep_pos[1], keep_pos[2])
+            h.wait(3)
+        h.command("gamemode spectator")
+        for _ in range(15):
+            st_sp = h.state()
+            if st_sp.get("gamemode") == "spectator" and st_sp.get("player", {}).get("flying"):
+                break
+            h.wait(1)
+        h.command("gamemode creative")
+        for _ in range(15):
+            st_f = h.state()
+            if st_f.get("gamemode") == "creative" and st_f.get("player", {}).get("flying"):
+                return True
+            h.wait(1)
+    return bool(h.state().get("player", {}).get("flying"))
+
+
 def test_138_scrub_commit_chunk_streaming_and_no_lod_holes(h):
     """Scrub commit after world creation/chunk growth must neither wipe outer chunks nor stall future chunk streaming."""
     setup_clean_env(h)
     orig_world = h.world
     fresh_world = f"{orig_world}_fresh_chunks_{h.current_test_id}"
     try:
-        def _start_flying():
-            for _ in range(12):
-                if h.state().get("player", {}).get("flying"):
-                    return True
-                h.raw_send("key space down")
-                h.wait(1)
-                h.raw_send("key space up")
-                h.wait(1)
-                h.raw_send("key space down")
-                h.wait(1)
-                h.raw_send("key space up")
-                h.wait(1)
-            return bool(h.state().get("player", {}).get("flying"))
-
         h.open_world(fresh_world, seed=12345, mode="creative")
         h.rreturn("dev on")
         h.command("gamemode creative")
@@ -1416,7 +1436,9 @@ def test_138_scrub_commit_chunk_streaming_and_no_lod_holes(h):
         assert h.state().get("player", {}).get("position", [0, 0, 0])[1] >= 165.0, (
             f"Initial tp above terrain failed: {h.state()}"
         )
-        assert _start_flying(), f"Could not toggle creative flight before scrub on: {h.state()}"
+        assert _ensure_creative_flight(h, keep_pos=(p0[0], 185.0, p0[2])), (
+            f"Could not toggle creative flight before scrub on: {h.state()}"
+        )
         h.rreturn("scrub on")
 
         # Let initial + outer chunks stream over several ticks before rewinding to start
@@ -1441,7 +1463,9 @@ def test_138_scrub_commit_chunk_streaming_and_no_lod_holes(h):
         # Now fly forward across unvisited chunks and verify movement + chunk streaming work cleanly
         pos_stay = h.state().get("player", {}).get("position", p0)
         h.raw_send("look 0.0 0.0")
-        assert _start_flying(), f"Could not toggle creative flight after scrub commit: {h.state()}"
+        assert _ensure_creative_flight(h, keep_pos=pos_stay), (
+            f"Could not toggle creative flight after scrub commit: {h.state()}"
+        )
         h.raw_send("key w down")
         h.wait(60)
         h.raw_send("key w up")
@@ -1476,7 +1500,9 @@ def test_138_scrub_commit_chunk_streaming_and_no_lod_holes(h):
         )
 
         h.raw_send("look 0.0 0.0")
-        assert _start_flying(), f"Could not toggle creative flight after far-tp scrub commit: {h.state()}"
+        assert _ensure_creative_flight(h, keep_pos=pos_after), (
+            f"Could not toggle creative flight after far-tp scrub commit: {h.state()}"
+        )
         h.raw_send("key w down")
         h.wait(60)
         h.raw_send("key w up")
@@ -1511,18 +1537,7 @@ def test_139_scrub_nether_portal_to_overworld_lighting_and_seamless(h):
     fresh_world = f"{orig_world}_t139"
     try:
         def _start_flying():
-            for _ in range(12):
-                if h.state().get("player", {}).get("flying"):
-                    return True
-                h.raw_send("key space down")
-                h.wait(1)
-                h.raw_send("key space up")
-                h.wait(1)
-                h.raw_send("key space down")
-                h.wait(1)
-                h.raw_send("key space up")
-                h.wait(1)
-            return bool(h.state().get("player", {}).get("flying"))
+            return _ensure_creative_flight(h)
 
         h.open_world(fresh_world, seed=12345, mode="creative")
         h.rreturn("dev on")

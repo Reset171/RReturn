@@ -2225,3 +2225,91 @@ def test_149_scrub_preview_cache_pool_gc_and_item_merge(h):
         h.command("kill @e[tag=t149_tmp]")
         h.rreturn("scrub off")
         h.wait(2)
+
+
+def test_151_scrub_freezes_player_water_current_and_gravity(h):
+    """During scrub preview (including pause cache and reverse play/pause), player physics (water current & gravity) must stay frozen."""
+    _setup_scrub(h)
+    try:
+        h.command("gamemode creative @s")
+        h.command("fill -2 64 -2 2 64 16 minecraft:stone")
+        h.command("fill -1 65 -1 1 68 15 minecraft:air")
+        h.command("fill -2 65 -2 -2 68 16 minecraft:stone")
+        h.command("fill 2 65 -2 2 68 16 minecraft:stone")
+        h.command("fill -1 65 -2 1 68 -2 minecraft:stone")
+        h.command("fill -1 65 16 1 68 16 minecraft:stone")
+        h.command("setblock 0 65 0 minecraft:water")
+        for _ in range(30):
+            if "water" in str(h.block(0, 65, 4).get("block", "")).lower():
+                break
+            h.wait(2)
+        assert "water" in str(h.block(0, 65, 4).get("block", "")).lower(), "Water channel did not flow to z=4"
+
+        # Verify water current carries survival player before scrub.
+        h.command("gamemode survival @s")
+        h.tp(0.5, 65.0, 2.0)
+        h.wait(12)
+        pos_flow = h.state().get("player", {}).get("position", [0, 0, 0])
+        assert pos_flow[2] > 2.3, f"Water current did not push player before scrub (invalid baseline): {pos_flow}"
+
+        # Reset into active current, play a few ticks, enter scrub and pause.
+        h.tp(0.5, 65.0, 2.0)
+        h.wait(8)
+        res_s = h.rreturn("scrub start")
+        assert "started" in str(res_s).lower(), res_s
+        h.rreturn("scrub play -1.0")
+        h.wait(4)
+        h.rreturn("scrub pause")
+        h.wait(2)
+
+        st_paused = h.state()
+        t_paused = int(st_paused.get("ticks", 0))
+        pos_paused = list(st_paused.get("player", {}).get("position", [0, 0, 0]))
+        assert 0.0 < pos_paused[0] < 1.0 and pos_paused[2] >= 1.5, f"Unexpected paused position in water: {pos_paused}"
+
+        # Hold stationary paused preview for >1s while water surrounds the player.
+        h.wait(25)
+        st_after = h.state()
+        t_after = int(st_after.get("ticks", 0))
+        pos_after = list(st_after.get("player", {}).get("position", [0, 0, 0]))
+        assert t_after >= t_paused + 20, f"Client ticks did not advance during scrub wait: {t_paused} -> {t_after}"
+        drift = max(abs(pos_after[i] - pos_paused[i]) for i in range(3))
+        assert drift < 1e-4, (
+            f"Player physics leaked during paused scrub in water current! paused={pos_paused}, after={pos_after}, drift={drift:.6f}"
+        )
+
+        # Cancel scrub and confirm normal water physics resumes.
+        res_x = h.rreturn("scrub cancel")
+        assert "cancel" in str(res_x).lower(), res_x
+        h.tp(0.5, 65.0, 2.0)
+        h.wait(12)
+        pos_resumed = h.state().get("player", {}).get("position", [0, 0, 0])
+        assert pos_resumed[2] > 2.3, f"Water current did not resume after scrub cancel: {pos_resumed}"
+
+        # Part B: Mid-air freefall must also stay frozen during scrub pause.
+        h.tp(0.5, 92.0, 2.0)
+        h.wait(4)
+        res_s2 = h.rreturn("scrub start")
+        assert "started" in str(res_s2).lower(), res_s2
+        h.rreturn("scrub pause")
+        h.wait(2)
+        pos_air0 = list(h.state().get("player", {}).get("position", [0, 0, 0]))
+        assert pos_air0[1] > 75.0, f"Player already hit ground before air scrub check: {pos_air0}"
+        h.wait(22)
+        pos_air1 = list(h.state().get("player", {}).get("position", [0, 0, 0]))
+        air_drift = max(abs(pos_air1[i] - pos_air0[i]) for i in range(3))
+        assert air_drift < 1e-4, (
+            f"Gravity leaked during paused mid-air scrub! before={pos_air0}, after={pos_air1}, drift={air_drift:.6f}"
+        )
+        h.rreturn("scrub cancel")
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.command("gamemode creative @s")
+        h.tp(0.5, 65.0, 0.5)
+        h.command("fill -2 64 -2 2 68 16 minecraft:air")
+        h.command("fill -2 64 -2 2 64 16 minecraft:grass_block")
+        h.rreturn("scrub off")
+        h.wait(2)

@@ -65,12 +65,53 @@ fn should_keep_discarded_event(ev: &Event) -> bool {
 
 thread_local! {
     static REMOTE_CRAFT_TABLE_POS: RefCell<Option<(i32, [i32; 3])>> = const { RefCell::new(None) };
+    static REMOTE_MERCHANT_MOB_UUID: RefCell<Option<(i32, [i32; 4])>> = const { RefCell::new(None) };
 }
 
 fn clear_remote_craft_table_pos() {
     REMOTE_CRAFT_TABLE_POS.with(|c| {
         *c.borrow_mut() = None;
     });
+}
+
+fn clear_remote_merchant_mob_uuid() {
+    REMOTE_MERCHANT_MOB_UUID.with(|c| {
+        *c.borrow_mut() = None;
+    });
+}
+
+fn parse_uuid_str_words(s: &str) -> Option<[i32; 4]> {
+    let hex: String = s.bytes().filter(|&b| b != b'-').map(char::from).collect();
+    if hex.len() != 32 || (s.len() != 32 && s.len() != 36) {
+        return None;
+    }
+    let val = u128::from_str_radix(&hex, 16).ok()?;
+    Some([
+        (val >> 96) as i32,
+        (val >> 64) as i32,
+        (val >> 32) as i32,
+        val as i32,
+    ])
+}
+
+fn extract_merchant_uuid_from_tag(tag: &horizon_core::nbt::Tag) -> Option<[i32; 4]> {
+    use horizon_core::nbt::{JavaString, Tag};
+    let Tag::Compound(c) = tag else {
+        return None;
+    };
+    if let Some(Tag::Compound(he)) = c.get(&JavaString::from("hover_event"))
+        && let Some(Tag::IntArray(arr)) = he.get(&JavaString::from("uuid"))
+        && arr.len() == 4
+    {
+        return Some([arr[0], arr[1], arr[2], arr[3]]);
+    }
+    if let Some(Tag::String(s)) = c.get(&JavaString::from("insertion")) {
+        let lossy = s.to_string_lossy();
+        if let Some(words) = parse_uuid_str_words(&lossy) {
+            return Some(words);
+        }
+    }
+    None
 }
 
 pub trait RemoteExt {
@@ -84,6 +125,7 @@ pub trait GameRemoteContainerExt {
     fn rreturn_remote_close_local_only(&mut self);
     fn rreturn_on_remote_open_screen_pre(&self, p: &OpenScreen);
     fn rreturn_craft_table_pos(&self) -> Option<[i32; 3]>;
+    fn rreturn_merchant_mob_uuid(&self) -> Option<[i32; 4]>;
     fn rreturn_craft_result(&self) -> Option<ItemStack>;
     fn rreturn_set_craft_result(&mut self, item: Option<ItemStack>);
     fn rreturn_sync_player_heads(&mut self, uuids: &[u128]) -> HashMap<u128, String>;
@@ -119,6 +161,7 @@ pub trait GameRemoteContainerExt {
 impl GameRemoteContainerExt for super::Game<'_> {
     fn rreturn_remote_close_local_only(&mut self) {
         clear_remote_craft_table_pos();
+        clear_remote_merchant_mob_uuid();
         self.remote_close_local();
     }
 
@@ -417,9 +460,31 @@ impl GameRemoteContainerExt for super::Game<'_> {
             REMOTE_CRAFT_TABLE_POS.with(|c| {
                 *c.borrow_mut() = pos.map(|coords| (p.container, coords));
             });
+            clear_remote_merchant_mob_uuid();
+        } else if menu_name.as_deref() == Some("minecraft:merchant") {
+            clear_remote_craft_table_pos();
+            let uuid = extract_merchant_uuid_from_tag(&p.title);
+            REMOTE_MERCHANT_MOB_UUID.with(|c| {
+                *c.borrow_mut() = uuid.map(|words| (p.container, words));
+            });
         } else {
             clear_remote_craft_table_pos();
+            clear_remote_merchant_mob_uuid();
         }
+    }
+
+    fn rreturn_merchant_mob_uuid(&self) -> Option<[i32; 4]> {
+        let win = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.menu.as_ref())
+            .filter(|(_, name)| name == "minecraft:merchant")
+            .map(|(id, _)| *id)?;
+        REMOTE_MERCHANT_MOB_UUID.with(|c| {
+            c.borrow()
+                .filter(|(saved_win, _)| *saved_win == win)
+                .map(|(_, uuid)| uuid)
+        })
     }
 
     fn rreturn_craft_table_pos(&self) -> Option<[i32; 3]> {
@@ -689,6 +754,7 @@ impl RemoteExt for Remote {
 
     fn rreturn_clear_remote_menu(&mut self) {
         clear_remote_craft_table_pos();
+        clear_remote_merchant_mob_uuid();
         self.menu = ClientMenu::default();
         self.craft_result = None;
         self.menu_title = None;
@@ -697,6 +763,7 @@ impl RemoteExt for Remote {
 
     fn rreturn_clear_transient_menu_state(&mut self) {
         clear_remote_craft_table_pos();
+        clear_remote_merchant_mob_uuid();
         self.menu = ClientMenu::default();
         self.craft_result = None;
         self.menu_title = None;
@@ -707,6 +774,7 @@ impl RemoteExt for Remote {
 
     fn rreturn_reset_client_state(&mut self) {
         clear_remote_craft_table_pos();
+        clear_remote_merchant_mob_uuid();
         self.camera = None;
         self.use_item = None;
         self.predictions.clear();

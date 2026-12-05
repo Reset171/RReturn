@@ -383,7 +383,7 @@ pub fn close_client_container_local(game: &mut Game<'_>) {
     game.pad_clear_focus();
     game.mod_browser_closed();
     game.reset_inventory_clicks();
-    game.close_station();
+    game.rreturn_close_station_local_only();
     game.mount_closed();
     game.recipe_ui.reset_screen();
     if game.remote.is_some() {
@@ -484,6 +484,13 @@ pub fn capture_client_ui_snapshot(game: &Game<'_>) -> ClientUiSnapshot {
         .get(game.creative_screen.selected)
         .map(|t| t.id.clone());
     let chat = game.ui.chat_screen.as_ref();
+    let mut station = game.rreturn_capture_station_ui();
+    if let Some(st) = station.as_mut()
+        && let Some(m) = st.merchant.as_mut()
+        && m.mob_uuid.is_none()
+    {
+        m.mob_uuid = game.rreturn_merchant_mob_uuid();
+    }
     ClientUiSnapshot {
         screen: UiScreenKind::from_screen(game.screen),
         creative_tab_id,
@@ -517,7 +524,7 @@ pub fn capture_client_ui_snapshot(game: &Game<'_>) -> ClientUiSnapshot {
             .open_container_slots
             .map(|(p, n)| ([p.0, p.1, p.2], n)),
         ender_open: game.ender_open.map(|p| [p.0, p.1, p.2]),
-        station: game.rreturn_capture_station_ui(),
+        station,
         recipe_ui: game.rreturn_capture_recipe_ui(),
         recipe_book_open: game.level.recipe_book.open,
         recipe_book_filtering: game.level.recipe_book.filtering,
@@ -1215,6 +1222,36 @@ pub fn ui_state_json(game: &Game<'_>) -> serde_json::Value {
         map.insert("yaw".into(), serde_json::json!(game.yaw));
         map.insert("pitch".into(), serde_json::json!(game.pitch));
         map.insert("mobs_count".into(), serde_json::json!(game.mobs.len()));
+        let merch = s.station.as_ref().and_then(|st| st.merchant.as_ref());
+        map.insert(
+            "station_result".into(),
+            serde_json::json!(s.station.as_ref().and_then(|st| st.result.as_ref().map(|i| i.item.to_string()))),
+        );
+        map.insert("station_merchant_open".into(), serde_json::json!(merch.is_some()));
+        map.insert(
+            "station_merchant_offers".into(),
+            serde_json::json!(merch.map(|m| m.offers.len())),
+        );
+        map.insert(
+            "station_merchant_level".into(),
+            serde_json::json!(merch.map(|m| m.level)),
+        );
+        map.insert(
+            "station_merchant_xp".into(),
+            serde_json::json!(merch.map(|m| m.xp)),
+        );
+        map.insert(
+            "station_merchant_scroll".into(),
+            serde_json::json!(merch.map(|m| m.scroll)),
+        );
+        map.insert(
+            "station_merchant_focused".into(),
+            serde_json::json!(merch.and_then(|m| m.focused)),
+        );
+        map.insert(
+            "station_merchant_selection_hint".into(),
+            serde_json::json!(merch.map(|m| m.selection_hint)),
+        );
     }
     out
 }

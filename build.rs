@@ -133,7 +133,9 @@ use crate::game::remote::rreturn_remote::{
     ClientDimVisualState, GameRemoteContainerExt, RemoteExt, RemoteMiningSnapshot,
 };
 use crate::game::sign_edit::rreturn_sign_edit::{SignEditExt, SignEditorSnapshot};
-use crate::game::stations::rreturn_stations::{StationUiSnapshot, StationsExt};
+use crate::game::stations::rreturn_stations::{
+    MerchantOfferSnapshot, MerchantUiSnapshot, StationUiSnapshot, StationsExt,
+};
 use crate::game::stats::rreturn_stats::StatsExt;
 use crate::game::wandering_trader::rreturn_trader::WanderingTraderExt;
 use horizon_mod_runtime::attachments::Attachments;

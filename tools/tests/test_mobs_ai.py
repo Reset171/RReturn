@@ -47,55 +47,66 @@ def test_6_remote_chunks_mob_cleanup(h):
 
 def test_7_villager_ai_determinism(h):
     setup_clean_env(h)
-    h.command("weather clear")
-    h.tp(700.5, 65, 700.5)
-    h.command("kill @e[type=villager,distance=..64]")
-    h.command("fill 695 64 695 705 64 705 minecraft:stone")
-    h.command("fill 695 65 695 705 68 705 minecraft:air")
-    h.command("summon villager 698.5 65 700.5 {NoAI:0b}")
-    h.command("summon villager 702.5 65 700.5 {NoAI:0b}")
-    for _ in range(15):
-        if len(h.entities(radius=12, entity_type="villager").get("entities", [])) >= 2:
-            break
+    try:
+        h.command("weather clear")
+        h.tp(700.5, 65, 700.5)
+        h.ensure_loaded(700, 65, 700)
+        h.command("kill @e[type=villager,distance=..64]")
+        h.command("fill 695 64 695 705 64 705 minecraft:stone")
+        h.command("fill 695 65 695 705 68 705 minecraft:air")
+        h.command("summon villager 698.5 65 700.5 {NoAI:0b}")
+        h.command("summon villager 702.5 65 700.5 {NoAI:0b}")
+        for _ in range(15):
+            if len(h.entities(radius=12, entity_type="villager").get("entities", [])) >= 2:
+                break
+            h.wait(2)
+
+        h.command("tick freeze")
+        prev_gt = h.rreturn("status --json").get("game_time", -1)
+        for _ in range(15):
+            h.wait(2)
+            cur_gt = h.rreturn("status --json").get("game_time", -1)
+            if cur_gt == prev_gt and cur_gt >= 0:
+                break
+            prev_gt = cur_gt
+
+        h.rreturn("set")
         h.wait(2)
 
-    h.command("tick freeze")
-    h.wait(2)
+        def _step10_and_capture():
+            h.rreturn("load")
+            h.wait(3)
+            gt0 = h.rreturn("status --json").get("game_time", 0)
+            h.command("tick step 10")
+            for _ in range(60):
+                gt = h.rreturn("status --json").get("game_time", 0)
+                if gt >= gt0 + 10:
+                    break
+                h.wait(2)
+            # Let the client drain the final MoveEntity packet and settle 3-tick position lerp.
+            h.wait(4)
+            return {
+                e["id"]: (round(e["pos"][0], 3), round(e["pos"][2], 3))
+                for e in h.entities(radius=12, entity_type="villager").get("entities", [])
+            }
 
-    h.rreturn("set")
-    h.wait(2)
+        ents_1 = _step10_and_capture()
+        ents_2 = _step10_and_capture()
 
-    h.rreturn("load")
-    h.wait(3)
-    h.command("tick step 10")
-    h.wait(12)
-    ents_1 = {
-        e["id"]: (round(e["pos"][0], 3), round(e["pos"][2], 3))
-        for e in h.entities(radius=12, entity_type="villager").get("entities", [])
-    }
-
-    h.rreturn("load")
-    h.wait(3)
-    h.command("tick step 10")
-    h.wait(12)
-    ents_2 = {
-        e["id"]: (round(e["pos"][0], 3), round(e["pos"][2], 3))
-        for e in h.entities(radius=12, entity_type="villager").get("entities", [])
-    }
-
-    h.command("tick unfreeze")
-    h.wait(2)
-
-    assert len(ents_1) >= 2 and len(ents_2) >= 2, f"Villagers missing in test area: {ents_1} vs {ents_2}"
-    for vid, p1 in ents_1.items():
-        assert vid in ents_2, f"Villager {vid} disappeared in run 2"
-        p2 = ents_2[vid]
-        dx = abs(p1[0] - p2[0])
-        dz = abs(p1[1] - p2[1])
-        assert dx < 0.15 and dz < 0.15, f"Villager {vid} AI diverged: {p1} vs {p2}"
-
-    h.command("kill @e[type=villager,distance=..16]")
-    h.wait(2)
+        assert len(ents_1) >= 2 and len(ents_2) >= 2, f"Villagers missing in test area: {ents_1} vs {ents_2}"
+        for vid, p1 in ents_1.items():
+            assert vid in ents_2, f"Villager {vid} disappeared in run 2"
+            p2 = ents_2[vid]
+            dx = abs(p1[0] - p2[0])
+            dz = abs(p1[1] - p2[1])
+            assert dx < 0.15 and dz < 0.15, f"Villager {vid} AI diverged: {p1} vs {p2}"
+    finally:
+        try:
+            h.command("tick unfreeze")
+            h.command("kill @e[type=villager,distance=..16]")
+            h.wait(2)
+        except Exception:
+            pass
 
 
 def test_8_spawner_determinism(h):

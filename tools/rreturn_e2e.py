@@ -81,6 +81,7 @@ from tools.tests.test_ui_rollback_scrub import (
     test_137_scrub_commit_camera_turn_and_world_load_gate,
     test_138_scrub_commit_chunk_streaming_and_no_lod_holes,
     test_139_scrub_nether_portal_to_overworld_lighting_and_seamless,
+    test_150_villager_trading_ui_scrub_and_rollback,
 )
 from tools.tests.test_portals import (
     test_24_nether_portal_cold_chunk,
@@ -370,6 +371,7 @@ def build_test_catalog():
         (137, "Test 137: Scrub Commit Camera Turn and World Load Gate", "scrubbing", test_137_scrub_commit_camera_turn_and_world_load_gate),
         (138, "Test 138: Scrub Commit Chunk Streaming and No LOD Holes", "scrubbing", test_138_scrub_commit_chunk_streaming_and_no_lod_holes),
         (139, "Test 139: Scrub Nether Portal to Overworld Lighting and Seamless", "scrubbing", test_139_scrub_nether_portal_to_overworld_lighting_and_seamless),
+        (150, "Test 150: Villager Trading UI Scrub and Rollback", "ui_state", test_150_villager_trading_ui_scrub_and_rollback),
         (140, "Test 140: Scrub Seamless Hand Swing and Block Breaking Continuity", "scrubbing", test_140_scrub_seamless_hand_swing_and_block_breaking_continuity),
         (141, "Test 141: Scrub Seamless Mob Animation and Resurrection Continuity", "scrubbing", test_141_scrub_seamless_mob_animation_and_resurrection_continuity),
         (142, "Test 142: Scrub Seamless Particle Position Velocity and Age Continuity", "scrubbing", test_142_scrub_seamless_particle_position_velocity_and_age_continuity),

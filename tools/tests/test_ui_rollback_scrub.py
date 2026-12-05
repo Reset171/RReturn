@@ -1695,3 +1695,211 @@ def test_139_scrub_nether_portal_to_overworld_lighting_and_seamless(h):
         except Exception:
             pass
         h.open_world(orig_world, seed=12345)
+
+
+def test_150_villager_trading_ui_scrub_and_rollback(h):
+    """Trading screen (Kind::Merchant) restores Trading UI instead of Inventory on scrub preview, scrub commit, and F6/F7 disk rollback."""
+    setup_clean_env(h)
+    h.tp(0.5, 65.0, 0.5)
+    h.command("kill @e[tag=test150_vil]")
+    h.command("clear @s")
+    h.command("give @s minecraft:emerald 16")
+    h.select_slot(0)
+    h.wait(3)
+    h.command(
+        'summon minecraft:villager 0.5 65.0 2.5 '
+        '{VillagerData:{profession:"minecraft:farmer",level:2,type:"minecraft:plains"},'
+        'Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:bread",count:6},maxUses:16,xp:2},'
+        '{buy:{id:"minecraft:emerald",count:2},sell:{id:"minecraft:pumpkin_pie",count:4},maxUses:16,xp:2}]},'
+        'Tags:["test150_vil"],NoAI:1b}'
+    )
+    h.wait(5)
+    assert h.has_entity("@e[tag=test150_vil]"), "Farmer villager did not spawn"
+    ents = h.entities(16, "minecraft:villager").get("entities", [])
+    assert ents, f"Villager missing in entities query: {h.entities(16)}"
+    villager_id = ents[0]["id"]
+
+    def _slot_map(scr):
+        return {s["slot"]: s for s in scr.get("slots", []) if isinstance(s, dict) and "slot" in s}
+
+    def _total_item(inv, item_id):
+        return int(inv.get("counts", {}).get(item_id, 0))
+
+    h.rreturn("scrub on")
+    h.wait(10)
+
+    try:
+        # 1) Open villager trading screen and place 2 emeralds in payment slot 600
+        look_res = h.raw_send(f"look-at entity {villager_id}")
+        assert look_res.get("error") is None, look_res
+        h.raw_send("mouse right click")
+        h.wait(4)
+        ui_open = _ui(h)
+        scr_open = h.screen()
+        assert ui_open["screen"] == "inventory", ui_open
+        assert ui_open.get("station_kind") == "merchant", ui_open
+        assert ui_open.get("station_merchant_open") is True, (
+            f"Trading screen did not initialize MerchantState before rewind: {ui_open}"
+        )
+        assert (ui_open.get("station_merchant_offers") or 0) >= 2, ui_open
+        assert scr_open.get("screen") == "station" and scr_open.get("station") == "Merchant", scr_open
+
+        h.click_slot(0)
+        h.wait(1)
+        h.click_slot(600, right=True)
+        h.wait(1)
+        h.click_slot(600, right=True)
+        h.wait(1)
+        h.click_slot(0)
+        h.wait(4)
+
+        slots_open = _slot_map(h.screen())
+        assert slots_open.get(600, {}).get("item") == "minecraft:emerald", f"slot 600={slots_open.get(600)} all={slots_open}"
+        assert slots_open.get(650, {}).get("item") == "minecraft:bread", f"slot 650={slots_open.get(650)} all={slots_open}"
+        trade_tick = _tick(h)
+
+        # 2) Close trading UI to Playing so timeline contains Playing -> Trading -> Playing
+        h.raw_send("key esc tap")
+        h.wait(8)
+        assert _ui(h)["screen"] == "playing", _ui(h)
+        assert _total_item(h.inventory(), "minecraft:emerald") == 16, h.inventory()
+        playing_tick = _tick(h)
+
+        # 3) Scrub preview back into Trading: must show Merchant UI (NOT Inventory fallback)
+        h.raw_send("key u tap")
+        h.wait(2)
+        assert _ui(h)["scrubbing"] is True
+        _scrub_seek_to_tick(h, trade_tick)
+        h.wait(2)
+        ui_prev = _ui(h)
+        scr_prev = h.screen()
+        assert ui_prev["screen"] == "inventory", ui_prev
+        assert ui_prev.get("station_kind") == "merchant", ui_prev
+        assert ui_prev.get("station_merchant_open") is True, (
+            f"Scrub preview fell back from Merchant to Inventory! ui={ui_prev}"
+        )
+        assert (ui_prev.get("station_merchant_offers") or 0) >= 2, ui_prev
+        assert scr_prev.get("screen") == "station" and scr_prev.get("station") == "Merchant", scr_prev
+        assert _slot_map(scr_prev).get(600, {}).get("item") == "minecraft:emerald", (
+            f"prev slot 600={_slot_map(scr_prev).get(600)} ui={ui_prev}"
+        )
+
+        SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+        h.raw_send(f"screenshot {SCRATCH_DIR / 'scrub_merchant_preview.png'}")
+        h.wait(1)
+
+        # Scrubbing forward out of Merchant must NOT duplicate payment items into inventory
+        _scrub_seek_to_tick(h, playing_tick)
+        h.wait(2)
+        ui_fwd = _ui(h)
+        assert ui_fwd["screen"] == "playing", ui_fwd
+        assert _total_item(h.inventory(), "minecraft:emerald") == 16, (
+            f"Closing Merchant station during scrub preview duplicated emeralds! inv={h.inventory()}"
+        )
+
+        # Seek back into Merchant and COMMIT scrub
+        _scrub_seek_to_tick(h, trade_tick)
+        h.wait(2)
+        h.raw_send("key enter tap")
+        h.wait(4)
+        ui_comm = _ui(h)
+        scr_comm = h.screen()
+        assert ui_comm["scrubbing"] is False, ui_comm
+        assert ui_comm["screen"] == "inventory", ui_comm
+        assert ui_comm.get("station_kind") == "merchant", ui_comm
+        assert ui_comm.get("station_merchant_open") is True, (
+            f"Scrub commit opened Inventory instead of Trading! ui={ui_comm}"
+        )
+        assert (ui_comm.get("station_merchant_offers") or 0) >= 2, ui_comm
+        assert ui_comm.get("pointer_captured") is False, ui_comm
+        assert scr_comm.get("screen") == "station" and scr_comm.get("station") == "Merchant", scr_comm
+        assert _slot_map(scr_comm).get(600, {}).get("item") == "minecraft:emerald", (
+            f"commit slot 600={_slot_map(scr_comm).get(600)} slot650={_slot_map(scr_comm).get(650)} ui={ui_comm} inv={h.inventory()}"
+        )
+        assert _slot_map(scr_comm).get(650, {}).get("item") == "minecraft:bread", (
+            f"commit slot 650={_slot_map(scr_comm).get(650)} ui={ui_comm}"
+        )
+
+        # Trade interactively on live server right after scrub commit (1 emerald -> 6 bread, leaving 1 emerald in slot 600)
+        h.click_slot(650)
+        h.wait(2)
+        h.click_slot(1)
+        h.wait(3)
+        slots_after_commit_trade = _slot_map(h.screen())
+        assert slots_after_commit_trade.get(600, {}).get("count") == 1, slots_after_commit_trade.get(600)
+        assert _total_item(h.inventory(), "minecraft:bread") == 6, h.inventory()
+
+        # Scrub start while inside Trading -> seek -> Esc cancel must stay in interactive Trading UI
+        h.raw_send("key u tap")
+        h.wait(2)
+        assert _ui(h)["scrubbing"] is True and _ui(h).get("station_merchant_open") is True, _ui(h)
+        h.raw_send("key left tap")
+        h.wait(2)
+        h.raw_send("key esc tap")
+        h.wait(4)
+        ui_cancel_trade = _ui(h)
+        assert ui_cancel_trade["scrubbing"] is False, ui_cancel_trade
+        assert ui_cancel_trade.get("station_kind") == "merchant" and ui_cancel_trade.get("station_merchant_open") is True, ui_cancel_trade
+        slots_after_commit_trade = _slot_map(h.screen())
+
+        # 4) F6 checkpoint inside Trading -> close/clear/purge_memory -> F7 disk rollback
+        assert slots_after_commit_trade.get(650, {}).get("item") == "minecraft:bread", (
+            f"Second bread trade output missing before F6: {slots_after_commit_trade.get(650)}"
+        )
+        h.raw_send("key f6 tap")
+        h.wait(3)
+
+        h.raw_send("key esc tap")
+        h.wait(3)
+        h.command("clear @s")
+        h.wait(2)
+        h.raw_send("key e tap")
+        h.wait(2)
+        assert _ui(h).get("station_kind") is None, _ui(h)
+        h.rreturn("purge_memory")
+        h.wait(2)
+
+        h.raw_send("key key.keyboard.f7 tap")
+        h.wait(5)
+        ui_f7 = _ui(h)
+        scr_f7 = h.screen()
+        assert ui_f7["screen"] == "inventory", ui_f7
+        assert ui_f7.get("station_kind") == "merchant", ui_f7
+        assert ui_f7.get("station_merchant_open") is True, (
+            f"F7 disk rollback opened Inventory instead of Trading! ui={ui_f7}"
+        )
+        assert (ui_f7.get("station_merchant_offers") or 0) >= 2, ui_f7
+        assert ui_f7.get("pointer_captured") is False, ui_f7
+        assert scr_f7.get("screen") == "station" and scr_f7.get("station") == "Merchant", scr_f7
+        assert _slot_map(scr_f7).get(600, {}).get("item") == "minecraft:emerald", (
+            f"F7 slot 600={_slot_map(scr_f7).get(600)} slot650={_slot_map(scr_f7).get(650)} ui={ui_f7}"
+        )
+        assert _slot_map(scr_f7).get(650, {}).get("item") == "minecraft:bread", (
+            f"F7 slot 650={_slot_map(scr_f7).get(650)} ui={ui_f7}"
+        )
+
+        h.raw_send(f"screenshot {SCRATCH_DIR / 'rollback_merchant_f7.png'}")
+        h.wait(1)
+
+        # Complete trade on server after F7 disk rollback to verify full live server binding
+        h.click_slot(650, shift=True)
+        h.wait(3)
+        h.raw_send("key esc tap")
+        h.wait(3)
+        assert _total_item(h.inventory(), "minecraft:bread") == 12, (
+            f"Post-F7 trading click did not complete server trade! inv={h.inventory()}"
+        )
+    finally:
+        try:
+            if _ui(h).get("scrubbing"):
+                h.rreturn("scrub cancel")
+            h.rreturn("scrub off")
+        except Exception:
+            pass
+        try:
+            if _ui(h).get("screen") != "playing":
+                h.raw_send("key esc tap")
+                h.wait(2)
+        except Exception:
+            pass
+        h.command("kill @e[tag=test150_vil]")

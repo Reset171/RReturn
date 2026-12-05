@@ -624,6 +624,38 @@ pub struct DiskChatMessage {
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DiskMerchantOffer {
+    pub base_cost_a: Option<Vec<u8>>,
+    pub cost_b: Option<Vec<u8>>,
+    pub result: Option<Vec<u8>>,
+    pub uses: i32,
+    pub max_uses: i32,
+    pub reward_exp: bool,
+    pub special_price_diff: i32,
+    pub demand: i32,
+    pub price_multiplier: f32,
+    pub xp: i32,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DiskMerchantUi {
+    pub mob: Option<u32>,
+    pub mob_uuid: Option<[i32; 4]>,
+    pub scroll: u32,
+    pub focused: Option<u32>,
+    pub level: i32,
+    pub xp: i32,
+    pub villager: bool,
+    pub profession: String,
+    pub variant: String,
+    pub selection_hint: u32,
+    pub active: Option<u32>,
+    pub future_xp: i32,
+    pub name_json: Option<String>,
+    pub offers: Vec<DiskMerchantOffer>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DiskStationUi {
     pub kind: String,
     pub pos: [i32; 3],
@@ -640,9 +672,7 @@ pub struct DiskStationUi {
     pub loom_selected: Option<u32>,
     pub loom_scroll: f32,
     pub loom_start_row: u32,
-    pub merchant_mob: Option<u32>,
-    pub merchant_scroll: u32,
-    pub merchant_focused: Option<u32>,
+    pub merchant: Option<DiskMerchantUi>,
     pub enchant_costs: [i32; 3],
     pub enchant_clues: [Option<(String, u32)>; 3],
 }
@@ -807,9 +837,37 @@ impl DiskUiSnapshot {
                 loom_selected: st.loom_selected.map(|v| v as u32),
                 loom_scroll: st.loom_scroll,
                 loom_start_row: st.loom_start_row as u32,
-                merchant_mob: st.merchant_mob,
-                merchant_scroll: st.merchant_scroll as u32,
-                merchant_focused: st.merchant_focused.map(|v| v as u32),
+                merchant: st.merchant.as_ref().map(|m| DiskMerchantUi {
+                    mob: m.mob,
+                    mob_uuid: m.mob_uuid,
+                    scroll: m.scroll as u32,
+                    focused: m.focused.map(|v| v as u32),
+                    level: m.level,
+                    xp: m.xp,
+                    villager: m.villager,
+                    profession: m.profession.clone(),
+                    variant: m.variant.clone(),
+                    selection_hint: m.selection_hint as u32,
+                    active: m.active.map(|v| v as u32),
+                    future_xp: m.future_xp,
+                    name_json: m.name_json.clone(),
+                    offers: m
+                        .offers
+                        .iter()
+                        .map(|o| DiskMerchantOffer {
+                            base_cost_a: item_to_raw_nbt(&Some(o.base_cost_a.clone())),
+                            cost_b: item_to_raw_nbt(&o.cost_b),
+                            result: item_to_raw_nbt(&Some(o.result.clone())),
+                            uses: o.uses,
+                            max_uses: o.max_uses,
+                            reward_exp: o.reward_exp,
+                            special_price_diff: o.special_price_diff,
+                            demand: o.demand,
+                            price_multiplier: o.price_multiplier,
+                            xp: o.xp,
+                        })
+                        .collect(),
+                }),
                 enchant_costs: st.enchant_costs,
                 enchant_clues: st.enchant_clues.clone(),
             }),
@@ -951,9 +1009,39 @@ impl DiskUiSnapshot {
                 loom_selected: st.loom_selected.map(|v| v as usize),
                 loom_scroll: st.loom_scroll,
                 loom_start_row: st.loom_start_row as usize,
-                merchant_mob: st.merchant_mob,
-                merchant_scroll: st.merchant_scroll as usize,
-                merchant_focused: st.merchant_focused.map(|v| v as usize),
+                merchant: st.merchant.map(|m| MerchantUiSnapshot {
+                    mob: m.mob,
+                    mob_uuid: m.mob_uuid,
+                    scroll: m.scroll as usize,
+                    focused: m.focused.map(|v| v as usize),
+                    level: m.level,
+                    xp: m.xp,
+                    villager: m.villager,
+                    profession: m.profession,
+                    variant: m.variant,
+                    selection_hint: m.selection_hint as usize,
+                    active: m.active.map(|v| v as usize),
+                    future_xp: m.future_xp,
+                    name_json: m.name_json,
+                    offers: m
+                        .offers
+                        .into_iter()
+                        .filter_map(|o| {
+                            Some(MerchantOfferSnapshot {
+                                base_cost_a: item_from_raw_nbt(&o.base_cost_a)?,
+                                cost_b: item_from_raw_nbt(&o.cost_b),
+                                result: item_from_raw_nbt(&o.result)?,
+                                uses: o.uses,
+                                max_uses: o.max_uses,
+                                reward_exp: o.reward_exp,
+                                special_price_diff: o.special_price_diff,
+                                demand: o.demand,
+                                price_multiplier: o.price_multiplier,
+                                xp: o.xp,
+                            })
+                        })
+                        .collect(),
+                }),
                 enchant_costs: st.enchant_costs,
                 enchant_clues: st.enchant_clues,
             }),

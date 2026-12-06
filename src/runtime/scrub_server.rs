@@ -5,10 +5,10 @@ use super::rrtl::*;
 use super::scrub::is_scrubbing;
 use super::scrub_disk_store::{
     SCRUB_DISK_INDEX_REV, SCRUB_DISK_SERVER_MIN_TICK, SCRUB_DISK_WORLD_GEN,
-    scrub_disk_get_server_seg, scrub_disk_is_open, scrub_disk_list_server_segs,
-    scrub_disk_load_server_unloaded, scrub_disk_save_server_unloaded,
-    scrub_disk_should_force_keyframe_per_seg, scrub_disk_spill_server_segment,
-    scrub_disk_truncate_after,
+    scrub_disk_get_server_chain, scrub_disk_is_open, scrub_disk_list_server_segs,
+    scrub_disk_load_server_unloaded, scrub_disk_prefetch_server,
+    scrub_disk_save_server_unloaded, scrub_disk_should_force_keyframe_per_seg,
+    scrub_disk_spill_server_segment, scrub_disk_truncate_after,
 };
 use super::scrub_disk_types::DiskServerSegMeta;
 use super::scrub_perf::*;
@@ -57,6 +57,7 @@ pub struct ServerScrubJournal {
     last_recorded_tick: Option<i64>,
     cow_prev: CowGlobalPrev,
     pub unloaded: UnloadedChunkJournal,
+    unloaded_saved_rev: u64,
     disk_world_gen: u64,
     disk_index_rev: u64,
     disk_segments: Vec<DiskServerSegMeta>,
@@ -76,6 +77,7 @@ impl Default for ServerScrubJournal {
             last_recorded_tick: None,
             cow_prev: CowGlobalPrev::default(),
             unloaded: UnloadedChunkJournal::default(),
+            unloaded_saved_rev: 0,
             disk_world_gen: 0,
             disk_index_rev: 0,
             disk_segments: Vec::new(),
@@ -716,8 +718,9 @@ impl ServerScrubJournal {
                 self.unloaded.evict_before(keep_after);
             }
         }
-        if spilled_on_evict {
+        if spilled_on_evict && self.unloaded.dirty_rev != self.unloaded_saved_rev {
             scrub_disk_save_server_unloaded(game, &self.unloaded);
+            self.unloaded_saved_rev = self.unloaded.dirty_rev;
         }
         self.last_recorded_tick = Some(now);
         let total_elapsed = t_start.elapsed();
@@ -781,10 +784,22 @@ impl ServerScrubJournal {
         while kf_idx > 0 && !self.disk_segments[kf_idx].is_keyframe {
             kf_idx -= 1;
         }
-        let mut loaded: Vec<Arc<ServerSegment>> = Vec::with_capacity(seg_idx - kf_idx + 1);
-        for meta in &self.disk_segments[kf_idx..=seg_idx] {
-            loaded.push(scrub_disk_get_server_seg(game, meta.seg_id)?);
+        let seg_ids: Vec<u64> = self.disk_segments[kf_idx..=seg_idx]
+            .iter()
+            .map(|m| m.seg_id)
+            .collect();
+        if kf_idx > 0 {
+            let mut prev_kf = kf_idx - 1;
+            while prev_kf > 0 && !self.disk_segments[prev_kf].is_keyframe {
+                prev_kf -= 1;
+            }
+            let prev_ids: Vec<u64> = self.disk_segments[prev_kf..kf_idx]
+                .iter()
+                .map(|m| m.seg_id)
+                .collect();
+            scrub_disk_prefetch_server(&prev_ids);
         }
+        let loaded = scrub_disk_get_server_chain(game, &seg_ids)?;
         let chain: Vec<&ServerSegment> = loaded.iter().map(|a| a.as_ref()).collect();
         self.materialize_from_segment_chain(&chain, target_tick)
     }
@@ -1230,6 +1245,7 @@ impl ServerScrubJournal {
         self.last_recorded_tick = None;
         self.cow_prev = CowGlobalPrev::default();
         self.unloaded.clear();
+        self.unloaded_saved_rev = self.unloaded.dirty_rev;
         self.disk_world_gen = 0;
         self.disk_index_rev = 0;
         self.disk_segments.clear();
@@ -1534,6 +1550,7 @@ pub fn init_server_scrub_from_disk(game: &Game<'_>) {
                 u.evict_before(mn);
             }
             j.unloaded = u;
+            j.unloaded_saved_rev = j.unloaded.dirty_rev;
         }
         update_cached_server_range(j.time_range());
     });
@@ -1551,8 +1568,11 @@ pub fn flush_server_scrub_to_disk(game: &Game<'_>) {
             let is_tail = idx + 1 == len;
             j.spill_segment_to_disk(game, idx, is_tail);
         }
-        if !j.segments.is_empty() || !j.disk_segments.is_empty() {
+        if (!j.segments.is_empty() || !j.disk_segments.is_empty())
+            && j.unloaded.dirty_rev != j.unloaded_saved_rev
+        {
             scrub_disk_save_server_unloaded(game, &j.unloaded);
+            j.unloaded_saved_rev = j.unloaded.dirty_rev;
         }
         j.sync_disk_segs_if_changed();
         update_cached_server_range(j.time_range());

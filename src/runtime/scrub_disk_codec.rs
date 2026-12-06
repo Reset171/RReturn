@@ -27,6 +27,7 @@ use horizon_client::{
     effects::PlayerEffects,
     entities::{ArmorStand, Cushion, Experience, ItemFrame, Painting},
     entity_nbt::{self, mob_from_nbt_remote, mob_from_nbt_with_random},
+    fast_hash::FxHashMap,
     first_person::{
         Clicks, Destroying, Hand, HandHeights, HandSway, SwingAnimation, SwingDescription,
         SwingState,
@@ -57,17 +58,27 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-pub fn scrub_zlib_encode(raw: &[u8]) -> std::io::Result<Vec<u8>> {
-    Compression::Zlib.encode(raw)
+pub fn scrub_blob_encode(raw: &[u8]) -> std::io::Result<(u8, Vec<u8>)> {
+    if raw.len() < 64 {
+        return Ok((SCRUB_DISK_CODEC_NONE, raw.to_vec()));
+    }
+    match Compression::Lz4.encode(raw) {
+        Ok(encoded) if encoded.len() < raw.len() => Ok((SCRUB_DISK_CODEC_LZ4, encoded)),
+        _ => Ok((SCRUB_DISK_CODEC_NONE, raw.to_vec())),
+    }
 }
 
-pub fn scrub_zlib_decode(stored: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+pub fn scrub_blob_decode(codec: u8, stored: &[u8], raw_len: usize) -> Option<Vec<u8>> {
     if raw_len > SCRUB_DISK_MAX_BLOB {
         return None;
     }
-    Compression::Zlib
-        .decode(stored, raw_len.saturating_add(64).min(SCRUB_DISK_MAX_BLOB))
-        .ok()
+    let limit = raw_len.saturating_add(64).min(SCRUB_DISK_MAX_BLOB);
+    match codec {
+        SCRUB_DISK_CODEC_NONE => (stored.len() == raw_len).then(|| stored.to_vec()),
+        SCRUB_DISK_CODEC_LZ4 => Compression::Lz4.decode(stored, limit).ok(),
+        SCRUB_DISK_CODEC_ZLIB => Compression::Zlib.decode(stored, limit).ok(),
+        _ => None,
+    }
 }
 
 pub fn pack_tag_bytes(tag: &Tag) -> Vec<u8> {
@@ -113,24 +124,56 @@ pub fn u8_to_dir(v: u8) -> Direction {
 }
 
 fn pack_paletted_u32(values: &[u32]) -> Option<(Vec<u32>, Vec<u8>)> {
+    let n = values.len();
+    if n == 0 || n > 4096 {
+        return None;
+    }
     let mut palette: Vec<u32> = Vec::with_capacity(16);
-    let mut map: HashMap<u32, u8> = HashMap::new();
-    let mut indices = Vec::with_capacity(values.len());
-    for &v in values {
-        let idx = if let Some(&existing) = map.get(&v) {
-            existing
+    let mut map: Option<FxHashMap<u32, u8>> = None;
+    let mut indices = [0u8; 4096];
+    let mut last_v = values[0];
+    let mut last_idx = 0u8;
+    palette.push(last_v);
+    for (pos, &v) in values.iter().enumerate().skip(1) {
+        if v == last_v {
+            indices[pos] = last_idx;
+            continue;
+        }
+        let idx = if let Some(ref mut hm) = map {
+            if let Some(&existing) = hm.get(&v) {
+                existing
+            } else {
+                if palette.len() >= 256 {
+                    return None;
+                }
+                let ni = palette.len() as u8;
+                palette.push(v);
+                hm.insert(v, ni);
+                ni
+            }
+        } else if let Some(existing) = palette.iter().position(|&p| p == v) {
+            existing as u8
         } else {
             if palette.len() >= 256 {
                 return None;
             }
             let ni = palette.len() as u8;
             palette.push(v);
-            map.insert(v, ni);
+            if palette.len() >= 24 {
+                let mut hm = FxHashMap::default();
+                for (i, &p) in palette.iter().enumerate() {
+                    hm.insert(p, i as u8);
+                }
+                map = Some(hm);
+            }
             ni
         };
-        indices.push(idx);
+        last_v = v;
+        last_idx = idx;
+        indices[pos] = idx;
     }
-    let bits: u8 = if palette.len() <= 2 {
+    let idx_slice = &indices[..n];
+    let bits: usize = if palette.len() <= 2 {
         1
     } else if palette.len() <= 4 {
         2
@@ -139,19 +182,20 @@ fn pack_paletted_u32(values: &[u32]) -> Option<(Vec<u32>, Vec<u8>)> {
     } else {
         8
     };
-    let mut data = Vec::with_capacity((values.len() * (bits as usize)).div_ceil(8));
-    if bits == 8 {
-        data = indices;
+    let data = if bits == 8 {
+        idx_slice.to_vec()
     } else {
-        let per_byte = 8 / (bits as usize);
-        for chunk in indices.chunks(per_byte) {
+        let per_byte = 8 / bits;
+        let mut out = Vec::with_capacity((n * bits).div_ceil(8));
+        for chunk in idx_slice.chunks(per_byte) {
             let mut b = 0u8;
             for (i, &idx) in chunk.iter().enumerate() {
-                b |= idx << (i * (bits as usize));
+                b |= idx << (i * bits);
             }
-            data.push(b);
+            out.push(b);
         }
-    }
+        out
+    };
     Some((palette, data))
 }
 
@@ -270,21 +314,73 @@ pub fn disk_to_section(d: &DiskSectionData) -> Option<Section> {
             Light::Full(Box::new(arr))
         }
     };
+    let needs_compact = matches!(d.blocks, DiskBlocksData::Array(_))
+        || matches!(d.biomes, DiskBiomesData::Array(_))
+        || matches!(d.light, DiskLightData::Full(_));
     let mut sec = Section {
         blocks,
         biomes,
         light,
     };
-    sec.compact();
+    if needs_compact {
+        sec.compact();
+    }
     Some(sec)
+}
+
+fn empty_fallback_section() -> Arc<Section> {
+    Arc::new(Section {
+        blocks: Section::from_blocks(&[0u32; 4096]),
+        biomes: horizon_core::paletted::PalettedContainer::new(BIOME_STRATEGY, 0),
+        light: Light::Uniform(0),
+    })
+}
+
+pub fn decode_section_pool_parallel(raw: &[DiskSectionData]) -> Vec<Arc<Section>> {
+    let n = raw.len();
+    if n < 128 {
+        return raw
+            .iter()
+            .map(|sd| disk_to_section(sd).map(Arc::new).unwrap_or_else(empty_fallback_section))
+            .collect();
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(2)
+        .clamp(2, 4)
+        .min(n);
+    let chunk_size = n.div_ceil(threads);
+    let parts: Vec<Vec<Arc<Section>>> = std::thread::scope(|s| {
+        let handles: Vec<_> = raw
+            .chunks(chunk_size)
+            .map(|chunk| {
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|sd| {
+                            disk_to_section(sd)
+                                .map(Arc::new)
+                                .unwrap_or_else(empty_fallback_section)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    let mut out = Vec::with_capacity(n);
+    for p in parts {
+        out.extend(p);
+    }
+    out
 }
 
 #[derive(Default)]
 pub struct DiskSectionPoolEncoder {
     pub pool: Vec<DiskSectionData>,
     pinned: Vec<Arc<Section>>,
-    ptr_map: HashMap<usize, u32>,
-    uniform_map: HashMap<(u32, u32, u8), u32>,
+    ptr_map: FxHashMap<usize, u32>,
+    uniform_map: FxHashMap<(u32, u32, u8), u32>,
 }
 
 impl DiskSectionPoolEncoder {
@@ -331,20 +427,13 @@ pub fn pooled_chunk_to_disk(c: &Chunk, enc: &mut DiskSectionPoolEncoder) -> Disk
 }
 
 pub fn disk_to_pooled_chunk(d: &DiskPooledChunk, pool: &[Arc<Section>]) -> Option<Chunk> {
-    let mut raw_secs = Vec::with_capacity(d.section_ids.len());
-    for &id in &d.section_ids {
-        let arc = pool.get(id as usize)?;
-        raw_secs.push((**arc).clone());
-    }
     let layout = ColumnLayout {
         min_y: d.min_y,
         sections: d.section_ids.len(),
     };
-    let mut chunk = Chunk::from_sections(d.x, d.z, layout, &mut raw_secs);
+    let mut chunk = Chunk::with_layout(d.x, d.z, layout);
     for (dst, &id) in chunk.sections.iter_mut().zip(d.section_ids.iter()) {
-        if let Some(shared) = pool.get(id as usize) {
-            *dst = Arc::clone(shared);
-        }
+        *dst = Arc::clone(pool.get(id as usize)?);
     }
     chunk.lit = d.lit;
     chunk.light_loaded = d.light_loaded;
@@ -794,7 +883,6 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     let mut f = File::create(&tmp)?;
     f.write_all(data)?;
-    f.sync_all()?;
     drop(f);
     fs::rename(&tmp, path)?;
     Ok(())
@@ -806,13 +894,14 @@ pub fn write_compressed_blob<T: serde::Serialize>(
     val: &T,
 ) -> std::io::Result<(u64, u64, u32)> {
     let raw = rrbin_encode(val).map_err(|e| std::io::Error::other(e.0))?;
-    let stored = scrub_zlib_encode(&raw)?;
+    let (codec, stored) = scrub_blob_encode(&raw)?;
     let raw_len = u32::try_from(raw.len()).map_err(|_| std::io::Error::other("blob too big"))?;
     let z_len = u32::try_from(stored.len()).map_err(|_| std::io::Error::other("zblob too big"))?;
     let crc = rrtl_crc32(&stored);
-    let mut buf = Vec::with_capacity(18 + stored.len());
+    let mut buf = Vec::with_capacity(19 + stored.len());
     buf.extend_from_slice(&magic);
     buf.extend_from_slice(&SCRUB_DISK_FORMAT_VER.to_le_bytes());
+    buf.push(codec);
     buf.extend_from_slice(&raw_len.to_le_bytes());
     buf.extend_from_slice(&z_len.to_le_bytes());
     buf.extend_from_slice(&crc.to_le_bytes());
@@ -826,7 +915,7 @@ pub fn read_compressed_blob<T: for<'a> serde::Deserialize<'a>>(
     magic: [u8; 4],
 ) -> Option<T> {
     let mut f = File::open(path).ok()?;
-    let mut hdr = [0u8; 18];
+    let mut hdr = [0u8; 19];
     f.read_exact(&mut hdr).ok()?;
     if hdr[0..4] != magic {
         return None;
@@ -835,9 +924,10 @@ pub fn read_compressed_blob<T: for<'a> serde::Deserialize<'a>>(
     if ver != SCRUB_DISK_FORMAT_VER {
         return None;
     }
-    let raw_len = u32::from_le_bytes(hdr[6..10].try_into().ok()?) as usize;
-    let z_len = u32::from_le_bytes(hdr[10..14].try_into().ok()?) as usize;
-    let crc = u32::from_le_bytes(hdr[14..18].try_into().ok()?);
+    let codec = hdr[6];
+    let raw_len = u32::from_le_bytes(hdr[7..11].try_into().ok()?) as usize;
+    let z_len = u32::from_le_bytes(hdr[11..15].try_into().ok()?) as usize;
+    let crc = u32::from_le_bytes(hdr[15..19].try_into().ok()?);
     if z_len > SCRUB_DISK_MAX_BLOB || raw_len > SCRUB_DISK_MAX_BLOB {
         return None;
     }
@@ -846,7 +936,7 @@ pub fn read_compressed_blob<T: for<'a> serde::Deserialize<'a>>(
     if rrtl_crc32(&stored) != crc {
         return None;
     }
-    let raw = scrub_zlib_decode(&stored, raw_len)?;
+    let raw = scrub_blob_decode(codec, &stored, raw_len)?;
     rrbin_decode(&raw).ok()
 }
 
@@ -866,18 +956,20 @@ pub fn write_client_seg_blob(
     full: &DiskClientSegFull,
 ) -> std::io::Result<ClientBlobStats> {
     let b_raw = rrbin_encode(blocks).map_err(|e| std::io::Error::other(e.0))?;
-    let b_z = scrub_zlib_encode(&b_raw)?;
+    let (b_codec, b_z) = scrub_blob_encode(&b_raw)?;
     let f_raw = rrbin_encode(full).map_err(|e| std::io::Error::other(e.0))?;
-    let f_z = scrub_zlib_encode(&f_raw)?;
+    let (f_codec, f_z) = scrub_blob_encode(&f_raw)?;
     let b_raw_len = u32::try_from(b_raw.len()).map_err(|_| std::io::Error::other("b_raw too big"))?;
     let b_z_len = u32::try_from(b_z.len()).map_err(|_| std::io::Error::other("b_z too big"))?;
     let b_crc = rrtl_crc32(&b_z);
     let f_raw_len = u32::try_from(f_raw.len()).map_err(|_| std::io::Error::other("f_raw too big"))?;
     let f_z_len = u32::try_from(f_z.len()).map_err(|_| std::io::Error::other("f_z too big"))?;
     let f_crc = rrtl_crc32(&f_z);
-    let mut buf = Vec::with_capacity(30 + b_z.len() + f_z.len());
+    let mut buf = Vec::with_capacity(32 + b_z.len() + f_z.len());
     buf.extend_from_slice(&SCRUB_DISK_CLIENT_MAGIC);
     buf.extend_from_slice(&SCRUB_DISK_FORMAT_VER.to_le_bytes());
+    buf.push(b_codec);
+    buf.push(f_codec);
     buf.extend_from_slice(&b_raw_len.to_le_bytes());
     buf.extend_from_slice(&b_z_len.to_le_bytes());
     buf.extend_from_slice(&b_crc.to_le_bytes());
@@ -900,16 +992,17 @@ pub fn write_client_seg_blob(
 
 pub fn read_client_seg_blocks(path: &Path) -> Option<DiskClientSegBlocks> {
     let mut f = File::open(path).ok()?;
-    let mut hdr = [0u8; 30];
+    let mut hdr = [0u8; 32];
     f.read_exact(&mut hdr).ok()?;
     if hdr[0..4] != SCRUB_DISK_CLIENT_MAGIC
         || u16::from_le_bytes([hdr[4], hdr[5]]) != SCRUB_DISK_FORMAT_VER
     {
         return None;
     }
-    let b_raw_len = u32::from_le_bytes(hdr[6..10].try_into().ok()?) as usize;
-    let b_z_len = u32::from_le_bytes(hdr[10..14].try_into().ok()?) as usize;
-    let b_crc = u32::from_le_bytes(hdr[14..18].try_into().ok()?);
+    let b_codec = hdr[6];
+    let b_raw_len = u32::from_le_bytes(hdr[8..12].try_into().ok()?) as usize;
+    let b_z_len = u32::from_le_bytes(hdr[12..16].try_into().ok()?) as usize;
+    let b_crc = u32::from_le_bytes(hdr[16..20].try_into().ok()?);
     if b_z_len > SCRUB_DISK_MAX_BLOB || b_raw_len > SCRUB_DISK_MAX_BLOB {
         return None;
     }
@@ -918,25 +1011,27 @@ pub fn read_client_seg_blocks(path: &Path) -> Option<DiskClientSegBlocks> {
     if rrtl_crc32(&stored) != b_crc {
         return None;
     }
-    let raw = scrub_zlib_decode(&stored, b_raw_len)?;
+    let raw = scrub_blob_decode(b_codec, &stored, b_raw_len)?;
     rrbin_decode(&raw).ok()
 }
 
 pub fn read_client_seg_full(path: &Path) -> Option<(DiskClientSegBlocks, DiskClientSegFull)> {
     let mut f = File::open(path).ok()?;
-    let mut hdr = [0u8; 30];
+    let mut hdr = [0u8; 32];
     f.read_exact(&mut hdr).ok()?;
     if hdr[0..4] != SCRUB_DISK_CLIENT_MAGIC
         || u16::from_le_bytes([hdr[4], hdr[5]]) != SCRUB_DISK_FORMAT_VER
     {
         return None;
     }
-    let b_raw_len = u32::from_le_bytes(hdr[6..10].try_into().ok()?) as usize;
-    let b_z_len = u32::from_le_bytes(hdr[10..14].try_into().ok()?) as usize;
-    let b_crc = u32::from_le_bytes(hdr[14..18].try_into().ok()?);
-    let f_raw_len = u32::from_le_bytes(hdr[18..22].try_into().ok()?) as usize;
-    let f_z_len = u32::from_le_bytes(hdr[22..26].try_into().ok()?) as usize;
-    let f_crc = u32::from_le_bytes(hdr[26..30].try_into().ok()?);
+    let b_codec = hdr[6];
+    let f_codec = hdr[7];
+    let b_raw_len = u32::from_le_bytes(hdr[8..12].try_into().ok()?) as usize;
+    let b_z_len = u32::from_le_bytes(hdr[12..16].try_into().ok()?) as usize;
+    let b_crc = u32::from_le_bytes(hdr[16..20].try_into().ok()?);
+    let f_raw_len = u32::from_le_bytes(hdr[20..24].try_into().ok()?) as usize;
+    let f_z_len = u32::from_le_bytes(hdr[24..28].try_into().ok()?) as usize;
+    let f_crc = u32::from_le_bytes(hdr[28..32].try_into().ok()?);
     if b_z_len.max(f_z_len) > SCRUB_DISK_MAX_BLOB || b_raw_len.max(f_raw_len) > SCRUB_DISK_MAX_BLOB {
         return None;
     }
@@ -950,8 +1045,8 @@ pub fn read_client_seg_full(path: &Path) -> Option<(DiskClientSegBlocks, DiskCli
     if rrtl_crc32(&f_stored) != f_crc {
         return None;
     }
-    let b_raw = scrub_zlib_decode(&b_stored, b_raw_len)?;
-    let f_raw = scrub_zlib_decode(&f_stored, f_raw_len)?;
+    let b_raw = scrub_blob_decode(b_codec, &b_stored, b_raw_len)?;
+    let f_raw = scrub_blob_decode(f_codec, &f_stored, f_raw_len)?;
     let blocks = rrbin_decode(&b_raw).ok()?;
     let full = rrbin_decode(&f_raw).ok()?;
     Some((blocks, full))

@@ -124,7 +124,7 @@ pub struct ChatMessageSnapshot {
     pub added_tick: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClientUiSnapshot {
     pub screen: UiScreenKind,
     pub creative_tab_id: Option<String>,

@@ -8,7 +8,7 @@ use super::policy::RollbackPolicy;
 use super::restore::apply_timeline_snapshot_on_server;
 use super::restore_client::apply_client_level_rollback;
 use super::scrub_audio::{reset_scrub_audio_tape, stream_scrub_audio_frame};
-use super::scrub_disk_store::scrub_disk_truncate_after;
+use super::scrub_disk_store::{scrub_disk_prefetch_client, scrub_disk_truncate_after};
 use super::scrub_hud::*;
 use super::scrub_interpolate::{
     apply_block_rewind_to_game, apply_interpolated_poses_to_game, clear_preview_temp_chunks,
@@ -802,6 +802,9 @@ pub fn start_scrub(game: &mut Game<'_>) {
         r.sync_disk_client_world(game);
         r.hydrate_pending_particles_if_needed(game);
         r.flush_pending_deltas_for_scrub_start(game);
+        if let Some(last) = r.disk_client_segs.last() {
+            scrub_disk_prefetch_client(&[last.seg_id]);
+        }
     });
 
     let mut s = match session_lock().lock() {

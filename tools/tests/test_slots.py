@@ -331,3 +331,121 @@ def test_124_disk_checkpoint_reopen_entity_type_client_sync(h):
             shutil.rmtree(world_dir, ignore_errors=True)
         if orig_world and orig_world != w_ent:
             h.open_world(orig_world, seed=12345)
+
+
+def test_155_fast_cow_hot_rollback_and_rrch_cold_load(h):
+    """Verify CoW hot F6/F7 path, nanosecond telemetry, bench run microbench cleanup, and chunks_fast.rrch cold load."""
+    setup_clean_env(h)
+    slot = "cow_fast_155"
+
+    h.tp(1800.5, 65.0, 1800.5)
+    h.command("fill 1796 64 1796 1804 64 1804 minecraft:stone")
+    h.command("fill 1796 65 1796 1804 70 1804 minecraft:air")
+    h.command("kill @e[type=!player,distance=..64]")
+    h.wait(8)
+
+    for _ in range(20):
+        st = h.rreturn("status --json")
+        if isinstance(st, dict) and not st.get("streaming_busy", False):
+            break
+        h.wait(2)
+
+    h.command("summon minecraft:cow 1801.5 65.0 1801.5 {NoAI:1b,Tags:['t155_saved']}")
+    h.command(
+        "setblock 1800 65 1801 minecraft:chest"
+        "{Items:[{Slot:0b,id:'minecraft:emerald',count:12}]}"
+    )
+    h.command("setblock 1802 65 1801 minecraft:redstone_block")
+    h.wait(4)
+    h.command("tick freeze")
+
+    expected_digest = h.rreturn("status --json").get("server_entities_digest")
+    assert expected_digest, "Missing server_entities_digest before checkpoint"
+
+    h.rreturn(f"save {slot}")
+    h.command("tick unfreeze")
+    h.wait(2)
+
+    # Mutate world after hot F6
+    h.command("kill @e[tag=t155_saved]")
+    h.command("summon minecraft:zombie 1801.5 65.0 1801.5 {NoAI:1b,Tags:['t155_future']}")
+    h.command("fill 1799 65 1799 1803 67 1803 minecraft:gold_block")
+    h.wait(4)
+    assert not h.has_entity("@e[tag=t155_saved]"), "Test setup failed to kill saved cow"
+    assert "gold_block" in h.block(1800, 65, 1801).get("block", ""), "Chest was not overwritten"
+
+    # 1. Hot RAM rollback (is_hot_ram == True, nanosecond telemetry populated)
+    h.rreturn(f"load {slot}")
+    h.command("tick freeze")
+    restored_digest = h.rreturn("status --json").get("server_entities_digest")
+    h.command("tick unfreeze")
+    h.wait(4)
+
+    assert h.has_entity("@e[tag=t155_saved]"), "Hot F7 did not restore cow"
+    assert not h.has_entity("@e[tag=t155_future]"), "Hot F7 left future zombie"
+    assert "chest" in h.block(1800, 65, 1801).get("block", ""), "Hot F7 did not restore chest"
+    assert "redstone_block" in h.block(1802, 65, 1801).get("block", ""), "Hot F7 did not restore redstone_block"
+    chest_nbt = str(h.command("data get block 1800 65 1801"))
+    assert "emerald" in chest_nbt and "12" in chest_nbt, f"Chest contents corrupted on hot F7: {chest_nbt}"
+    assert restored_digest == expected_digest, f"Entity digest mismatch: {restored_digest} != {expected_digest}"
+
+    bj = h.rreturn("bench --json")
+    assert isinstance(bj, dict), f"bench --json returned non-dict: {bj}"
+    rb = bj.get("last_benchmark") or {}
+    sb = bj.get("last_save_benchmark") or {}
+    cli = bj.get("last_client_rollback_benchmark") or {}
+    se2e = bj.get("last_save_e2e_benchmark") or {}
+    le2e = bj.get("last_load_e2e_benchmark") or {}
+    assert rb.get("is_hot_ram") is True, f"Expected hot RAM path, got: {rb}"
+    assert rb.get("total_ns", 0) > 0, f"Expected positive server F7 ns: {rb}"
+    assert sb.get("total_ns", 0) > 0, f"Expected positive server F6 ns: {sb}"
+    assert cli.get("total_ns", 0) > 0, f"Expected positive client F7 ns: {cli}"
+    assert se2e.get("total_ns", 0) > 0 and le2e.get("total_ns", 0) > 0, (
+        f"Expected positive E2E ns: save={se2e}, load={le2e}"
+    )
+
+    # 2. Ensure background disk persist completed & wrote chunks_fast.rrch + checkpoint.rrsn, then test cold load
+    slots_info = h.rreturn("slot list")
+    slot_names = [s.get("slot") for s in slots_info.get("slots", [])]
+    assert slot in slot_names, f"Slot {slot} missing from slot list: {slots_info}"
+
+    slot_dir = default_saves_dir(h.instance) / h.world / "rreturn" / "slots" / slot
+    assert (slot_dir / "chunks_fast.rrch").is_file(), f"Missing chunks_fast.rrch in {slot_dir}"
+    assert (slot_dir / "checkpoint.rrsn").is_file(), f"Missing checkpoint.rrsn in {slot_dir}"
+
+    h.command("kill @e[tag=t155_saved]")
+    h.command("fill 1799 65 1799 1803 67 1803 minecraft:air")
+    h.wait(4)
+    h.rreturn("purge_memory")
+    h.rreturn(f"load {slot}")
+    h.wait(6)
+
+    assert h.has_entity("@e[tag=t155_saved]"), "Cold rrch load did not restore cow"
+    assert "chest" in h.block(1800, 65, 1801).get("block", ""), "Cold rrch load did not restore chest"
+    assert "redstone_block" in h.block(1802, 65, 1801).get("block", ""), "Cold rrch load did not restore block"
+    cold_chest_nbt = str(h.command("data get block 1800 65 1801"))
+    assert "emerald" in cold_chest_nbt, f"Chest item missing after cold rrch load: {cold_chest_nbt}"
+
+    cold_bj = h.rreturn("bench --json").get("last_benchmark") or {}
+    assert cold_bj.get("disk_restored") is True and cold_bj.get("is_hot_ram") is False, (
+        f"Expected cold disk restore flags after purge_memory: {cold_bj}"
+    )
+
+    # 3. Verify in-engine /rreturn bench run 10 works and cleans up __bench_tmp__
+    before_block = h.block(1800, 64, 1800).get("block", "")
+    micro = h.rreturn("bench run 10")
+    assert isinstance(micro, dict), f"bench run 10 returned non-dict: {micro}"
+    for k in ("idle_f6_ns", "idle_f7_ns", "dirty1_f6_ns", "dirty1_f7_ns"):
+        assert micro.get(k, {}).get("p50_ns", 0) > 0, f"Invalid microbench stats for {k}: {micro}"
+    after_block = h.block(1800, 64, 1800).get("block", "")
+    assert after_block == before_block, f"Microbench modified ground block: {before_block} -> {after_block}"
+
+    slots_after = [s.get("slot") for s in h.rreturn("slot list").get("slots", [])]
+    assert "__bench_tmp__" not in slots_after, f"Temporary bench slot leaked: {slots_after}"
+
+    h.rreturn("slot select default")
+    h.rreturn(f"slot delete {slot}")
+    h.command("kill @e[type=!player,distance=..64]")
+    h.command("fill 1796 64 1796 1804 70 1804 minecraft:air")
+    h.wait(2)
+

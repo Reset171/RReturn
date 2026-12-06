@@ -1300,6 +1300,8 @@ def test_137_scrub_commit_camera_turn_and_world_load_gate(h):
         load_world = f"{orig_world}_load_{h.current_test_id}"
         h.open_world(load_world, seed=12345)
         h.rreturn("dev on")
+        h.rreturn("scrub off")
+        h.rreturn("scrub clear")
         h.command("fill -4 64 -4 8 64 8 minecraft:stone")
         h.command("fill -4 65 -4 8 69 8 minecraft:air")
         h.command("fill 0 65 4 2 67 6 minecraft:glass")
@@ -1307,12 +1309,14 @@ def test_137_scrub_commit_camera_turn_and_world_load_gate(h):
         h.command("tp @s 0.5 65.0 0.5")
         h.ensure_loaded(0.5, 65.0, 0.5)
         h.command('summon minecraft:cow 1.5 65.0 5.5 {NoAI:1b,PersistenceRequired:1b,Tags:["rreturn_load_mob"]}')
-        h.rreturn("scrub on")
-        h.wait(8)
+        h.wait(6)
         assert h.has_entity("@e[tag=rreturn_load_mob]"), "Cow failed to summon on server before save"
         assert len(h.entities(32).get("entities", [])) >= 1, (
             f"Cow failed to sync within 32 blocks before save: ents32={h.entities(32)}, ui={_ui(h)}"
         )
+        h.rreturn("scrub on")
+        h.rreturn("scrub clear")
+        h.wait(4)
         h.save()
         h.exit_to_title(timeout=30)
 

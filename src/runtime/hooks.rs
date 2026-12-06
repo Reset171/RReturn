@@ -5,6 +5,7 @@ use super::super::{
 use super::adaptive::tick_autosave_on_server;
 use super::capture::create_checkpoint_on_server;
 use super::det_rng::*;
+use super::disk_persist::*;
 use super::hydration::hydrate_slot_from_disk_on_server;
 use super::load_disk::load_checkpoint_from_disk;
 use super::restore::rollback_checkpoint_on_server;
@@ -301,8 +302,11 @@ pub fn handle_screen_render_post(
 }
 
 pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
+    let t_e2e = std::time::Instant::now();
+    let pre_cursor = game.world.chunks.touch_cursor();
     let ui_snap = capture_client_ui_snapshot(game);
     if let Some(server) = &game.integrated {
+        let t_ipc = std::time::Instant::now();
         let res = server.call(|srv| {
             let root = srv.world_root.clone();
             if !has_cheat_permission(srv, None) {
@@ -315,10 +319,33 @@ pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
                 (false, root, tr("command.rreturn.set.failed"))
             }
         });
+        let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         if let Some((ok, root, text)) = res {
             set_active_ui_world_root(&root);
             if ok {
+                record_client_slot_cursor("default", game.dim, pre_cursor);
+                let t_ui = std::time::Instant::now();
                 save_client_ui_slot(&root, "default", ui_snap);
+                let ui_ns = t_ui.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                with_state_mut(|st| {
+                    let server_ns = st
+                        .last_save_benchmark
+                        .as_ref()
+                        .map(|b| b.total_ns)
+                        .unwrap_or(0);
+                    if let Some(ref mut sb) = st.last_save_benchmark {
+                        sb.client_ui_ns = ui_ns;
+                    }
+                    st.last_save_e2e_benchmark = Some(EndToEndBenchmark {
+                        total_ns,
+                        ipc_call_ns,
+                        server_ns,
+                        client_ns: ui_ns,
+                        total_ms: total_ns as f64 / 1_000_000.0,
+                    });
+                });
+                server.post(|srv| dispatch_pending_disk_persists(srv));
             }
             mod_chat(game, &text);
         }
@@ -332,7 +359,9 @@ pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
 }
 
 pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
+    let t_e2e = std::time::Instant::now();
     if let Some(server) = &game.integrated {
+        let t_ipc = std::time::Instant::now();
         let res = server.call(|srv| {
             let root = srv.world_root.clone();
             if !has_level_4_permission(srv, None) {
@@ -351,13 +380,27 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
                 (false, root, tr("command.rreturn.load.failed"))
             }
         });
+        let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         if let Some((did_rollback, root, text)) = res {
             set_active_ui_world_root(&root);
             if did_rollback {
+                let t_cli = std::time::Instant::now();
                 close_client_container_local(game);
                 game.screen = super::super::Screen::Playing;
                 let slot = with_state(|st| st.current_slot.clone());
                 apply_client_rollback_with_ui(game, &slot, true);
+                let client_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                with_state_mut(|st| {
+                    let server_ns = st.last_benchmark.as_ref().map(|b| b.total_ns).unwrap_or(0);
+                    st.last_load_e2e_benchmark = Some(EndToEndBenchmark {
+                        total_ns,
+                        ipc_call_ns,
+                        server_ns,
+                        client_ns,
+                        total_ms: total_ns as f64 / 1_000_000.0,
+                    });
+                });
             }
             mod_chat(game, &text);
         }
@@ -512,6 +555,7 @@ pub fn handle_server_started(game: &mut Game<'_>) {
     set_active_ui_world_root(&game.world_root);
     load_saved_settings(game);
     clear_all_slots();
+    clear_pending_disk_persists();
     clear_session_entity_ids();
     observe_session_entity_ids(game);
     clear_client_snapshots();
@@ -585,11 +629,18 @@ pub fn handle_lifecycle(game: &mut Game<'_>, phase: WorldPhase) {
         WorldPhase::WorldCloseFinal
         | WorldPhase::WorldCloseFailed
         | WorldPhase::WorldOpenFailed => {
-            if matches!(phase, WorldPhase::WorldCloseFinal)
-                && with_state(|st| st.scrub_enabled)
-            {
-                with_scrub_ring_mut(|r| r.flush_client_to_disk(game));
+            if matches!(phase, WorldPhase::WorldCloseFinal) {
+                if with_state(|st| st.scrub_enabled) {
+                    with_scrub_ring_mut(|r| r.flush_client_to_disk(game));
+                }
+                if let Some(ref srv) = game.integrated {
+                    let _ = srv.call(|s| flush_and_wait_disk_persists(s));
+                } else {
+                    flush_and_wait_disk_persists(game);
+                }
             }
+            flush_background_disk_worker_only();
+            clear_pending_disk_persists();
             scrub_disk_close_world();
             mark_det_rng_server_thread(false);
             clear_active_ui_world_root();
@@ -698,6 +749,10 @@ pub fn handle_tick(game: &mut Game<'_>) {
     }
 }
 
+pub fn handle_server_tick_start(game: &mut Game<'_>) {
+    dispatch_pending_disk_persists(game);
+}
+
 pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
     mark_det_rng_server_thread(true);
     observe_session_entity_ids(game);
@@ -737,6 +792,7 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
     }
 
     if !world_running {
+        dispatch_pending_disk_persists(game);
         return;
     }
 
@@ -755,6 +811,7 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
     }
 
     tick_autosave_on_server(game);
+    dispatch_pending_disk_persists(game);
 }
 
 pub fn intercept_guest_die(
@@ -950,6 +1007,7 @@ pub fn handle_render_gui_post(
 }
 
 pub fn on_world_saved_flush_scrub(game: &mut Game<'_>) {
+    bump_world_disk_mutation_epoch();
     if !with_state(|st| st.scrub_enabled) {
         return;
     }
@@ -966,6 +1024,7 @@ pub fn on_world_saved_flush_scrub(game: &mut Game<'_>) {
 }
 
 pub fn on_server_stopping_flush_scrub(game: &mut Game<'_>) {
+    flush_and_wait_disk_persists(game);
     if !with_state(|st| st.scrub_enabled) {
         return;
     }

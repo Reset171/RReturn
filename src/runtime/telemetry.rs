@@ -1,5 +1,11 @@
 use super::super::Game;
+use super::benchmark::*;
+use super::capture::*;
+use super::disk_persist::*;
+use super::restore::*;
+use super::snapshots::*;
 use super::types::*;
+use horizon_world::registry::BlockStateId;
 
 fn fnv_mix_u64(h: &mut u64, v: u64) {
     *h ^= v;
@@ -64,27 +70,264 @@ fn server_entities_digest(game: &Game<'_>) -> String {
     format!("{out:016x}")
 }
 
-pub fn handle_bench_subcommand() -> String {
-    let bench = with_state(|st| st.last_benchmark);
-    match bench {
-        Some(b) => {
-            format!(
-                "[RReturn Benchmark] Last Rollback: {:.2} ms\n  ├── Blocks & Chunks:     {:.2} ms ({:.1}%)\n  ├── Entities & Mobs:     {:.2} ms ({:.1}%)\n  ├── Block Entities:      {:.2} ms ({:.1}%)\n  ├── Player & Network:    {:.2} ms ({:.1}%)\n  └── Globals & Weather:   {:.2} ms ({:.1}%)",
-                b.total_ms,
-                b.blocks_ms,
-                if b.total_ms > 0.0 { (b.blocks_ms / b.total_ms) * 100.0 } else { 0.0 },
-                b.entities_ms,
-                if b.total_ms > 0.0 { (b.entities_ms / b.total_ms) * 100.0 } else { 0.0 },
-                b.containers_ms,
-                if b.total_ms > 0.0 { (b.containers_ms / b.total_ms) * 100.0 } else { 0.0 },
-                b.player_ms,
-                if b.total_ms > 0.0 { (b.player_ms / b.total_ms) * 100.0 } else { 0.0 },
-                b.globals_ms,
-                if b.total_ms > 0.0 { (b.globals_ms / b.total_ms) * 100.0 } else { 0.0 }
-            )
-        }
-        None => "[RReturn Benchmark] No rollback has been executed yet.".to_owned(),
+fn bench_stats_json(samples: &mut [u64]) -> serde_json::Value {
+    if samples.is_empty() {
+        return serde_json::json!({
+            "min_ns": 0, "p50_ns": 0, "p95_ns": 0, "p99_ns": 0, "max_ns": 0, "mean_ns": 0
+        });
     }
+    samples.sort_unstable();
+    let n = samples.len();
+    let sum: u128 = samples.iter().map(|&v| u128::from(v)).sum();
+    let pct = |num: usize, den: usize| -> u64 {
+        let idx = (n.saturating_sub(1) * num) / den;
+        samples[idx]
+    };
+    serde_json::json!({
+        "min_ns": samples[0],
+        "p50_ns": pct(50, 100),
+        "p95_ns": pct(95, 100),
+        "p99_ns": pct(99, 100),
+        "max_ns": samples[n - 1],
+        "mean_ns": (sum / n as u128) as u64,
+    })
+}
+
+fn build_bench_json_value() -> serde_json::Value {
+    let (rb, sb, cli, se2e, le2e) = with_state(|st| {
+        (
+            st.last_benchmark,
+            st.last_save_benchmark,
+            st.last_client_rollback_benchmark,
+            st.last_save_e2e_benchmark,
+            st.last_load_e2e_benchmark,
+        )
+    });
+    let mut map = serde_json::Map::new();
+    map.insert("last_benchmark".to_owned(), serde_json::to_value(rb).unwrap_or(serde_json::Value::Null));
+    map.insert("last_save_benchmark".to_owned(), serde_json::to_value(sb).unwrap_or(serde_json::Value::Null));
+    map.insert(
+        "last_client_rollback_benchmark".to_owned(),
+        serde_json::to_value(cli).unwrap_or(serde_json::Value::Null),
+    );
+    map.insert(
+        "last_save_e2e_benchmark".to_owned(),
+        serde_json::to_value(se2e).unwrap_or(serde_json::Value::Null),
+    );
+    map.insert(
+        "last_load_e2e_benchmark".to_owned(),
+        serde_json::to_value(le2e).unwrap_or(serde_json::Value::Null),
+    );
+    map.insert(
+        "bg_disk_persist_last_ns".to_owned(),
+        serde_json::Value::from(bg_disk_persist_last_ns()),
+    );
+    map.insert(
+        "bg_disk_persist_in_flight".to_owned(),
+        serde_json::Value::from(bg_disk_persist_in_flight() as u64),
+    );
+    serde_json::Value::Object(map)
+}
+
+fn run_in_engine_microbench(game: &mut Game<'_>, iters: usize) -> String {
+    let saved = with_state(|st| {
+        (
+            st.last_benchmark,
+            st.last_save_benchmark,
+            st.last_client_rollback_benchmark,
+            st.last_save_e2e_benchmark,
+            st.last_load_e2e_benchmark,
+            st.current_slot.clone(),
+            st.has_checkpoint,
+            st.last_save_tick,
+        )
+    });
+
+    let bench_slot = "__bench_tmp__";
+    let _ = create_slot_checkpoint_on_server_opts(game, None, bench_slot, false);
+    for _ in 0..3 {
+        let _ = create_slot_checkpoint_on_server_opts(game, None, bench_slot, false);
+        let _ = rollback_slot_checkpoint_on_server_opts(game, bench_slot, false);
+    }
+
+    let mut idle_f6_ns = Vec::with_capacity(iters);
+    let mut idle_f7_ns = Vec::with_capacity(iters);
+    for _ in 0..iters {
+        let t0 = std::time::Instant::now();
+        let _ = create_slot_checkpoint_on_server_opts(game, None, bench_slot, false);
+        idle_f6_ns.push(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        let t1 = std::time::Instant::now();
+        let _ = rollback_slot_checkpoint_on_server_opts(game, bench_slot, false);
+        idle_f7_ns.push(t1.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+    }
+
+    let (px, py, pz) = game
+        .player
+        .as_ref()
+        .map(|p| {
+            (
+                p.position.x.floor() as i32,
+                p.position.y.floor() as i32,
+                p.position.z.floor() as i32,
+            )
+        })
+        .or_else(|| {
+            game.lan.as_ref().and_then(|h| h.hub.guests.first()).map(|g| {
+                (
+                    g.position[0].floor() as i32,
+                    g.position[1].floor() as i32,
+                    g.position[2].floor() as i32,
+                )
+            })
+        })
+        .unwrap_or((0, 64, 0));
+    let min_y = game.world.bottom_y();
+    let max_y = min_y + (game.world.layout().sections() as i32 * 16) - 1;
+    let by = (py - 1).clamp(min_y, max_y);
+    let orig_id = game.world.block(px, by, pz);
+    let alt_a = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:stone")
+        .unwrap_or(BlockStateId(1));
+    let alt_b = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:dirt")
+        .unwrap_or(BlockStateId(2));
+    let dirty_id = if orig_id == alt_a { alt_b } else { alt_a };
+
+    let mut dirty1_f6_ns = Vec::with_capacity(iters);
+    let mut dirty1_f7_ns = Vec::with_capacity(iters);
+    if game.world.chunks.contains_key(&(px >> 4, pz >> 4)) {
+        for i in 0..iters {
+            let (save_st, mut_st) = if i % 2 == 0 {
+                (orig_id, dirty_id)
+            } else {
+                (dirty_id, orig_id)
+            };
+            let _ = game.world.set(px, by, pz, save_st);
+            let t0 = std::time::Instant::now();
+            let _ = create_slot_checkpoint_on_server_opts(game, None, bench_slot, false);
+            dirty1_f6_ns.push(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+
+            let _ = game.world.set(px, by, pz, mut_st);
+            let t1 = std::time::Instant::now();
+            let _ = rollback_slot_checkpoint_on_server_opts(game, bench_slot, false);
+            dirty1_f7_ns.push(t1.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        }
+        let _ = game.world.set(px, by, pz, orig_id);
+    }
+
+    let chunks = game.world.chunks.len();
+    let mobs = game.mobs.len();
+    delete_slot_snapshot(bench_slot);
+    delete_client_slot_snapshot(bench_slot);
+    clear_slot_disk_region_files(bench_slot);
+    with_state_mut(|st| {
+        st.last_benchmark = saved.0;
+        st.last_save_benchmark = saved.1;
+        st.last_client_rollback_benchmark = saved.2;
+        st.last_save_e2e_benchmark = saved.3;
+        st.last_load_e2e_benchmark = saved.4;
+        st.current_slot = saved.5;
+        st.has_checkpoint = saved.6;
+        st.last_save_tick = saved.7;
+    });
+
+    let mut out = serde_json::Map::new();
+    out.insert("iters".to_owned(), serde_json::Value::from(iters as u64));
+    out.insert("chunks".to_owned(), serde_json::Value::from(chunks as u64));
+    out.insert("mobs".to_owned(), serde_json::Value::from(mobs as u64));
+    out.insert("idle_f6_ns".to_owned(), bench_stats_json(&mut idle_f6_ns));
+    out.insert("idle_f7_ns".to_owned(), bench_stats_json(&mut idle_f7_ns));
+    out.insert("dirty1_f6_ns".to_owned(), bench_stats_json(&mut dirty1_f6_ns));
+    out.insert("dirty1_f7_ns".to_owned(), bench_stats_json(&mut dirty1_f7_ns));
+    serde_json::to_string(&serde_json::Value::Object(out)).unwrap_or_else(|_| "{}".to_owned())
+}
+
+pub fn handle_bench_subcommand(
+    game: &mut Game<'_>,
+    args: &[&str],
+    requester: Option<u128>,
+) -> String {
+    let sub = args.first().copied().unwrap_or("");
+    if sub == "--json" || sub == "json" {
+        return serde_json::to_string(&build_bench_json_value())
+            .unwrap_or_else(|_| "{}".to_owned());
+    }
+    if sub == "run" {
+        if !has_level_4_permission(game, requester) {
+            return tr("command.rreturn.no_permission");
+        }
+        let iters = args
+            .get(1)
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(50)
+            .clamp(1, 500);
+        return run_in_engine_microbench(game, iters);
+    }
+
+    let (rb, sb, cli, se2e, le2e) = with_state(|st| {
+        (
+            st.last_benchmark,
+            st.last_save_benchmark,
+            st.last_client_rollback_benchmark,
+            st.last_save_e2e_benchmark,
+            st.last_load_e2e_benchmark,
+        )
+    });
+    if rb.is_none() && sb.is_none() {
+        return "[RReturn Benchmark] No checkpoint save or rollback has been executed yet. Usage: /rreturn bench [--json | run [N]]".to_owned();
+    }
+    let mut out = String::new();
+    if let Some(s) = sb {
+        out.push_str(&format_save_bench_tree(&s, "LAST SAVE"));
+    }
+    if let Some(e) = se2e {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "F6 E2E: {} (ipc: {}, server: {}, client_ui: {}, bg_disk: {})",
+            format_ns(e.total_ns),
+            format_ns(e.ipc_call_ns),
+            format_ns(e.server_ns),
+            format_ns(e.client_ns),
+            format_ns(bg_disk_persist_last_ns()),
+        ));
+    }
+    if let Some(b) = rb {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format_rollback_bench_tree(&b, "LAST ROLLBACK"));
+    }
+    if let Some(c) = cli {
+        out.push_str(&format!(
+            "\nClient Rollback: {} (reset: {}, lookup: {}, scan_swap: {}, ui: {}, swapped: {}, dirtied: {}, delta_cursor: {})",
+            format_ns(c.total_ns),
+            format_ns(c.reset_ns),
+            format_ns(c.lookup_ns),
+            format_ns(c.scan_swap_ns),
+            format_ns(c.ui_ns),
+            c.chunks_swapped,
+            c.sections_dirtied,
+            c.used_delta_cursor
+        ));
+    }
+    if let Some(e) = le2e {
+        out.push_str(&format!(
+            "\nF7 E2E: {} (ipc: {}, server: {}, client: {})",
+            format_ns(e.total_ns),
+            format_ns(e.ipc_call_ns),
+            format_ns(e.server_ns),
+            format_ns(e.client_ns),
+        ));
+    }
+    out
 }
 
 pub fn report_metrics_json(game: &Game<'_>) -> String {
@@ -207,7 +450,7 @@ pub fn report_status_json(game: &Game<'_>) -> String {
     });
 
     let entities_digest = server_entities_digest(game);
-    serde_json::to_string_pretty(&serde_json::json!({
+    let mut val = serde_json::json!({
         "rreturn_version": MOD_VERSION,
         "has_checkpoint": has_cp,
         "death_rollback": death_rollback,
@@ -246,8 +489,37 @@ pub fn report_status_json(game: &Game<'_>) -> String {
         "player": player_json,
         "last_benchmark": with_state(|st| st.last_benchmark),
         "last_save_benchmark": with_state(|st| st.last_save_benchmark),
-    }))
-    .unwrap_or_else(|_| "{}".to_owned())
+    });
+    if let serde_json::Value::Object(ref mut map) = val {
+        let (cli, se2e, le2e) = with_state(|st| {
+            (
+                st.last_client_rollback_benchmark,
+                st.last_save_e2e_benchmark,
+                st.last_load_e2e_benchmark,
+            )
+        });
+        map.insert(
+            "last_client_rollback_benchmark".to_owned(),
+            serde_json::to_value(cli).unwrap_or(serde_json::Value::Null),
+        );
+        map.insert(
+            "last_save_e2e_benchmark".to_owned(),
+            serde_json::to_value(se2e).unwrap_or(serde_json::Value::Null),
+        );
+        map.insert(
+            "last_load_e2e_benchmark".to_owned(),
+            serde_json::to_value(le2e).unwrap_or(serde_json::Value::Null),
+        );
+        map.insert(
+            "bg_disk_persist_last_ns".to_owned(),
+            serde_json::Value::from(bg_disk_persist_last_ns()),
+        );
+        map.insert(
+            "bg_disk_persist_in_flight".to_owned(),
+            serde_json::Value::from(bg_disk_persist_in_flight() as u64),
+        );
+    }
+    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_owned())
 }
 
 pub fn report_status(game: &Game<'_>) -> String {

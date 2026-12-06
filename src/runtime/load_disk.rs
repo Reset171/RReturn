@@ -266,16 +266,90 @@ pub fn load_slot_from_disk(world_root: &Path, slot: &str) -> Option<TimelineSnap
     }
 
     let disk_level = Level::read(&cp_dir);
-    let weather = disk_level.as_ref().map(|l| l.weather).unwrap_or_default();
+    let globals_tag = read_dat(&cp_dir.join("rreturn_globals.dat"));
+    let weather = globals_tag
+        .as_ref()
+        .and_then(|t| t.get("weather"))
+        .and_then(|w| {
+            Some(horizon_client::world::Weather {
+                clear_time: match w.get("clear_time") {
+                    Some(Tag::Int(v)) => *v,
+                    _ => return None,
+                },
+                rain_time: match w.get("rain_time") {
+                    Some(Tag::Int(v)) => *v,
+                    _ => 0,
+                },
+                thunder_time: match w.get("thunder_time") {
+                    Some(Tag::Int(v)) => *v,
+                    _ => 0,
+                },
+                raining: matches!(w.get("raining"), Some(Tag::Byte(b)) if *b != 0),
+                thundering: matches!(w.get("thundering"), Some(Tag::Byte(b)) if *b != 0),
+                rain_level: (
+                    match w.get("rain_lvl0") {
+                        Some(Tag::Float(v)) => f32::from_bits(*v),
+                        _ => 0.0,
+                    },
+                    match w.get("rain_lvl1") {
+                        Some(Tag::Float(v)) => f32::from_bits(*v),
+                        _ => 0.0,
+                    },
+                ),
+                thunder_level: (
+                    match w.get("thunder_lvl0") {
+                        Some(Tag::Float(v)) => f32::from_bits(*v),
+                        _ => 0.0,
+                    },
+                    match w.get("thunder_lvl1") {
+                        Some(Tag::Float(v)) => f32::from_bits(*v),
+                        _ => 0.0,
+                    },
+                ),
+            })
+        })
+        .unwrap_or_else(|| disk_level.as_ref().map(|l| l.weather).unwrap_or_default());
     let enabled_features = disk_level
         .as_ref()
         .map(|l| &l.enabled_features[..])
         .unwrap_or(&[]);
-    let rules = horizon_client::gamerules::GameRules::load_with_features(&cp_dir, enabled_features);
+    let rules = Arc::new(horizon_client::gamerules::GameRules::load_with_features(
+        &cp_dir,
+        enabled_features,
+    ));
     let dragon_fight_dat = fs::read(fight_dat_path(&cp_dir)).ok();
     let trader_dat = fs::read(trader_dat_path(&cp_dir)).ok();
 
-    let globals_tag = read_dat(&cp_dir.join("rreturn_globals.dat"));
+    let trader_tag = globals_tag
+        .as_ref()
+        .and_then(|t| t.get("trader_tag"))
+        .cloned();
+    let command_storage = globals_tag
+        .as_ref()
+        .and_then(|t| match t.get("command_storage") {
+            Some(Tag::Compound(map)) => {
+                let mut cs = horizon_client::command_storage::CommandStorage::default();
+                for (k, v) in map {
+                    cs.set_unsaved(&k.to_string_lossy(), v.clone());
+                }
+                Some(Arc::new(cs))
+            }
+            _ => None,
+        });
+    let stopwatches_elapsed = globals_tag.as_ref().and_then(|t| {
+        match t.get("stopwatches_elapsed") {
+            Some(Tag::Compound(map)) => {
+                let mut out = BTreeMap::new();
+                for (k, v) in map {
+                    if let Tag::Long(ms) = v {
+                        out.insert(k.to_string_lossy(), *ms);
+                    }
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    });
     let rand_sequences = globals_tag
         .as_ref()
         .and_then(|t| t.get("rand_sequences"))
@@ -414,8 +488,8 @@ pub fn load_slot_from_disk(world_root: &Path, slot: &str) -> Option<TimelineSnap
         dragon_fight_dat,
         fight_tag,
         trader_dat,
-        trader_tag: None,
-        rand_sequences,
+        trader_tag,
+        rand_sequences: Arc::new(rand_sequences),
         region_files,
         difficulty: core.difficulty,
         difficulty_locked: core.difficulty_locked,
@@ -447,7 +521,7 @@ pub fn load_slot_from_disk(world_root: &Path, slot: &str) -> Option<TimelineSnap
         },
         player_extra,
         shoulder_time: core.shoulder_time.into_iter().collect(),
-        fangs: Default::default(),
+        fangs: Arc::new(Default::default()),
         ominous_spawners: Vec::new(),
         portals_entities,
         end_gateway_cooldowns: core.end_gateways.into_iter().collect(),
@@ -480,17 +554,19 @@ pub fn load_slot_from_disk(world_root: &Path, slot: &str) -> Option<TimelineSnap
             .into_iter()
             .map(|(id, time, seq)| super::super::functions::Scheduled { id, time, seq })
             .collect(),
-        scoreboard,
-        command_storage: None,
-        stopwatches_elapsed: None,
+        scoreboard: Arc::new(scoreboard),
+        command_storage,
+        stopwatches_elapsed,
         sound_seed_state: core.sound_seed_state,
         det_rng_uniquifier: core.det_rng_uniquifier,
         cmd_post_effects: core.cmd_post_effects,
         guests,
-        offline_player_data,
+        offline_player_data: Arc::new(offline_player_data),
         levels: HashMap::new(),
         mob_players,
         disk_restored: false,
+        disk_unload_epoch: 0,
+        disk_mutation_epoch: 0,
         client_using: None,
         client_use_duration: 0,
         client_use_ticks_set: false,

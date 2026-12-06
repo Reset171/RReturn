@@ -1,5 +1,6 @@
 use super::super::{Game, LanHost};
 use super::capture::*;
+use super::disk_persist::*;
 use super::policy::*;
 use super::restore::*;
 use super::restore_client::*;
@@ -104,6 +105,7 @@ pub fn execute_rreturn_command(
             }
         }
         "purge_memory" => {
+            flush_and_wait_disk_persists(game);
             clear_all_slots();
             clear_client_snapshots();
             "[RReturn] In-memory snapshots cleared.".to_owned()
@@ -142,7 +144,7 @@ pub fn execute_rreturn_command(
             }
         }
         "autosave" => handle_autosave_subcommand(game, &words[2..]),
-        "bench" | "benchmark" => handle_bench_subcommand(),
+        "bench" | "benchmark" => handle_bench_subcommand(game, &words[2..], requester),
         "hitboxes" | "f3" => {
             let mode = words.get(2).copied();
             let val = match mode {
@@ -213,6 +215,7 @@ pub fn handle_slot_subcommand(
     let sub = args.first().copied().unwrap_or("list");
     match sub {
         "list" => {
+            flush_and_wait_disk_persists(game);
             let disk_slots = list_disk_slots(&game.world_root);
             serde_json::to_string_pretty(&serde_json::json!({
                 "current_slot": with_state(|st| st.current_slot.clone()),
@@ -264,7 +267,10 @@ pub fn handle_slot_subcommand(
             } else if !is_valid_slot_name(name) {
                 "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
             } else {
+                flush_and_wait_disk_persists(game);
+                clear_slot_disk_region_files(name);
                 delete_slot_snapshot(name);
+                delete_client_slot_snapshot(name);
                 let deleted = delete_disk_slot(&game.world_root, name);
                 if deleted {
                     format!("[RReturn] Deleted slot '{}'.", name)
@@ -840,16 +846,26 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         || trimmed.starts_with("rreturn slot load ")
         || trimmed.starts_with("rreturn trigger rewind");
     let ui_save = command_save_slot(trimmed).map(|s| (s.to_owned(), capture_client_ui_snapshot(game)));
+    let is_bench_telemetry = trimmed.starts_with("rreturn bench --json")
+        || trimmed.starts_with("rreturn benchmark --json")
+        || trimmed.starts_with("rreturn bench json")
+        || trimmed.starts_with("rreturn bench run")
+        || trimmed.starts_with("rreturn benchmark run");
     let needs_level_4 = is_rollback
         || trimmed == "rreturn slot delete"
         || trimmed.starts_with("rreturn slot delete ")
         || trimmed == "rreturn slots delete"
         || trimmed.starts_with("rreturn slots delete ")
+        || trimmed.starts_with("rreturn bench run")
+        || trimmed.starts_with("rreturn benchmark run")
         || trimmed == "rreturn dev"
         || trimmed.starts_with("rreturn dev ");
     let cmd_owned = trimmed.to_owned();
+    let t_e2e = std::time::Instant::now();
+    let pre_cursor = ui_save.as_ref().map(|_| game.world.chunks.touch_cursor());
     if let Some(server) = &game.integrated {
-        if let Some((allowed, srv_root, lines)) = server.call(move |srv| {
+        let t_ipc = std::time::Instant::now();
+        let call_res = server.call(move |srv| {
             let root = srv.world_root.clone();
             let permitted = if needs_level_4 {
                 has_level_4_permission(srv, None)
@@ -860,7 +876,9 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                 return (false, root, vec![tr("command.rreturn.no_permission")]);
             }
             (true, root, execute_rreturn_command(srv, None, &cmd_owned))
-        }) {
+        });
+        let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        if let Some((allowed, srv_root, lines)) = call_res {
             set_active_ui_world_root(&srv_root);
             if allowed {
                 if let Some((slot_name, ui_snap)) = ui_save
@@ -872,17 +890,57 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                             || l.contains("прав")
                     })
                 {
+                    if let Some(cur) = pre_cursor {
+                        record_client_slot_cursor(&slot_name, game.dim, cur);
+                    }
+                    let t_ui = std::time::Instant::now();
                     save_client_ui_slot(&srv_root, &slot_name, ui_snap);
+                    let ui_ns = t_ui.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    with_state_mut(|st| {
+                        let server_ns = st
+                            .last_save_benchmark
+                            .as_ref()
+                            .map(|b| b.total_ns)
+                            .unwrap_or(0);
+                        if let Some(ref mut sb) = st.last_save_benchmark {
+                            sb.client_ui_ns = ui_ns;
+                        }
+                        st.last_save_e2e_benchmark = Some(EndToEndBenchmark {
+                            total_ns,
+                            ipc_call_ns,
+                            server_ns,
+                            client_ns: ui_ns,
+                            total_ms: total_ns as f64 / 1_000_000.0,
+                        });
+                    });
+                    server.post(|srv| dispatch_pending_disk_persists(srv));
                 }
                 if is_rollback {
+                    let t_cli = std::time::Instant::now();
                     close_client_container_local(game);
                     game.screen = super::super::Screen::Playing;
                     let slot = with_state(|st| st.current_slot.clone());
                     apply_client_rollback_with_ui(game, &slot, true);
+                    let client_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    with_state_mut(|st| {
+                        let server_ns = st.last_benchmark.as_ref().map(|b| b.total_ns).unwrap_or(0);
+                        st.last_load_e2e_benchmark = Some(EndToEndBenchmark {
+                            total_ns,
+                            ipc_call_ns,
+                            server_ns,
+                            client_ns,
+                            total_ms: total_ns as f64 / 1_000_000.0,
+                        });
+                    });
                 }
             }
             for line in lines {
-                if is_dev_cmd {
+                if is_bench_telemetry {
+                    mark_telemetry_chat_text(&line);
+                }
+                if is_dev_cmd || is_bench_telemetry {
                     game.native_chat(&line);
                 } else {
                     mod_chat(game, &line);
@@ -925,7 +983,10 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
             apply_client_rollback_with_ui(game, &slot, true);
         }
         for line in lines {
-            if is_dev_cmd {
+            if is_bench_telemetry {
+                mark_telemetry_chat_text(&line);
+            }
+            if is_dev_cmd || is_bench_telemetry {
                 game.native_chat(&line);
             } else {
                 mod_chat(game, &line);

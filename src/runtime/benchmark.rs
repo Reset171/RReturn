@@ -521,7 +521,7 @@ fn ensure_bench_log_tx() -> &'static mpsc::SyncSender<BenchLogMsg> {
                         } => {
                             let text = format!(
                                 "[RReturn][Client-Spark] === CLIENT ROLLBACK [{}]: {} ({:.3} ms) ===\n\
-                                 |-- Reset/Clear: {} | SnapLookup: {} | Scan/Swap: {} | UI: {}\n\
+                                 |-- Reset/Clear: {} | SnapLookup: {} | Scan/Swap: {} | PollRemote: {} | UI: {}\n\
                                  |-- Chunks: {} total | {} swapped | {} dirty sections | delta_cursor={}",
                                 slot,
                                 format_ns(bench.total_ns),
@@ -529,6 +529,7 @@ fn ensure_bench_log_tx() -> &'static mpsc::SyncSender<BenchLogMsg> {
                                 format_ns(bench.reset_ns),
                                 format_ns(bench.lookup_ns),
                                 format_ns(bench.scan_swap_ns),
+                                format_ns(bench.poll_remote_ns),
                                 format_ns(bench.ui_ns),
                                 bench.chunks_total,
                                 bench.chunks_swapped,

@@ -9,7 +9,10 @@ use super::disk_persist::*;
 use super::hydration::hydrate_slot_from_disk_on_server;
 use super::load_disk::load_checkpoint_from_disk;
 use super::restore::rollback_checkpoint_on_server;
-use super::restore_client::{apply_client_level_rollback, apply_client_rollback_with_ui};
+use super::restore_client::{
+    apply_client_level_rollback, apply_client_rollback_with_ui,
+    apply_client_rollback_with_ui_preopened,
+};
 use super::scrub::{cancel_scrub, ensure_scrub_pointer_free};
 use super::scrub_disk_store::{scrub_disk_close_world, scrub_disk_flush_sync, scrub_disk_open_world};
 use super::scrub_server::{clear_server_scrub, flush_server_scrub_to_disk, init_server_scrub_from_disk};
@@ -303,7 +306,10 @@ pub fn handle_screen_render_post(
 
 pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
     let t_e2e = std::time::Instant::now();
-    let pre_cursor = game.world.chunks.touch_cursor();
+    let pre_cursor = (
+        game.world.chunks.touch_cursor(),
+        game.world.chunks.membership_revision(),
+    );
     let ui_snap = capture_client_ui_snapshot(game);
     if let Some(server) = &game.integrated {
         let t_ipc = std::time::Instant::now();
@@ -361,13 +367,26 @@ pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
 pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
     let t_e2e = std::time::Instant::now();
     if let Some(server) = &game.integrated {
+        let expected_slot = with_state(|st| st.current_slot.clone());
+        let preloaded_ui = get_cached_client_ui_slot(&expected_slot);
+        let local_policy = resolve_local_client_policy(game, false);
         let t_ipc = std::time::Instant::now();
-        let res = server.call(|srv| {
+        let res = server.call(move |srv| {
             let root = srv.world_root.clone();
             if !has_level_4_permission(srv, None) {
-                return (false, root, tr("command.rreturn.no_permission"));
+                return (
+                    false,
+                    root,
+                    tr("command.rreturn.no_permission"),
+                    expected_slot,
+                    None,
+                );
             }
             if rollback_checkpoint_on_server(srv) {
+                let actual_slot = with_state(|st| st.current_slot.clone());
+                let matched_ui = preloaded_ui.filter(|_| actual_slot == expected_slot);
+                let preopened =
+                    preopen_client_ui_on_server(srv, &actual_slot, matched_ui, &local_policy);
                 (
                     true,
                     root,
@@ -375,20 +394,27 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
                         "command.rreturn.load.success",
                         &[&srv.world.game_time.to_string()],
                     ),
+                    actual_slot,
+                    Some(preopened),
                 )
             } else {
-                (false, root, tr("command.rreturn.load.failed"))
+                (
+                    false,
+                    root,
+                    tr("command.rreturn.load.failed"),
+                    expected_slot,
+                    None,
+                )
             }
         });
         let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        if let Some((did_rollback, root, text)) = res {
+        if let Some((did_rollback, root, text, actual_slot, preopened)) = res {
             set_active_ui_world_root(&root);
             if did_rollback {
                 let t_cli = std::time::Instant::now();
                 close_client_container_local(game);
                 game.screen = super::super::Screen::Playing;
-                let slot = with_state(|st| st.current_slot.clone());
-                apply_client_rollback_with_ui(game, &slot, true);
+                apply_client_rollback_with_ui_preopened(game, &actual_slot, true, true, preopened);
                 let client_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                 let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                 with_state_mut(|st| {
@@ -729,22 +755,41 @@ pub fn handle_tick(game: &mut Game<'_>) {
                 p.health.indicated_dir = None;
             }
             if let Some(server) = &game.integrated {
-                server.call(|srv| {
-                    rollback_checkpoint_on_server(srv);
+                let expected_slot = with_state(|st| st.current_slot.clone());
+                let preloaded_ui = get_cached_client_ui_slot(&expected_slot);
+                let local_policy = resolve_local_client_policy(game, false);
+                let mut actual_slot = expected_slot.clone();
+                let res = server
+                    .call(move |srv| {
+                        if !rollback_checkpoint_on_server(srv) {
+                            return None;
+                        }
+                        let s = with_state(|st| st.current_slot.clone());
+                        let matched_ui = preloaded_ui.filter(|_| s == expected_slot);
+                        let pre = preopen_client_ui_on_server(srv, &s, matched_ui, &local_policy);
+                        Some((s, pre))
+                    })
+                    .flatten();
+                let preopened = res.map(|(s, pre)| {
+                    actual_slot = s;
+                    pre
                 });
+                apply_client_rollback_with_ui_preopened(game, &actual_slot, true, true, preopened);
             } else {
                 rollback_checkpoint_on_server(game);
+                let slot = with_state(|st| st.current_slot.clone());
+                apply_client_rollback_with_ui(game, &slot, true);
             }
-            let slot = with_state(|st| st.current_slot.clone());
-            apply_client_rollback_with_ui(game, &slot, true);
             return;
         }
     }
 
     if game.remote.is_some() {
         if client_epoch_needs_sync() && get_rollback_epoch() > 0 {
+            let epoch = get_rollback_epoch();
             let slot = with_state(|st| st.current_slot.clone());
-            apply_client_rollback_with_ui(game, &slot, true);
+            let preopened = take_pending_preopened_ui(epoch, &slot);
+            apply_client_rollback_with_ui_preopened(game, &slot, true, true, preopened);
         }
     }
 }
@@ -783,10 +828,14 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
         create_checkpoint_on_server(game, None);
     }
     if do_load || dead_rollback.is_some() {
-        rollback_checkpoint_on_server(game);
+        let ok = rollback_checkpoint_on_server(game);
+        let slot = with_state(|st| st.current_slot.clone());
         if !game.serving() {
-            let slot = with_state(|st| st.current_slot.clone());
             apply_client_rollback_with_ui(game, &slot, true);
+        } else if ok {
+            let owner_policy = resolve_local_client_policy(game, false);
+            let pre = preopen_client_ui_on_server(game, &slot, None, &owner_policy);
+            store_pending_preopened_ui(get_rollback_epoch(), slot, pre);
         }
         return;
     }

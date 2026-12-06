@@ -19,6 +19,7 @@ use super::scrub_visual_fx::ClientVisualFxSnapshot;
 use super::snapshots::*;
 use horizon_client::{
     attack_strength::AttackStrength,
+    boss_overlay::{self, BossOverlay},
     camera::AvatarBob,
     effects::PlayerEffects,
     entities::{Cushion, Experience, ItemFrame, Painting},
@@ -662,10 +663,52 @@ pub fn disk_to_hand_cont(d: &DiskHandContinuity) -> ClientHandContinuitySnapshot
     }
 }
 
+fn cli_cow_if_changed<T, R>(
+    prev: Option<&Arc<T>>,
+    cur: &Arc<T>,
+    encode: impl FnOnce(&T) -> R,
+) -> Option<R> {
+    if prev.is_some_and(|p| Arc::ptr_eq(p, cur)) {
+        None
+    } else {
+        Some(encode(cur))
+    }
+}
+
+fn cli_cow_opt_arc_eq<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
+fn cli_boss_overlay_eq(a: &BossOverlay, b: &BossOverlay) -> bool {
+    if a.should_darken() != b.should_darken()
+        || a.should_play_music() != b.should_play_music()
+        || a.should_create_world_fog() != b.should_create_world_fog()
+    {
+        return false;
+    }
+    let now = boss_overlay::now_millis();
+    let ab = a.bars(now);
+    let bb = b.bars(now);
+    if ab.len() != bb.len() {
+        return false;
+    }
+    ab.iter().zip(bb.iter()).all(|(x, y)| {
+        x.progress.to_bits() == y.progress.to_bits()
+            && x.color == y.color
+            && x.overlay == y.overlay
+            && x.name.plain() == y.name.plain()
+    })
+}
+
 pub fn client_frame_to_disk(
     ring: &ScrubHistoryRing,
     game: &Game<'_>,
     f: &TickHistoryFrame,
+    prev: Option<&TickHistoryFrame>,
 ) -> (DiskClientTickBlocks, DiskClientFrame) {
     let blocks = client_blocks_from_frame(f);
     let mobs = ring
@@ -686,16 +729,36 @@ pub fn client_frame_to_disk(
             age: p.age,
         })
         .collect();
+    let boss_overlay = if prev.is_some_and(|p| cli_boss_overlay_eq(&p.boss_overlay, &f.boss_overlay)) {
+        None
+    } else {
+        Some(boss_overlay_to_disk(&f.boss_overlay))
+    };
+    let open_container_bes = if prev
+        .is_some_and(|p| cli_cow_opt_arc_eq(p.open_container_bes.as_ref(), f.open_container_bes.as_ref()))
+    {
+        None
+    } else {
+        Some(f.open_container_bes.as_ref().map(|bes| {
+            bes.iter()
+                .map(|(pos, be)| {
+                    let bname = &game.res.facts().get(game.world.block(pos.0, pos.1, pos.2)).name;
+                    let tag = block_entity_encode::encode(*pos, be, bname.as_ref());
+                    ([pos.0, pos.1, pos.2], bname.as_ref().to_owned(), pack_tag_bytes(&tag))
+                })
+                .collect()
+        }))
+    };
     let frame = DiskClientFrame {
         game_time: f.game_time,
         dim: f.dim.id().to_owned(),
         day_time: f.day_time,
         weather: weather_to_disk(f.weather),
-        border_nbt: pack_tag_bytes(&f.border.pack()),
-        boss_overlay: boss_overlay_to_disk(&f.boss_overlay),
+        border_nbt: cli_cow_if_changed(prev.map(|p| &p.border), &f.border, |b| pack_tag_bytes(&b.pack())),
+        boss_overlay,
         sculk_darkness: f.sculk_darkness,
         flash: f.flash,
-        be_anims: be_anims_to_disk(&f.be_anims),
+        be_anims: cli_cow_if_changed(prev.map(|p| &p.be_anims), &f.be_anims, be_anims_to_disk),
         spawner_spins: f
             .spawner_spins
             .iter()
@@ -718,9 +781,19 @@ pub fn client_frame_to_disk(
         player_yaw: f.player_yaw,
         player_pitch: f.player_pitch,
         player_selected: f.player_selected,
-        player_inventory: items_to_raw_nbt(&f.player_inventory),
-        player_armor: items_to_raw_nbt(&f.player_armor[..]),
-        player_offhand: pack_opt_item(&f.player_offhand),
+        player_inventory: cli_cow_if_changed(
+            prev.map(|p| &p.player_inventory),
+            &f.player_inventory,
+            |inv| DiskOptItemVec(items_to_raw_nbt(inv)),
+        ),
+        player_armor: cli_cow_if_changed(prev.map(|p| &p.player_armor), &f.player_armor, |ar| {
+            DiskOptItemVec(items_to_raw_nbt(&ar[..]))
+        }),
+        player_offhand: cli_cow_if_changed(
+            prev.map(|p| &p.player_offhand),
+            &f.player_offhand,
+            |it| DiskOptBytes(pack_opt_item(it)),
+        ),
         player_using: f.player_using,
         player_use_duration: f.player_use_duration,
         player_health: f.player_health,
@@ -762,111 +835,111 @@ pub fn client_frame_to_disk(
         tridents: entity_poses_to_disk(&f.tridents),
         rockets: entity_poses_to_disk(&f.rockets),
         crystals: entity_poses_to_disk(&f.crystals),
-        paintings_nbt: f
-            .paintings
-            .iter()
-            .map(|p| {
-                let tag = entity_nbt::painting_to_nbt(p, [0; 4], None);
-                (
-                    p.id,
-                    pack_tag_bytes(&tag),
-                    p.pos,
-                    p.facing,
-                    p.variant.as_ref().to_owned(),
-                    p.width,
-                    p.height,
-                    p.check_interval,
-                )
-            })
-            .collect(),
-        item_frames_nbt: f
-            .item_frames
-            .iter()
-            .map(|fr| {
-                (
-                    fr.id,
-                    fr.pos,
-                    fr.facing,
-                    fr.glow,
-                    pack_opt_item(&fr.item),
-                    fr.rotation,
-                    fr.drop_chance,
-                )
-            })
-            .collect(),
-        armor_stands_nbt: f
-            .armor_stands
-            .iter()
-            .map(|a| {
-                let tag = entity_nbt::armor_stand_to_nbt(a, [0; 4], None);
-                (
-                    a.id,
-                    pack_tag_bytes(&tag),
-                    [a.position.x, a.position.y, a.position.z],
-                    a.yaw,
-                    a.pitch,
-                )
-            })
-            .collect(),
-        cushions_nbt: f
-            .cushions
-            .iter()
-            .map(|c| {
-                (
-                    c.id,
-                    [c.position.x, c.position.y, c.position.z],
-                    c.pos,
-                    c.yaw,
-                    c.color,
-                )
-            })
-            .collect(),
-        others: f
-            .others
-            .iter()
-            .map(|o| DiskOtherEntityEntry {
-                id: o.id,
-                kind: o.kind.clone(),
-                pos: [o.position.x, o.position.y, o.position.z],
-                yaw: o.yaw,
-                pitch: o.pitch,
-                raw_nbt: Some(pack_tag_bytes(&game.other_to_nbt(o, [0; 4]))),
-            })
-            .collect(),
+        paintings_nbt: cli_cow_if_changed(prev.map(|p| &p.paintings), &f.paintings, |v| {
+            v.iter()
+                .map(|p| {
+                    let tag = entity_nbt::painting_to_nbt(p, [0; 4], None);
+                    (
+                        p.id,
+                        pack_tag_bytes(&tag),
+                        p.pos,
+                        p.facing,
+                        p.variant.as_ref().to_owned(),
+                        p.width,
+                        p.height,
+                        p.check_interval,
+                    )
+                })
+                .collect()
+        }),
+        item_frames_nbt: cli_cow_if_changed(prev.map(|p| &p.item_frames), &f.item_frames, |v| {
+            v.iter()
+                .map(|fr| {
+                    (
+                        fr.id,
+                        fr.pos,
+                        fr.facing,
+                        fr.glow,
+                        pack_opt_item(&fr.item),
+                        fr.rotation,
+                        fr.drop_chance,
+                    )
+                })
+                .collect()
+        }),
+        armor_stands_nbt: cli_cow_if_changed(prev.map(|p| &p.armor_stands), &f.armor_stands, |v| {
+            v.iter()
+                .map(|a| {
+                    let tag = entity_nbt::armor_stand_to_nbt(a, [0; 4], None);
+                    (
+                        a.id,
+                        pack_tag_bytes(&tag),
+                        [a.position.x, a.position.y, a.position.z],
+                        a.yaw,
+                        a.pitch,
+                    )
+                })
+                .collect()
+        }),
+        cushions_nbt: cli_cow_if_changed(prev.map(|p| &p.cushions), &f.cushions, |v| {
+            v.iter()
+                .map(|c| {
+                    (
+                        c.id,
+                        [c.position.x, c.position.y, c.position.z],
+                        c.pos,
+                        c.yaw,
+                        c.color,
+                    )
+                })
+                .collect()
+        }),
+        others: cli_cow_if_changed(prev.map(|p| &p.others), &f.others, |v| {
+            v.iter()
+                .map(|o| DiskOtherEntityEntry {
+                    id: o.id,
+                    kind: o.kind.clone(),
+                    pos: [o.position.x, o.position.y, o.position.z],
+                    yaw: o.yaw,
+                    pitch: o.pitch,
+                    raw_nbt: Some(pack_tag_bytes(&game.other_to_nbt(o, [0; 4]))),
+                })
+                .collect()
+        }),
         dragon: f
             .dragon
             .as_ref()
             .map(|d| (d.id, pack_tag_bytes(&d.tag))),
-        breath_clouds: f
-            .breath_clouds
-            .iter()
-            .map(|b| DiskBreathEntry {
-                id: b.id,
-                nbt: pack_tag_bytes(&b.nbt),
-                at: b.at,
-                motion: b.motion,
-                radius: b.radius,
-                age: b.age,
-                duration: b.duration,
-                from_dragon: b.from_dragon,
-                potion_none: b.potion_none,
-                victims: potion_victims_to_disk(&b.victims),
-            })
-            .collect(),
-        fangs: f
-            .fangs
-            .iter()
-            .map(|fg| DiskFangsEntry {
-                id: fg.id,
-                pos: fg.pos,
-                yaw: fg.yaw,
-                warmup: fg.warmup,
-                life: fg.life,
-                owner: fg.owner,
-                started: fg.started,
-                velocity: fg.velocity.map(|v| [v.x, v.y, v.z]),
-            })
-            .collect(),
+        breath_clouds: cli_cow_if_changed(prev.map(|p| &p.breath_clouds), &f.breath_clouds, |v| {
+            v.iter()
+                .map(|b| DiskBreathEntry {
+                    id: b.id,
+                    nbt: pack_tag_bytes(&b.nbt),
+                    at: b.at,
+                    motion: b.motion,
+                    radius: b.radius,
+                    age: b.age,
+                    duration: b.duration,
+                    from_dragon: b.from_dragon,
+                    potion_none: b.potion_none,
+                    victims: potion_victims_to_disk(&b.victims),
+                })
+                .collect()
+        }),
+        fangs: cli_cow_if_changed(prev.map(|p| &p.fangs), &f.fangs, |v| {
+            v.iter()
+                .map(|fg| DiskFangsEntry {
+                    id: fg.id,
+                    pos: fg.pos,
+                    yaw: fg.yaw,
+                    warmup: fg.warmup,
+                    life: fg.life,
+                    owner: fg.owner,
+                    started: fg.started,
+                    velocity: fg.velocity.map(|vel| [vel.x, vel.y, vel.z]),
+                })
+                .collect()
+        }),
         thrown_potions: f.thrown_potions.clone(),
         hook: f
             .hook
@@ -908,29 +981,31 @@ pub fn client_frame_to_disk(
         player_sprinting: f.player_sprinting,
         player_hurt_time: f.player_hurt_time,
         player_hurt_dir: f.player_hurt_dir,
-        carried: pack_opt_item(&f.carried),
+        carried: cli_cow_if_changed(prev.map(|p| &p.carried), &f.carried, |it| {
+            DiskOptBytes(pack_opt_item(it))
+        }),
         inv_drag: f.inv_drag.clone(),
-        craft_grid: items_to_raw_nbt(&f.craft_grid),
-        ender_items: items_to_raw_nbt(&f.ender_items),
-        visible_hands: f
-            .visible_hands
-            .iter()
-            .map(|(i, s)| (*i, pack_opt_item(s)))
-            .collect(),
+        craft_grid: cli_cow_if_changed(prev.map(|p| &p.craft_grid), &f.craft_grid, |g| {
+            DiskOptItemVec(items_to_raw_nbt(g))
+        }),
+        ender_items: cli_cow_if_changed(prev.map(|p| &p.ender_items), &f.ender_items, |e| {
+            DiskOptItemVec(items_to_raw_nbt(e))
+        }),
+        visible_hands: cli_cow_if_changed(
+            prev.map(|p| &p.visible_hands),
+            &f.visible_hands,
+            |vh| {
+                vh.iter()
+                    .map(|(i, s)| (*i, pack_opt_item(s)))
+                    .collect()
+            },
+        ),
         hands_replaced: f.hands_replaced,
         cursor_pos: f.cursor_pos,
         pointer_captured: f.pointer_captured,
-        ui: DiskUiSnapshot::from_live(&f.ui),
-        open_container_bes: f.open_container_bes.as_ref().map(|bes| {
-            bes.iter()
-                .map(|(pos, be)| {
-                    let bname = &game.res.facts().get(game.world.block(pos.0, pos.1, pos.2)).name;
-                    let tag = block_entity_encode::encode(*pos, be, bname.as_ref());
-                    ([pos.0, pos.1, pos.2], bname.as_ref().to_owned(), pack_tag_bytes(&tag))
-                })
-                .collect()
-        }),
-        visual_fx: visual_fx_to_disk(&f.visual_fx),
+        ui: cli_cow_if_changed(prev.map(|p| &p.ui), &f.ui, DiskUiSnapshot::from_live),
+        open_container_bes,
+        visual_fx: cli_cow_if_changed(prev.map(|p| &p.visual_fx), &f.visual_fx, visual_fx_to_disk),
     };
     (blocks, frame)
 }
@@ -938,39 +1013,252 @@ pub fn client_frame_to_disk(
 pub fn disk_to_client_frame(
     b: &DiskClientTickBlocks,
     f: &DiskClientFrame,
+    prev: Option<&TickHistoryFrame>,
 ) -> TickHistoryFrame {
     let (block_deltas, section_swaps, biome_deltas, light_deltas) = disk_blocks_to_live(b);
-    let armor_vec = items_from_raw_nbt(&f.player_armor);
-    let armor: [Option<ItemStack>; 4] = [
-        armor_vec.first().cloned().flatten(),
-        armor_vec.get(1).cloned().flatten(),
-        armor_vec.get(2).cloned().flatten(),
-        armor_vec.get(3).cloned().flatten(),
-    ];
-    let vh0 = f
-        .visible_hands
-        .first()
-        .map(|(i, s)| (*i, unpack_opt_item(s)))
-        .unwrap_or((0, None));
-    let vh1 = f
-        .visible_hands
-        .get(1)
-        .map(|(i, s)| (*i, unpack_opt_item(s)))
-        .unwrap_or((1, None));
+    let border = match &f.border_nbt {
+        Some(bytes) => Arc::new(
+            unpack_tag_bytes(bytes)
+                .map(|t| WorldBorder::unpack(&t))
+                .unwrap_or_default(),
+        ),
+        None => prev
+            .map(|p| Arc::clone(&p.border))
+            .unwrap_or_else(|| Arc::new(WorldBorder::default())),
+    };
+    let boss_overlay = match &f.boss_overlay {
+        Some(bo) => disk_to_boss_overlay(bo),
+        None => prev.map(|p| p.boss_overlay.clone()).unwrap_or_default(),
+    };
+    let be_anims = match &f.be_anims {
+        Some(ba) => Arc::new(disk_to_be_anims(ba)),
+        None => prev
+            .map(|p| Arc::clone(&p.be_anims))
+            .unwrap_or_else(|| Arc::new(Default::default())),
+    };
+    let player_inventory = match &f.player_inventory {
+        Some(inv) => Arc::new(items_from_raw_nbt(&inv.0)),
+        None => prev
+            .map(|p| Arc::clone(&p.player_inventory))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let player_armor = match &f.player_armor {
+        Some(ar) => {
+            let armor_vec = items_from_raw_nbt(&ar.0);
+            Arc::new([
+                armor_vec.first().cloned().flatten(),
+                armor_vec.get(1).cloned().flatten(),
+                armor_vec.get(2).cloned().flatten(),
+                armor_vec.get(3).cloned().flatten(),
+            ])
+        }
+        None => prev
+            .map(|p| Arc::clone(&p.player_armor))
+            .unwrap_or_else(|| Arc::new([None, None, None, None])),
+    };
+    let player_offhand = match &f.player_offhand {
+        Some(oh) => Arc::new(unpack_opt_item(&oh.0)),
+        None => prev
+            .map(|p| Arc::clone(&p.player_offhand))
+            .unwrap_or_else(|| Arc::new(None)),
+    };
+    let paintings = match &f.paintings_nbt {
+        Some(list) => Arc::new(
+            list.iter()
+                .map(|(id, _nbt, pos, facing, var, w, h, ci)| Painting {
+                    attachment_lifetime: Default::default(),
+                    join: Default::default(),
+                    id: *id,
+                    pos: *pos,
+                    facing: *facing,
+                    variant: Arc::from(var.as_str()),
+                    width: *w,
+                    height: *h,
+                    check_interval: *ci,
+                })
+                .collect(),
+        ),
+        None => prev
+            .map(|p| Arc::clone(&p.paintings))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let item_frames = match &f.item_frames_nbt {
+        Some(list) => Arc::new(
+            list.iter()
+                .map(|(id, pos, facing, glow, it, rot, dc)| ItemFrame {
+                    attachment_lifetime: Default::default(),
+                    join: Default::default(),
+                    id: *id,
+                    pos: *pos,
+                    facing: *facing,
+                    glow: *glow,
+                    item: unpack_opt_item(it),
+                    rotation: *rot,
+                    drop_chance: *dc,
+                    fixed: false,
+                    invisible: false,
+                    check_interval: 0,
+                    custom_name: None,
+                    random: EntityRandom::own(LegacyRandom::from((0, None))),
+                })
+                .collect(),
+        ),
+        None => prev
+            .map(|p| Arc::clone(&p.item_frames))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let armor_stands = match &f.armor_stands_nbt {
+        Some(list) => Arc::new(
+            list.iter()
+                .filter_map(|(id, nbt, _p, _y, _pt)| {
+                    let tag = unpack_tag_bytes(nbt)?;
+                    entity_nbt::armor_stand_from_nbt(&tag, *id)
+                })
+                .collect(),
+        ),
+        None => prev
+            .map(|p| Arc::clone(&p.armor_stands))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let cushions = match &f.cushions_nbt {
+        Some(list) => Arc::new(
+            list.iter()
+                .map(|&(id, pos_v, bp, yaw, color)| Cushion {
+                    attachment_lifetime: Default::default(),
+                    join: Default::default(),
+                    id,
+                    position: Vec3::new(pos_v[0], pos_v[1], pos_v[2]),
+                    pos: bp,
+                    yaw,
+                    color,
+                    check_interval: 0,
+                    custom_name: None,
+                })
+                .collect(),
+        ),
+        None => prev
+            .map(|p| Arc::clone(&p.cushions))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let others = match &f.others {
+        Some(list) => Arc::new(
+            list.iter()
+                .filter_map(|o| {
+                    let mut tag = o.raw_nbt.as_deref().and_then(unpack_tag_bytes)?;
+                    Game::other_from_nbt(&mut tag, o.id, &o.kind)
+                })
+                .collect(),
+        ),
+        None => prev
+            .map(|p| Arc::clone(&p.others))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let breath_clouds = match &f.breath_clouds {
+        Some(list) => Arc::new(
+            list.iter()
+                .filter_map(|b| {
+                    Some(BreathSnapshot {
+                        id: b.id,
+                        nbt: unpack_tag_bytes(&b.nbt)?,
+                        at: b.at,
+                        motion: b.motion,
+                        radius: b.radius,
+                        age: b.age,
+                        duration: b.duration,
+                        from_dragon: b.from_dragon,
+                        potion_none: b.potion_none,
+                        victims: potion_victims_from_disk(&b.victims),
+                    })
+                })
+                .collect(),
+        ),
+        None => prev
+            .map(|p| Arc::clone(&p.breath_clouds))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let fangs = match &f.fangs {
+        Some(list) => Arc::new(
+            list.iter()
+                .map(|fg| {
+                    rreturn_build_fangs(
+                        fg.id,
+                        fg.pos,
+                        fg.yaw,
+                        fg.warmup,
+                        fg.life,
+                        fg.owner,
+                        fg.started,
+                        fg.velocity,
+                    )
+                })
+                .collect(),
+        ),
+        None => prev
+            .map(|p| Arc::clone(&p.fangs))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let carried = match &f.carried {
+        Some(c) => Arc::new(unpack_opt_item(&c.0)),
+        None => prev
+            .map(|p| Arc::clone(&p.carried))
+            .unwrap_or_else(|| Arc::new(None)),
+    };
+    let craft_grid = match &f.craft_grid {
+        Some(g) => Arc::new(items_from_raw_nbt(&g.0)),
+        None => prev
+            .map(|p| Arc::clone(&p.craft_grid))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let ender_items = match &f.ender_items {
+        Some(e) => Arc::new(items_from_raw_nbt(&e.0)),
+        None => prev
+            .map(|p| Arc::clone(&p.ender_items))
+            .unwrap_or_else(|| Arc::new(Vec::new())),
+    };
+    let visible_hands = match &f.visible_hands {
+        Some(vh) => {
+            let vh0 = vh.first().map(|(i, s)| (*i, unpack_opt_item(s))).unwrap_or((0, None));
+            let vh1 = vh.get(1).map(|(i, s)| (*i, unpack_opt_item(s))).unwrap_or((1, None));
+            Arc::new([vh0, vh1])
+        }
+        None => prev
+            .map(|p| Arc::clone(&p.visible_hands))
+            .unwrap_or_else(|| Arc::new([(0, None), (1, None)])),
+    };
+    let ui = match &f.ui {
+        Some(u) => Arc::new(u.clone().to_live()),
+        None => prev
+            .map(|p| Arc::clone(&p.ui))
+            .unwrap_or_else(|| Arc::new(ClientUiSnapshot::default())),
+    };
+    let open_container_bes = match &f.open_container_bes {
+        None => prev.and_then(|p| p.open_container_bes.as_ref().map(Arc::clone)),
+        Some(None) => None,
+        Some(Some(bes)) => Some(Arc::new(
+            bes.iter()
+                .filter_map(|(_p, _bn, bytes)| {
+                    let tag = unpack_tag_bytes(bytes)?;
+                    decode_block_entity(&tag)
+                })
+                .collect(),
+        )),
+    };
+    let visual_fx = match &f.visual_fx {
+        Some(vfx) => Arc::new(disk_to_visual_fx(vfx)),
+        None => prev
+            .map(|p| Arc::clone(&p.visual_fx))
+            .unwrap_or_else(|| Arc::new(ClientVisualFxSnapshot::default())),
+    };
     TickHistoryFrame {
         game_time: f.game_time,
         dim: Dim::from_id(&f.dim),
         day_time: f.day_time,
         weather: disk_to_weather(&f.weather),
-        border: Arc::new(
-            unpack_tag_bytes(&f.border_nbt)
-                .map(|t| WorldBorder::unpack(&t))
-                .unwrap_or_default(),
-        ),
-        boss_overlay: disk_to_boss_overlay(&f.boss_overlay),
+        border,
+        boss_overlay,
         sculk_darkness: f.sculk_darkness,
         flash: f.flash,
-        be_anims: Arc::new(disk_to_be_anims(&f.be_anims)),
+        be_anims,
         spawner_spins: f
             .spawner_spins
             .iter()
@@ -1002,9 +1290,9 @@ pub fn disk_to_client_frame(
         player_yaw: f.player_yaw,
         player_pitch: f.player_pitch,
         player_selected: f.player_selected,
-        player_inventory: Arc::new(items_from_raw_nbt(&f.player_inventory)),
-        player_armor: Arc::new(armor),
-        player_offhand: Arc::new(unpack_opt_item(&f.player_offhand)),
+        player_inventory,
+        player_armor,
+        player_offhand,
         player_using: f.player_using,
         player_use_duration: f.player_use_duration,
         player_health: f.player_health,
@@ -1044,119 +1332,19 @@ pub fn disk_to_client_frame(
         tridents: disk_to_entity_poses(&f.tridents),
         rockets: disk_to_entity_poses(&f.rockets),
         crystals: disk_to_entity_poses(&f.crystals),
-        paintings: Arc::new(
-            f.paintings_nbt
-                .iter()
-                .map(|(id, _nbt, pos, facing, var, w, h, ci)| Painting {
-                    attachment_lifetime: Default::default(),
-                    join: Default::default(),
-                    id: *id,
-                    pos: *pos,
-                    facing: *facing,
-                    variant: Arc::from(var.as_str()),
-                    width: *w,
-                    height: *h,
-                    check_interval: *ci,
-                })
-                .collect(),
-        ),
-        item_frames: Arc::new(
-            f.item_frames_nbt
-                .iter()
-                .map(|(id, pos, facing, glow, it, rot, dc)| ItemFrame {
-                    attachment_lifetime: Default::default(),
-                    join: Default::default(),
-                    id: *id,
-                    pos: *pos,
-                    facing: *facing,
-                    glow: *glow,
-                    item: unpack_opt_item(it),
-                    rotation: *rot,
-                    drop_chance: *dc,
-                    fixed: false,
-                    invisible: false,
-                    check_interval: 0,
-                    custom_name: None,
-                    random: EntityRandom::own(LegacyRandom::from((0, None))),
-                })
-                .collect(),
-        ),
-        armor_stands: Arc::new(
-            f.armor_stands_nbt
-                .iter()
-                .filter_map(|(id, nbt, _p, _y, _pt)| {
-                    let tag = unpack_tag_bytes(nbt)?;
-                    entity_nbt::armor_stand_from_nbt(&tag, *id)
-                })
-                .collect(),
-        ),
-        cushions: Arc::new(
-            f.cushions_nbt
-                .iter()
-                .map(|&(id, pos_v, bp, yaw, color)| Cushion {
-                    attachment_lifetime: Default::default(),
-                    join: Default::default(),
-                    id,
-                    position: Vec3::new(pos_v[0], pos_v[1], pos_v[2]),
-                    pos: bp,
-                    yaw,
-                    color,
-                    check_interval: 0,
-                    custom_name: None,
-                })
-                .collect(),
-        ),
-        others: Arc::new(
-            f.others
-                .iter()
-                .filter_map(|o| {
-                    let mut tag = o.raw_nbt.as_deref().and_then(unpack_tag_bytes)?;
-                    Game::other_from_nbt(&mut tag, o.id, &o.kind)
-                })
-                .collect(),
-        ),
+        paintings,
+        item_frames,
+        armor_stands,
+        cushions,
+        others,
         dragon: f.dragon.as_ref().and_then(|(id, bytes)| {
             Some(DragonSnapshot {
                 id: *id,
                 tag: unpack_tag_bytes(bytes)?,
             })
         }),
-        breath_clouds: Arc::new(
-            f.breath_clouds
-                .iter()
-                .filter_map(|b| {
-                    Some(BreathSnapshot {
-                        id: b.id,
-                        nbt: unpack_tag_bytes(&b.nbt)?,
-                        at: b.at,
-                        motion: b.motion,
-                        radius: b.radius,
-                        age: b.age,
-                        duration: b.duration,
-                        from_dragon: b.from_dragon,
-                        potion_none: b.potion_none,
-                        victims: potion_victims_from_disk(&b.victims),
-                    })
-                })
-                .collect(),
-        ),
-        fangs: Arc::new(
-            f.fangs
-                .iter()
-                .map(|fg| {
-                    rreturn_build_fangs(
-                        fg.id,
-                        fg.pos,
-                        fg.yaw,
-                        fg.warmup,
-                        fg.life,
-                        fg.owner,
-                        fg.started,
-                        fg.velocity,
-                    )
-                })
-                .collect(),
-        ),
+        breath_clouds,
+        fangs,
         thrown_potions: f.thrown_potions.clone(),
         hook: f
             .hook
@@ -1221,50 +1409,34 @@ pub fn disk_to_client_frame(
         player_sprinting: f.player_sprinting,
         player_hurt_time: f.player_hurt_time,
         player_hurt_dir: f.player_hurt_dir,
-        carried: Arc::new(unpack_opt_item(&f.carried)),
+        carried,
         inv_drag: f.inv_drag.clone(),
-        craft_grid: Arc::new(items_from_raw_nbt(&f.craft_grid)),
-        ender_items: Arc::new(items_from_raw_nbt(&f.ender_items)),
-        visible_hands: Arc::new([vh0, vh1]),
+        craft_grid,
+        ender_items,
+        visible_hands,
         hands_replaced: f.hands_replaced,
         cursor_pos: f.cursor_pos,
         pointer_captured: f.pointer_captured,
-        ui: Arc::new(f.ui.clone().to_live()),
-        open_container_bes: f.open_container_bes.as_ref().map(|bes| {
-            Arc::new(
-                bes.iter()
-                    .filter_map(|(_p, _bn, bytes)| {
-                        let tag = unpack_tag_bytes(bytes)?;
-                        decode_block_entity(&tag)
-                    })
-                    .collect(),
-            )
-        }),
-        visual_fx: Arc::new(disk_to_visual_fx(&f.visual_fx)),
+        ui,
+        open_container_bes,
+        visual_fx,
     }
 }
 
-pub fn client_cont_to_disk(c: &ClientContinuityTick) -> DiskClientContinuityTick {
-    DiskClientContinuityTick {
-        game_time: c.game_time,
-        dim: c.dim.id().to_owned(),
-        hand: hand_cont_to_disk(&c.hand),
-        remote_mining: c.remote_mining.as_ref().map(|rm| {
-            (
-                rm.destroying,
-                pack_opt_item(&rm.destroying_item),
-                rm.is_destroying,
-                rm.destroy_delay,
-            )
-        }),
-    }
-}
-
-pub fn disk_to_client_cont(d: &DiskClientContinuityTick) -> ClientContinuityTick {
+pub fn disk_to_client_cont(
+    d: &DiskClientContinuityTick,
+    prev: Option<&ClientContinuityTick>,
+) -> ClientContinuityTick {
+    let hand = match &d.hand {
+        Some(dh) => Arc::new(disk_to_hand_cont(dh)),
+        None => prev
+            .map(|p| Arc::clone(&p.hand))
+            .unwrap_or_else(|| Arc::new(disk_to_hand_cont(&DiskHandContinuity::default()))),
+    };
     ClientContinuityTick {
         game_time: d.game_time,
         dim: Dim::from_id(&d.dim),
-        hand: Arc::new(disk_to_hand_cont(&d.hand)),
+        hand,
         remote_mining: d.remote_mining.as_ref().map(|(des, item, is_d, delay)| {
             RemoteMiningSnapshot {
                 destroying: *des,
@@ -1272,6 +1444,30 @@ pub fn disk_to_client_cont(d: &DiskClientContinuityTick) -> ClientContinuityTick
                 is_destroying: *is_d,
                 destroy_delay: *delay,
             }
+        }),
+    }
+}
+
+pub fn client_cont_to_disk(
+    c: &ClientContinuityTick,
+    prev: Option<&ClientContinuityTick>,
+) -> DiskClientContinuityTick {
+    let hand = if prev.is_some_and(|p| Arc::ptr_eq(&p.hand, &c.hand)) {
+        None
+    } else {
+        Some(hand_cont_to_disk(&c.hand))
+    };
+    DiskClientContinuityTick {
+        game_time: c.game_time,
+        dim: c.dim.id().to_owned(),
+        hand,
+        remote_mining: c.remote_mining.as_ref().map(|rm| {
+            (
+                rm.destroying,
+                pack_opt_item(&rm.destroying_item),
+                rm.is_destroying,
+                rm.destroy_delay,
+            )
         }),
     }
 }

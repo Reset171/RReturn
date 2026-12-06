@@ -955,19 +955,7 @@ pub fn disk_to_server_seg(
     d: &DiskServerSegPayload,
     world_seed: i64,
 ) -> ServerSegment {
-    let decoded_sec_pool: Vec<Arc<Section>> = d
-        .section_pool
-        .iter()
-        .map(|sd| {
-            disk_to_section(sd).map(Arc::new).unwrap_or_else(|| {
-                Arc::new(Section {
-                    blocks: Section::from_blocks(&[0u32; 4096]),
-                    biomes: horizon_core::paletted::PalettedContainer::new(BIOME_STRATEGY, 0),
-                    light: Light::Uniform(0),
-                })
-            })
-        })
-        .collect();
+    let decoded_sec_pool: Vec<Arc<Section>> = decode_section_pool_parallel(&d.section_pool);
     let mut header_chunks = HashMap::with_capacity(d.header_chunks.len());
     for (dim_id, list) in &d.header_chunks {
         let mut map = FxHashMap::default();
@@ -1085,7 +1073,9 @@ pub fn disk_to_server_seg(
 
 pub fn unloaded_to_disk(game: &Game<'_>, u: &UnloadedChunkJournal) -> DiskServerUnloadedPayload {
     let facts = game.res.facts();
-    let encode_entry = |dim: Dim,
+    let mut sec_pool = DiskSectionPoolEncoder::default();
+    let encode_entry = |sec_pool: &mut DiskSectionPoolEncoder,
+                        dim: Dim,
                         cx: i32,
                         cz: i32,
                         tick: i64,
@@ -1110,7 +1100,7 @@ pub fn unloaded_to_disk(game: &Game<'_>, u: &UnloadedChunkJournal) -> DiskServer
             cx,
             cz,
             tick,
-            chunk: chunk_to_disk(chunk),
+            chunk: pooled_chunk_to_disk(chunk, sec_pool),
             block_entities: be_list,
             block_names: bnames
                 .iter()
@@ -1122,14 +1112,33 @@ pub fn unloaded_to_disk(game: &Game<'_>, u: &UnloadedChunkJournal) -> DiskServer
     let baselines = u
         .baselines
         .iter()
+        .filter(|(key, _)| u.history.contains_key(*key))
         .map(|(&(dim, cx, cz), b)| {
-            encode_entry(dim, cx, cz, b.first_seen_tick, &b.chunk, &b.block_entities, &b.block_names, &b.entities)
+            encode_entry(
+                &mut sec_pool,
+                dim,
+                cx,
+                cz,
+                b.first_seen_tick,
+                &b.chunk,
+                &b.block_entities,
+                &b.block_names,
+                &b.entities,
+            )
         })
         .collect();
     let last_seen = u
         .last_seen_chunks
         .iter()
-        .map(|(&(dim, cx, cz), ch)| (dim.id().to_owned(), cx, cz, chunk_to_disk(ch)))
+        .filter(|(key, _)| u.history.contains_key(*key))
+        .map(|(&key @ (dim, cx, cz), ch)| {
+            let opt_chunk = if u.baselines.get(&key).is_some_and(|b| Arc::ptr_eq(&b.chunk, ch)) {
+                None
+            } else {
+                Some(pooled_chunk_to_disk(ch, &mut sec_pool))
+            };
+            (dim.id().to_owned(), cx, cz, opt_chunk)
+        })
         .collect();
     let last_modified_tick = u
         .last_modified_tick
@@ -1140,6 +1149,7 @@ pub fn unloaded_to_disk(game: &Game<'_>, u: &UnloadedChunkJournal) -> DiskServer
     for (&(dim, cx, cz), list) in &u.history {
         for e in list {
             history.push(encode_entry(
+                &mut sec_pool,
                 dim,
                 cx,
                 cz,
@@ -1168,6 +1178,7 @@ pub fn unloaded_to_disk(game: &Game<'_>, u: &UnloadedChunkJournal) -> DiskServer
         })
         .collect();
     DiskServerUnloadedPayload {
+        section_pool: sec_pool.pool,
         baselines,
         last_seen,
         last_modified_tick,
@@ -1180,6 +1191,7 @@ pub fn unloaded_to_disk(game: &Game<'_>, u: &UnloadedChunkJournal) -> DiskServer
 
 pub fn disk_to_unloaded(game: &Game<'_>, d: &DiskServerUnloadedPayload) -> UnloadedChunkJournal {
     let mut out = UnloadedChunkJournal::default();
+    let sec_pool = decode_section_pool_parallel(&d.section_pool);
     let decode_bes = |list: &[([i32; 3], String, Vec<u8>)]| -> Vec<((i32, i32, i32), BlockEntity)> {
         list.iter()
             .filter_map(|(_, bn, bytes)| decode_be_from_disk(bn, bytes))
@@ -1191,7 +1203,7 @@ pub fn disk_to_unloaded(game: &Game<'_>, d: &DiskServerUnloadedPayload) -> Unloa
             .collect()
     };
     for e in &d.baselines {
-        if let Some(ch) = disk_to_chunk(&e.chunk) {
+        if let Some(ch) = disk_to_pooled_chunk(&e.chunk, &sec_pool) {
             out.baselines.insert(
                 (Dim::from_id(&e.dim), e.cx, e.cz),
                 ChunkBaseline {
@@ -1204,10 +1216,14 @@ pub fn disk_to_unloaded(game: &Game<'_>, d: &DiskServerUnloadedPayload) -> Unloa
             );
         }
     }
-    for (dim, cx, cz, dc) in &d.last_seen {
-        if let Some(ch) = disk_to_chunk(dc) {
-            out.last_seen_chunks
-                .insert((Dim::from_id(dim), *cx, *cz), Arc::new(ch));
+    for (dim, cx, cz, opt_dc) in &d.last_seen {
+        let key = (Dim::from_id(dim), *cx, *cz);
+        let chunk_arc = match opt_dc {
+            Some(dc) => disk_to_pooled_chunk(dc, &sec_pool).map(Arc::new),
+            None => out.baselines.get(&key).map(|b| Arc::clone(&b.chunk)),
+        };
+        if let Some(ch) = chunk_arc {
+            out.last_seen_chunks.insert(key, ch);
         }
     }
     for (dim, cx, cz, t) in &d.last_modified_tick {
@@ -1215,7 +1231,7 @@ pub fn disk_to_unloaded(game: &Game<'_>, d: &DiskServerUnloadedPayload) -> Unloa
             .insert((Dim::from_id(dim), *cx, *cz), *t);
     }
     for e in &d.history {
-        if let Some(ch) = disk_to_chunk(&e.chunk) {
+        if let Some(ch) = disk_to_pooled_chunk(&e.chunk, &sec_pool) {
             out.history
                 .entry((Dim::from_id(&e.dim), e.cx, e.cz))
                 .or_default()

@@ -398,6 +398,7 @@ pub struct UnloadedChunkJournal {
     pub unloaded_set: HashSet<(Dim, i32, i32)>,
     pub region_first_seen: FxHashMap<PathBuf, i64>,
     pub regions_initialized: bool,
+    pub dirty_rev: u64,
     touch_cursors: HashMap<Dim, (u64, u64)>,
 }
 
@@ -410,12 +411,15 @@ impl UnloadedChunkJournal {
         self.unloaded_set.clear();
         self.region_first_seen.clear();
         self.regions_initialized = false;
+        self.dirty_rev = self.dirty_rev.wrapping_add(1);
         self.touch_cursors.clear();
     }
 
     pub fn scan_regions(&mut self, world_root: &Path, now_tick: i64) {
+        let mut changed = false;
         let mark_tick = if !self.regions_initialized {
             self.regions_initialized = true;
+            changed = true;
             i64::MIN
         } else {
             now_tick
@@ -432,12 +436,16 @@ impl UnloadedChunkJournal {
                 if let Ok(entries) = fs::read_dir(rdir) {
                     for e in entries.flatten() {
                         let p = e.path();
-                        if p.is_file() {
-                            self.region_first_seen.entry(p).or_insert(mark_tick);
+                        if p.is_file() && !self.region_first_seen.contains_key(&p) {
+                            self.region_first_seen.insert(p, mark_tick);
+                            changed = true;
                         }
                     }
                 }
             }
+        }
+        if changed {
+            self.dirty_rev = self.dirty_rev.wrapping_add(1);
         }
     }
 
@@ -486,8 +494,12 @@ impl UnloadedChunkJournal {
         } else if let Some(prev) = self.last_seen_chunks.get(&key)
             && !Arc::ptr_eq(prev, chunk)
         {
+            let first_mod = !self.last_modified_tick.contains_key(&key);
             self.last_modified_tick.insert(key, tick);
             self.last_seen_chunks.insert(key, Arc::clone(chunk));
+            if first_mod {
+                self.dirty_rev = self.dirty_rev.wrapping_add(1);
+            }
         }
     }
 
@@ -520,8 +532,12 @@ impl UnloadedChunkJournal {
         } else if let Some(prev) = self.last_seen_chunks.get(&key)
             && !Arc::ptr_eq(prev, chunk)
         {
+            let first_mod = !self.last_modified_tick.contains_key(&key);
             self.last_modified_tick.insert(key, tick);
             self.last_seen_chunks.insert(key, Arc::clone(chunk));
+            if first_mod {
+                self.dirty_rev = self.dirty_rev.wrapping_add(1);
+            }
         }
     }
 
@@ -612,6 +628,7 @@ impl UnloadedChunkJournal {
                     entities,
                 });
             }
+            self.dirty_rev = self.dirty_rev.wrapping_add(1);
         }
     }
 
@@ -682,15 +699,22 @@ impl UnloadedChunkJournal {
     }
 
     pub fn evict_before(&mut self, min_tick: i64) {
+        let mut changed = false;
         for hist in self.history.values_mut() {
             if let Some(pos) = hist.iter().rposition(|e| e.tick <= min_tick) {
                 if pos > 0 {
                     hist.drain(0..pos);
+                    changed = true;
                 }
             }
         }
+        let prev_hlen = self.history.len();
         self.history.retain(|_, v| !v.is_empty());
+        let prev_mlen = self.last_modified_tick.len();
         self.last_modified_tick.retain(|_, &mut t| t >= min_tick);
+        if changed || self.history.len() != prev_hlen || self.last_modified_tick.len() != prev_mlen {
+            self.dirty_rev = self.dirty_rev.wrapping_add(1);
+        }
     }
 
     pub fn truncate_after(&mut self, max_tick: i64) {
@@ -701,5 +725,6 @@ impl UnloadedChunkJournal {
         self.last_modified_tick.retain(|_, &mut t| t <= max_tick);
         self.region_first_seen.retain(|_, &mut t| t <= max_tick);
         self.touch_cursors.clear();
+        self.dirty_rev = self.dirty_rev.wrapping_add(1);
     }
 }

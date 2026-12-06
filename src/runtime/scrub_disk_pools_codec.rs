@@ -22,36 +22,51 @@ pub fn client_pools_to_disk(
         .iter()
         .map(|opt| opt.as_ref().map(|m| mob_full_to_disk(m, None, registry)))
         .collect();
-    let particle_templates = ring
-        .particle_templates
-        .iter()
-        .map(|p| {
-            Some(DiskParticleTemplate {
-                ty_name: p.ty.name().to_owned(),
-                pos: p.position,
-                prev: p.previous,
-                vel: p.velocity,
-                on_ground: p.on_ground,
-                age: p.age,
-                lifetime: p.lifetime,
-                gravity: p.gravity,
-                size: p.size,
-                rgba: p.rgba,
-                uv: p.uv,
+    let particle_templates = if !ring.pending_disk_particles.is_empty() {
+        ring.pending_disk_particles.clone()
+    } else {
+        ring.particle_templates
+            .iter()
+            .map(|p| {
+                Some(DiskParticleTemplate {
+                    ty_name: p.ty.name().to_owned(),
+                    pos: p.position,
+                    prev: p.previous,
+                    vel: p.velocity,
+                    on_ground: p.on_ground,
+                    age: p.age,
+                    lifetime: p.lifetime,
+                    gravity: p.gravity,
+                    size: p.size,
+                    rgba: p.rgba,
+                    uv: p.uv,
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
+    let mut sec_pool = DiskSectionPoolEncoder::default();
     let unloaded_chunks = ring
         .unloaded_chunks
         .iter()
-        .map(|(&(dim, cx, cz), (tick, c))| (dim.id().to_owned(), cx, cz, *tick, chunk_to_disk(c)))
+        .map(|(&(dim, cx, cz), (tick, c))| {
+            (
+                dim.id().to_owned(),
+                cx,
+                cz,
+                *tick,
+                pooled_chunk_to_disk(c, &mut sec_pool),
+            )
+        })
         .collect();
     let dim_snapshots = ring
         .dim_snapshots
         .iter()
         .map(|(&dim, map)| {
             let tick = ring.dim_snapshot_ticks.get(&dim).copied().unwrap_or(0);
-            let chunks = map.values().map(|c| chunk_to_disk(c)).collect();
+            let chunks = map
+                .values()
+                .map(|c| pooled_chunk_to_disk(c, &mut sec_pool))
+                .collect();
             (dim.id().to_owned(), tick, chunks)
         })
         .collect();
@@ -70,6 +85,7 @@ pub fn client_pools_to_disk(
         })
         .collect();
     DiskClientPools {
+        section_pool: sec_pool.pool,
         mob_templates,
         mob_template_ticks: ring.entity_pool.mob_template_ticks.clone(),
         particle_templates,
@@ -110,8 +126,9 @@ pub fn apply_disk_pools_to_ring(
 
     *pending_particles = pools.particle_templates.clone();
 
+    let sec_pool = decode_section_pool_parallel(&pools.section_pool);
     for (dim_s, cx, cz, tick, cd) in &pools.unloaded_chunks {
-        if let Some(c) = disk_to_chunk(cd) {
+        if let Some(c) = disk_to_pooled_chunk(cd, &sec_pool) {
             ring.unloaded_chunks
                 .entry((Dim::from_id(dim_s), *cx, *cz))
                 .or_insert((*tick, Arc::new(c)));
@@ -124,7 +141,7 @@ pub fn apply_disk_pools_to_ring(
         }
         let mut map: FxHashMap<(i32, i32), Arc<Chunk>> = FxHashMap::default();
         for cd in chunks {
-            if let Some(c) = disk_to_chunk(cd) {
+            if let Some(c) = disk_to_pooled_chunk(cd, &sec_pool) {
                 map.insert((c.x, c.z), Arc::new(c));
             }
         }

@@ -2,14 +2,20 @@ use super::super::{Dim, Game};
 use super::benchmark::*;
 use super::capture::capture_level_snapshot;
 use super::det_rng::*;
+use super::disk_persist::*;
 use super::hydration::hydrate_slot_from_disk_on_server;
-use super::restore_level::apply_level_snapshot_in_place;
+use super::restore_level::{
+    apply_level_snapshot_in_place_opts, LevelRestoreDiff,
+};
 use super::restore_players::{restore_offline_files, restore_players_on_rollback};
 use super::snapshots::*;
 use super::storage::{restore_disk_files_for_slot_report, slot_dir};
 use super::tracker::loop_tracker;
 use super::types::*;
-use horizon_client::bossbar::BossBars;
+use horizon_client::{
+    bossbar::BossBars,
+    fast_hash::FxHashSet,
+};
 use std::{
     collections::HashSet,
     fs,
@@ -48,26 +54,61 @@ fn resolve_rollback_target_dim(
 }
 
 pub fn rollback_slot_checkpoint_on_server(game: &mut Game<'_>, slot: &str) -> bool {
+    rollback_slot_checkpoint_on_server_opts(game, slot, true)
+}
+
+pub fn rollback_slot_checkpoint_on_server_opts(
+    game: &mut Game<'_>,
+    slot: &str,
+    emit_log: bool,
+) -> bool {
     let t_hydrate = std::time::Instant::now();
     let mut snap = match get_slot_snapshot_clone(slot) {
         Some(s) => s,
-        None => match hydrate_slot_from_disk_on_server(game, slot) {
-            Some(s) => s,
-            None => return false,
-        },
+        None => {
+            flush_and_wait_disk_persists(game);
+            match hydrate_slot_from_disk_on_server(game, slot) {
+                Some(s) => s,
+                None => return false,
+            }
+        }
     };
 
     let live_policy = with_state(|st| st.policy);
     let target_dim = resolve_rollback_target_dim(game, &snap, &live_policy, false);
 
     if !snap.levels.contains_key(&target_dim) {
+        flush_and_wait_disk_persists(game);
         if let Some(hydrated) = hydrate_slot_from_disk_on_server(game, slot) {
             snap = hydrated;
         }
     }
     bench_stage_hydrate(t_hydrate, t_hydrate.elapsed().as_nanos() as u64);
 
-    apply_timeline_snapshot_on_server(game, &snap, RollbackOrigin::DiskSlot(slot))
+    apply_timeline_snapshot_on_server_opts(game, &snap, RollbackOrigin::DiskSlot(slot), emit_log)
+}
+
+pub fn sync_streaming_lit_for_chunks(game: &mut Game<'_>, keys: &[(i32, i32)]) {
+    if keys.is_empty() {
+        return;
+    }
+    let prev_generated = game.streaming.generated_total;
+    let mut touched = false;
+    for &pos in keys {
+        if let Some(chunk) = game.world.chunks.get(&pos)
+            && (!game.streaming.is_lit(pos.0, pos.1) || chunk.lit || chunk.light_loaded)
+        {
+            let chunk_clone = (**chunk).clone();
+            game.streaming.insert_remote(&mut game.world, chunk_clone);
+            touched = true;
+        }
+    }
+    if touched {
+        game.streaming.generated_total = prev_generated;
+        if !game.streaming.mesh {
+            game.world.dirty_sections.clear();
+        }
+    }
 }
 
 pub fn sync_streaming_lit_from_world(game: &mut Game<'_>) {
@@ -101,25 +142,42 @@ pub fn apply_timeline_snapshot_on_server(
     snap: &TimelineSnapshot,
     origin: RollbackOrigin<'_>,
 ) -> bool {
+    apply_timeline_snapshot_on_server_opts(game, snap, origin, true)
+}
+
+pub fn apply_timeline_snapshot_on_server_opts(
+    game: &mut Game<'_>,
+    snap: &TimelineSnapshot,
+    origin: RollbackOrigin<'_>,
+    emit_log: bool,
+) -> bool {
     let t_start = std::time::Instant::now();
     mark_det_rng_server_thread(true);
     clear_det_rng_transient_caches();
     let is_scrub = matches!(origin, RollbackOrigin::ScrubSnapshot { .. });
     let prev_dim = game.dim;
-    let bench_name = match origin {
-        RollbackOrigin::DiskSlot(slot) => format!("ROLLBACK RESTORE [{}]", slot),
-        RollbackOrigin::ScrubSnapshot { target_tick, .. } => {
-            format!("ROLLBACK RESTORE [SCRUB @ {}]", target_tick)
-        }
+    bench_begin_fast(true, snap.game_time);
+
+    let disk_changed = current_chunk_unload_epoch() != snap.disk_unload_epoch
+        || current_world_disk_mutation_epoch() != snap.disk_mutation_epoch;
+    let need_disk_restore = match origin {
+        RollbackOrigin::DiskSlot(_) => !snap.disk_restored || disk_changed,
+        RollbackOrigin::ScrubSnapshot { .. } => false,
     };
-    bench_begin(&bench_name, game.world.game_time);
 
     let t_flush = std::time::Instant::now();
-    let _ = game.save.flush();
-    for parked in game.levels.parked.values() {
-        let _ = parked.save.flush();
+    if need_disk_restore {
+        if matches!(origin, RollbackOrigin::DiskSlot(_)) {
+            flush_and_wait_disk_persists(game);
+        }
+        let _ = game.save.flush();
+        for parked in game.levels.parked.values() {
+            let _ = parked.save.flush();
+        }
     }
-    game.world.loaded_entities.clear();
+    if !game.world.loaded_entities.is_empty() {
+        game.world.loaded_entities.clear();
+    }
     bench_accum(Phase::FlushSave, t_flush);
 
     let live_policy = with_state(|st| if is_scrub { st.scrub_policy } else { st.policy });
@@ -130,17 +188,21 @@ pub fn apply_timeline_snapshot_on_server(
             let need_force = !snap.disk_restored;
             let is_hot = game.dim == target_dim
                 && snap.levels.contains_key(&game.dim)
-                && !need_force;
-            let t_disk = std::time::Instant::now();
-            let rep = restore_disk_files_for_slot_report(&game.world_root, slot, need_force);
-            bench_accum(Phase::RestoreDiskFiles, t_disk);
-            (need_force, is_hot, rep.changed, rep.mca_changed)
+                && !need_disk_restore;
+            if need_disk_restore {
+                let t_disk = std::time::Instant::now();
+                let rep = restore_disk_files_for_slot_report(&game.world_root, slot, need_force);
+                bench_accum(Phase::RestoreDiskFiles, t_disk);
+                (need_force, is_hot, rep.changed, rep.mca_changed)
+            } else {
+                (false, is_hot, 0, false)
+            }
         }
         RollbackOrigin::ScrubSnapshot { .. } => (false, true, 0, false),
     };
 
-    let t_savedir = std::time::Instant::now();
-    if need_force_disk || !is_hot_rollback || disk_files_changed > 0 {
+    if need_disk_restore || !is_hot_rollback || disk_files_changed > 0 {
+        let t_savedir = std::time::Instant::now();
         let new_save = horizon_client::save::SaveDir::new(
             game.save.root.clone(),
             game.save.shape,
@@ -152,8 +214,8 @@ pub fn apply_timeline_snapshot_on_server(
             let _ = new_save.tables.set(tables);
         }
         game.save = Arc::new(new_save);
+        bench_accum(Phase::SaveDirStreaming, t_savedir);
     }
-    bench_accum(Phase::SaveDirStreaming, t_savedir);
 
     bench_add_players(snap.guests.len());
     let policy = &live_policy;
@@ -171,7 +233,7 @@ pub fn apply_timeline_snapshot_on_server(
         game.world.weather = snap.weather;
     }
     if policy.server_game_rules {
-        game.ui.rules = snap.rules.clone();
+        game.ui.rules = (*snap.rules).clone();
         game.world.health_rules = snap.health_rules;
         game.sync_rules();
         let _ = game.clock.stop_sprint();
@@ -191,8 +253,18 @@ pub fn apply_timeline_snapshot_on_server(
         };
         let _ = horizon_client::random_source::set_thread_uniquifier(u);
     }
-    game.portals = Default::default();
-    game.load_portal_arrivals();
+    if need_disk_restore {
+        game.portals = Default::default();
+        game.load_portal_arrivals();
+    } else {
+        game.portals.player = Default::default();
+        game.portals.before.clear();
+        game.portals.entities.clear();
+        game.portals.carried_motion.clear();
+        game.portals.carried_cooldown.clear();
+        game.portals.carried_at.clear();
+        game.portals.sections = Default::default();
+    }
     let locator = game.end.locator();
     game.end = Default::default();
     game.end.set_locator(locator);
@@ -221,30 +293,32 @@ pub fn apply_timeline_snapshot_on_server(
         game.border = snap.border.clone();
     }
     if policy.world_scoreboard {
-        game.load_scoreboard();
-        game.score.board = snap.scoreboard.clone();
-        match &origin {
-            RollbackOrigin::DiskSlot(slot) => {
-                let cp_slot_dir = slot_dir(&game.world_root, slot);
-                game.score.storage =
-                    horizon_client::command_storage::CommandStorage::load(&cp_slot_dir);
-                if let Some(elapsed) = &snap.stopwatches_elapsed {
-                    game.score.stopwatches =
-                        restore_stopwatches_elapsed(&game.world_root, elapsed);
-                } else {
-                    game.score.stopwatches =
-                        horizon_client::stopwatches::Stopwatches::load(&cp_slot_dir);
-                }
+        if need_disk_restore {
+            game.load_scoreboard();
+        } else {
+            game.score.loaded = true;
+        }
+        game.score.board = (*snap.scoreboard).clone();
+        if let Some(storage) = &snap.command_storage {
+            game.score.storage = (**storage).clone();
+        } else if let RollbackOrigin::DiskSlot(slot) = origin
+            && need_disk_restore
+        {
+            let cp_slot_dir = slot_dir(&game.world_root, slot);
+            game.score.storage =
+                horizon_client::command_storage::CommandStorage::load(&cp_slot_dir);
+        }
+        if let Some(elapsed) = &snap.stopwatches_elapsed {
+            if elapsed.is_empty() {
+                game.score.stopwatches = horizon_client::stopwatches::Stopwatches::default();
+            } else {
+                game.score.stopwatches = restore_stopwatches_elapsed(&game.world_root, elapsed);
             }
-            RollbackOrigin::ScrubSnapshot { .. } => {
-                if let Some(storage) = &snap.command_storage {
-                    game.score.storage = storage.clone();
-                }
-                if let Some(elapsed) = &snap.stopwatches_elapsed {
-                    game.score.stopwatches =
-                        restore_stopwatches_elapsed(&game.world_root, elapsed);
-                }
-            }
+        } else if let RollbackOrigin::DiskSlot(slot) = origin
+            && need_disk_restore
+        {
+            let cp_slot_dir = slot_dir(&game.world_root, slot);
+            game.score.stopwatches = horizon_client::stopwatches::Stopwatches::load(&cp_slot_dir);
         }
         game.sync_score_registries();
     }
@@ -253,24 +327,32 @@ pub fn apply_timeline_snapshot_on_server(
 
     let t_bosses = std::time::Instant::now();
     if policy.server_bossbars {
-        game.load_bossbars();
-        let bars = BossBars::unpack(&snap.bossbars);
-        game.bosses.bars = bars;
-        game.ui.registries.bossbars = game.bosses.bars.ids();
+        if need_disk_restore {
+            game.load_bossbars();
+        } else {
+            game.bosses.loaded = true;
+        }
+        if !need_disk_restore
+            && matches!(&snap.bossbars, horizon_core::nbt::Tag::Compound(m) if m.is_empty())
+            && game.ui.registries.bossbars.is_empty()
+        {
+            game.bosses.bars = Default::default();
+        } else {
+            let bars = BossBars::unpack(&snap.bossbars);
+            game.bosses.bars = bars;
+            game.ui.registries.bossbars = game.bosses.bars.ids();
+        }
     }
     if policy.world_dragon_fight {
-        if matches!(origin, RollbackOrigin::DiskSlot(_)) {
+        if matches!(origin, RollbackOrigin::DiskSlot(_)) && need_disk_restore {
             let fight_path = fight_dat_path(&game.world_root);
-            match &snap.dragon_fight_dat {
-                Some(bytes) => {
-                    if let Some(parent) = fight_path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    let _ = fs::write(&fight_path, bytes);
+            if let Some(bytes) = &snap.dragon_fight_dat {
+                if let Some(parent) = fight_path.parent() {
+                    let _ = fs::create_dir_all(parent);
                 }
-                None => {
-                    let _ = fs::remove_file(&fight_path);
-                }
+                let _ = fs::write(&fight_path, bytes);
+            } else if snap.fight_tag.is_none() {
+                let _ = fs::remove_file(&fight_path);
             }
         }
         if let Some(ftag) = &snap.fight_tag {
@@ -310,29 +392,46 @@ pub fn apply_timeline_snapshot_on_server(
     game.level.player_extra = snap.player_extra.clone();
     game.creatures.shoulder_time = snap.shoulder_time.clone();
     if policy.entities_presence {
-        game.fangs.list = snap.fangs.clone();
-        game.ominous_spawners.clear();
-        let saved_next = game.next_entity;
-        for (oid, onbt) in &snap.ominous_spawners {
-            game.load_ominous_item_spawner(onbt.clone());
-            let last_idx = game.ominous_spawners.len().saturating_sub(1);
-            if !game.ominous_spawners.is_empty() {
-                game.ominous_spawners.update(last_idx, |last| {
-                    last.id = *oid;
-                });
-            }
+        if !game.fangs.list.is_empty() || !snap.fangs.is_empty() {
+            game.fangs.list.clone_from(&snap.fangs);
         }
-        game.next_entity = saved_next;
+        if !game.ominous_spawners.is_empty() || !snap.ominous_spawners.is_empty() {
+            game.ominous_spawners.clear();
+            let saved_next = game.next_entity;
+            for (oid, onbt) in &snap.ominous_spawners {
+                game.load_ominous_item_spawner(onbt.clone());
+                let last_idx = game.ominous_spawners.len().saturating_sub(1);
+                if !game.ominous_spawners.is_empty() {
+                    game.ominous_spawners.update(last_idx, |last| {
+                        last.id = *oid;
+                    });
+                }
+            }
+            game.next_entity = saved_next;
+        }
+        if !game.portals.entities.is_empty() || !snap.portals_entities.is_empty() {
+            game.portals.entities = snap.portals_entities.clone();
+        }
+        game.end
+            .rreturn_set_gateway_cooldowns(&snap.end_gateway_cooldowns);
     }
     game.contact_drops = 0..0;
-    game.lectern_pulses = snap.lectern_pulses.clone();
-    game.player_beds = snap.player_beds.clone();
+    if !game.lectern_pulses.is_empty() || !snap.lectern_pulses.is_empty() {
+        game.lectern_pulses = snap.lectern_pulses.clone();
+    }
+    if !game.player_beds.is_empty() || !snap.player_beds.is_empty() {
+        game.player_beds = snap.player_beds.clone();
+    }
     game.sleep_seen = snap.sleep_seen;
-    game.lead_killers = snap.lead_killers.clone();
-    if policy.block_entities {
+    if !game.lead_killers.is_empty() || !snap.lead_killers.is_empty() {
+        game.lead_killers = snap.lead_killers.clone();
+    }
+    if policy.block_entities && (!game.lid_openers.is_empty() || !snap.lid_openers.is_empty()) {
         game.lid_openers = snap.lid_openers.clone();
     }
-    game.entity_attachments = snap.entity_attachments.clone();
+    if !game.entity_attachments.is_empty() || !snap.entity_attachments.is_empty() {
+        game.entity_attachments = snap.entity_attachments.clone();
+    }
     game.player_state.attachments.clone_from(&snap.player_attachments);
     if let Some(host) = game.lan.as_mut() {
         host.hub.guests.update_all(|g| {
@@ -344,30 +443,40 @@ pub fn apply_timeline_snapshot_on_server(
     if policy.player_stats {
         game.stats.events.clear();
     }
-    game.fns.schedule = snap.scheduled_events.clone();
-    game.sync_schedule_registry();
-    game.cmds.post_effects = snap.cmd_post_effects.clone();
+    if !game.fns.schedule.is_empty() || !snap.scheduled_events.is_empty() {
+        game.fns.schedule = snap.scheduled_events.clone();
+        game.sync_schedule_registry();
+    }
+    if !game.cmds.post_effects.is_empty() || !snap.cmd_post_effects.is_empty() {
+        game.cmds.post_effects = snap.cmd_post_effects.clone();
+    }
     game.exec = Default::default();
     game.maps = Default::default();
-    game.rand_sequences = snap.rand_sequences.clone();
+    game.rand_sequences = (*snap.rand_sequences).clone();
 
     match &origin {
-        RollbackOrigin::DiskSlot(_) => {
+        RollbackOrigin::DiskSlot(_) if need_disk_restore => {
             let trader_path = trader_dat_path(&game.world_root);
-            match &snap.trader_dat {
-                Some(bytes) => {
-                    if let Some(parent) = trader_path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    let _ = fs::write(&trader_path, bytes);
+            if let Some(bytes) = &snap.trader_dat {
+                if let Some(parent) = trader_path.parent() {
+                    let _ = fs::create_dir_all(parent);
                 }
-                None => {
-                    let _ = fs::remove_file(&trader_path);
-                }
+                let _ = fs::write(&trader_path, bytes);
+            } else if snap.trader_tag.is_none() {
+                let _ = fs::remove_file(&trader_path);
             }
-            game.rreturn_restore_trader_disk(snap.trader_tick_delay);
+            if snap.trader_tag.is_some() || snap.trader_dirty {
+                game.rreturn_restore_trader_scrub(
+                    snap.trader_tag.as_ref(),
+                    None,
+                    snap.trader_tick_delay,
+                    snap.trader_dirty,
+                );
+            } else {
+                game.rreturn_restore_trader_disk(snap.trader_tick_delay);
+            }
         }
-        RollbackOrigin::ScrubSnapshot { .. } => {
+        RollbackOrigin::DiskSlot(_) | RollbackOrigin::ScrubSnapshot { .. } => {
             game.rreturn_restore_trader_scrub(
                 snap.trader_tag.as_ref(),
                 None,
@@ -381,22 +490,31 @@ pub fn apply_timeline_snapshot_on_server(
     let t_mca = std::time::Instant::now();
     let mut deleted_region_files = false;
     let mut restored_unloaded_count = 0usize;
-    if let RollbackOrigin::DiskSlot(_) = origin {
-        let subfolders = ["region", "entities", "poi"];
-        let dims = [
-            "dimensions/minecraft/overworld",
-            "dimensions/minecraft/the_nether",
-            "dimensions/minecraft/the_end",
-        ];
-        for dim_path in dims {
-            for sub in subfolders {
-                let rdir = game.world_root.join(dim_path).join(sub);
-                if let Ok(entries) = fs::read_dir(rdir) {
-                    for e in entries.flatten() {
-                        let p = e.path();
-                        if p.is_file() && !snap.region_files.contains(&p) {
-                            let _ = fs::remove_file(&p);
-                            deleted_region_files = true;
+    if let RollbackOrigin::DiskSlot(slot) = origin
+        && need_disk_restore
+    {
+        let keep_opt = if !snap.region_files.is_empty() {
+            Some(snap.region_files.clone())
+        } else {
+            get_slot_disk_region_files(slot)
+        };
+        if let Some(keep_files) = keep_opt {
+            let subfolders = ["region", "entities", "poi"];
+            let dims = [
+                "dimensions/minecraft/overworld",
+                "dimensions/minecraft/the_nether",
+                "dimensions/minecraft/the_end",
+            ];
+            for dim_path in dims {
+                for sub in subfolders {
+                    let rdir = game.world_root.join(dim_path).join(sub);
+                    if let Ok(entries) = fs::read_dir(rdir) {
+                        for e in entries.flatten() {
+                            let p = e.path();
+                            if p.is_file() && !keep_files.contains(&p) {
+                                let _ = fs::remove_file(&p);
+                                deleted_region_files = true;
+                            }
                         }
                     }
                 }
@@ -630,15 +748,19 @@ pub fn apply_timeline_snapshot_on_server(
     let streaming_active = game.streaming.busy()
         || game.streaming.terrain_loading()
         || game.streaming.pending() > 0;
-    if target_dim != game.dim
+    let need_streaming_rebuild = need_disk_restore
+        || target_dim != game.dim
         || deleted_region_files
         || restored_unloaded_count > 0
         || disk_mca_changed
         || !is_hot_rollback
-        || streaming_active
-    {
+        || streaming_active;
+    if need_streaming_rebuild {
         let t_stream = std::time::Instant::now();
-        if let RollbackOrigin::DiskSlot(_) = origin {
+        if let RollbackOrigin::DiskSlot(_) = origin
+            && need_disk_restore
+            && !snap.offline_player_data.is_empty()
+        {
             restore_offline_files(&snap.offline_player_data, policy, is_scrub);
         }
         game.streaming.abort_generation();
@@ -700,34 +822,51 @@ pub fn apply_timeline_snapshot_on_server(
     let mut acc_entities_ms = 0.0;
 
     for dim in other_dims {
-        if let Some(level_snap) = snap.levels.get(&dim) {
-            if game.enter_level(dim).is_ok() {
-                if need_force_disk || !is_hot_rollback || disk_files_changed > 0 {
-                    let new_save = horizon_client::save::SaveDir::new(
-                        game.save.root.clone(),
-                        game.save.shape,
-                    );
-                    if let Some(tables) = game.save.tables.get() {
-                        let _ = new_save.tables.set(Arc::clone(tables));
-                    } else {
-                        let tables =
-                            Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets));
-                        let _ = new_save.tables.set(tables);
-                    }
-                    game.save = Arc::new(new_save);
+        if let Some(level_snap) = snap.levels.get(&dim)
+            && game.enter_level(dim).is_ok()
+        {
+            if need_disk_restore || !is_hot_rollback || disk_files_changed > 0 {
+                let new_save = horizon_client::save::SaveDir::new(
+                    game.save.root.clone(),
+                    game.save.shape,
+                );
+                if let Some(tables) = game.save.tables.get() {
+                    let _ = new_save.tables.set(Arc::clone(tables));
+                } else {
+                    let tables =
+                        Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets));
+                    let _ = new_save.tables.set(tables);
                 }
-                let (b, c, e) =
-                    apply_level_snapshot_in_place(game, dim, level_snap, policy, snap.game_time, is_scrub);
-                sync_streaming_lit_from_world(game);
-                acc_blocks_ms += b;
-                acc_containers_ms += c;
-                acc_entities_ms += e;
+                game.save = Arc::new(new_save);
             }
+            let diff = apply_level_snapshot_in_place_opts(
+                game,
+                dim,
+                level_snap,
+                policy,
+                snap.game_time,
+                is_scrub,
+                need_disk_restore,
+                need_streaming_rebuild,
+            );
+            if need_streaming_rebuild {
+                sync_streaming_lit_from_world(game);
+            } else {
+                if !diff.removed_chunks.is_empty() {
+                    let gone: FxHashSet<(i32, i32)> =
+                        diff.removed_chunks.iter().copied().collect();
+                    game.streaming.forget_columns(&mut game.world, &gone);
+                }
+                sync_streaming_lit_for_chunks(game, &diff.changed_chunks);
+            }
+            acc_blocks_ms += diff.blocks_ms;
+            acc_containers_ms += diff.containers_ms;
+            acc_entities_ms += diff.entities_ms;
         }
     }
     if game.dim != target_dim {
         let _ = game.enter_level(target_dim);
-        if need_force_disk || !is_hot_rollback || disk_files_changed > 0 {
+        if need_disk_restore || !is_hot_rollback || disk_files_changed > 0 {
             let new_save = horizon_client::save::SaveDir::new(
                 game.save.root.clone(),
                 game.save.shape,
@@ -742,12 +881,31 @@ pub fn apply_timeline_snapshot_on_server(
         }
     }
 
+    let mut active_diff: Option<LevelRestoreDiff> = None;
     if let Some(level_snap) = snap.levels.get(&target_dim) {
-        let (b, c, e) =
-            apply_level_snapshot_in_place(game, target_dim, level_snap, policy, snap.game_time, is_scrub);
-        acc_blocks_ms += b;
-        acc_containers_ms += c;
-        acc_entities_ms += e;
+        let diff = apply_level_snapshot_in_place_opts(
+            game,
+            target_dim,
+            level_snap,
+            policy,
+            snap.game_time,
+            is_scrub,
+            need_disk_restore,
+            need_streaming_rebuild,
+        );
+        acc_blocks_ms += diff.blocks_ms;
+        acc_containers_ms += diff.containers_ms;
+        acc_entities_ms += diff.entities_ms;
+        if need_streaming_rebuild {
+            sync_streaming_lit_from_world(game);
+        } else {
+            if !diff.removed_chunks.is_empty() {
+                let gone: FxHashSet<(i32, i32)> = diff.removed_chunks.iter().copied().collect();
+                game.streaming.forget_columns(&mut game.world, &gone);
+            }
+            sync_streaming_lit_for_chunks(game, &diff.changed_chunks);
+        }
+        active_diff = Some(diff);
     } else {
         let (px, pz) = game
             .player
@@ -809,8 +967,8 @@ pub fn apply_timeline_snapshot_on_server(
             }
         }
         game.world.modified.clear();
+        sync_streaming_lit_from_world(game);
     }
-    sync_streaming_lit_from_world(game);
 
     let t_player = std::time::Instant::now();
     restore_players_on_rollback(game, snap, policy, prev_dim, target_dim, is_scrub);
@@ -839,25 +997,6 @@ pub fn apply_timeline_snapshot_on_server(
     }
     bench_accum(Phase::PlayersOnline, t_player);
     let player_ms = (std::time::Instant::now() - t_player).as_secs_f64() * 1000.0;
-    let hydrate_ms = bench_phase_ms(Phase::HydrateSnapshot);
-    let total_ms = (std::time::Instant::now() - t_start).as_secs_f64() * 1000.0 + hydrate_ms;
-
-    with_state_mut(|st| {
-        st.last_save_tick = snap.game_time;
-        st.pending_death_rollback = None;
-        st.current_intensity = 0.0;
-        st.peak_intensity = 0.0;
-        st.relax_ticks = 0;
-        st.last_benchmark = Some(RollbackBenchmark {
-            total_ms,
-            hydrate_ms,
-            globals_ms,
-            blocks_ms: acc_blocks_ms,
-            containers_ms: acc_containers_ms,
-            entities_ms: acc_entities_ms,
-            player_ms,
-        });
-    });
 
     let t_cs = std::time::Instant::now();
     let slot_key = match origin {
@@ -877,17 +1016,111 @@ pub fn apply_timeline_snapshot_on_server(
         RollbackOrigin::ScrubSnapshot { .. } => "scrub",
     };
 
-    let client_snap = ClientBlockSnapshot {
-        dim: game.dim,
-        chunks: (&*game.world.chunks).clone(),
+    let active_chunks_arc = snap
+        .levels
+        .get(&game.dim)
+        .map(|l| Arc::clone(&l.chunks))
+        .unwrap_or_else(|| Arc::new((&*game.world.chunks).clone()));
+    let (changed_hint, removed_hint, chunks_changed, sections_changed) = match active_diff {
+        Some(diff) => {
+            let cc = diff.changed_chunks.len();
+            let sc = diff.sections_changed;
+            let use_hints = !diff.full_rescan && !need_streaming_rebuild;
+            let ch = use_hints.then(|| Arc::new(diff.changed_chunks));
+            let rh = use_hints.then(|| Arc::new(diff.removed_chunks));
+            (ch, rh, cc, sc)
+        }
+        None => (None, None, 0, 0),
     };
+    let client_snap = Arc::new(ClientBlockSnapshot {
+        dim: game.dim,
+        chunks: active_chunks_arc,
+        changed_hint,
+        removed_hint,
+    });
     set_client_slot_snapshot(slot_key, client_snap);
     bump_rollback_epoch();
     bench_accum(Phase::ClientSnapUpdate, t_cs);
 
-    let bench_report = bench_end_and_log();
-    log::info!("{}", bench_report);
-    append_to_rreturn_log(&game.world_root, &bench_report);
+    let hydrate_ns = bench_phase_ns(Phase::HydrateSnapshot);
+    let flush_save_ns = bench_phase_ns(Phase::FlushSave);
+    let disk_files_ns = bench_phase_ns(Phase::RestoreDiskFiles);
+    let streaming_ns = bench_phase_ns(Phase::SaveDirStreaming);
+    let globals_ns = bench_phase_ns(Phase::ServerGlobals);
+    let bosses_ns = bench_phase_ns(Phase::Bosses);
+    let future_mca_ns = bench_phase_ns(Phase::FutureMca);
+    let blocks_ns = bench_phase_ns(Phase::ChunkBlocks);
+    let containers_ns = bench_phase_ns(Phase::ChunkBeLoad);
+    let ticks_ns = bench_phase_ns(Phase::BlockTicks);
+    let entities_ns = bench_phase_ns(Phase::SpawnNbt);
+    let sculk_ns = bench_phase_ns(Phase::SculkReset);
+    let player_ns = bench_phase_ns(Phase::PlayersOnline);
+    let client_snap_ns = bench_phase_ns(Phase::ClientSnapUpdate);
+    let exec_ns = t_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    let total_ns = exec_ns.saturating_add(hydrate_ns);
+    let accounted_ns = hydrate_ns
+        .saturating_add(flush_save_ns)
+        .saturating_add(disk_files_ns)
+        .saturating_add(streaming_ns)
+        .saturating_add(globals_ns)
+        .saturating_add(bosses_ns)
+        .saturating_add(future_mca_ns)
+        .saturating_add(blocks_ns)
+        .saturating_add(containers_ns)
+        .saturating_add(ticks_ns)
+        .saturating_add(entities_ns)
+        .saturating_add(sculk_ns)
+        .saturating_add(player_ns)
+        .saturating_add(client_snap_ns);
+    let other_ns = total_ns.saturating_sub(accounted_ns);
+    let hydrate_ms = hydrate_ns as f64 / 1_000_000.0;
+    let total_ms = total_ns as f64 / 1_000_000.0;
+    let chunks_total = game.world.chunks.len();
+    let mobs = game.mobs.len();
+
+    let bench = RollbackBenchmark {
+        total_ms,
+        hydrate_ms,
+        globals_ms,
+        blocks_ms: acc_blocks_ms,
+        containers_ms: acc_containers_ms,
+        entities_ms: acc_entities_ms,
+        player_ms,
+        total_ns,
+        hydrate_ns,
+        flush_save_ns,
+        disk_files_ns,
+        streaming_ns,
+        globals_ns,
+        bosses_ns,
+        future_mca_ns,
+        blocks_ns,
+        containers_ns,
+        ticks_ns,
+        entities_ns,
+        sculk_ns,
+        player_ns,
+        client_snap_ns,
+        other_ns,
+        chunks_total,
+        chunks_changed,
+        sections_changed,
+        mobs,
+        is_hot_ram: !need_disk_restore && !need_streaming_rebuild,
+        disk_restored: need_disk_restore,
+    };
+
+    with_state_mut(|st| {
+        st.last_save_tick = snap.game_time;
+        st.pending_death_rollback = None;
+        st.current_intensity = 0.0;
+        st.peak_intensity = 0.0;
+        st.relax_ticks = 0;
+        st.last_benchmark = Some(bench);
+    });
+
+    let _ = bench_close_silent();
+    enqueue_rollback_bench_log(&game.world_root, slot_key, bench, emit_log);
 
     if let Ok(mut tr) = loop_tracker().write() {
         tr.on_rollback(snap.game_time);

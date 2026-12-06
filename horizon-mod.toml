@@ -181,6 +181,12 @@ file = "crates/horizon-client/src/game/mobs/fangs.rs"
 name = "rreturn_fangs"
 source = "src/ext/fangs_ext.rs"
 
+[[native.module]]
+id = "sculk_ext"
+file = "crates/horizon-client/src/game/blocks/sculk.rs"
+name = "rreturn_sculk"
+source = "src/ext/sculk_ext.rs"
+
 [[native.mixin]]
 id = "remote-spawn-entity-post"
 target = "horizon_client::game::remote::Game<'_>::spawn_entity"

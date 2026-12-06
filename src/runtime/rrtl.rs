@@ -859,7 +859,6 @@ fn decode_client_mobs_soa_raw(raw: &[u8]) -> Option<Vec<Vec<MobPoseRecord>>> {
     let variants2 = raw.get(pos..pos + total)?;
     pos += total;
     let variants3 = raw.get(pos..pos + total)?;
-    pos += total;
     let mut out = Vec::with_capacity(frame_count);
     let mut cursor = 0usize;
     for len in lens {
@@ -1469,7 +1468,6 @@ pub fn decode_mob_patch_batches_rrtl(
     let variants = raw.get(pos..pos + total)?;
     pos += total;
     let variants2 = raw.get(pos..pos + total)?;
-    pos += total;
 
     let mut out = Vec::with_capacity(batch_count);
     let mut cursor = 0usize;

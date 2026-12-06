@@ -17,6 +17,7 @@ const RUNTIME_FILES: &[&str] = &[
     "capture.rs",
     "storage.rs",
     "persistence.rs",
+    "disk_persist.rs",
     "load_disk.rs",
     "hydration_chunks.rs",
     "hydration_entities.rs",
@@ -131,6 +132,7 @@ use crate::game::fishing::rreturn_fishing::{GameFishingExt, HookExt};
 use crate::game::lan_menus::rreturn_lan_menus::LanMenusExt;
 use crate::game::mount_menu::rreturn_mount_menu::{MountMenuExt, MountMenuSnapshot};
 use crate::game::ordered_tick::rreturn_ordered::{OrderedExt, OrderedStateSnapshot};
+use crate::game::persist::rreturn_persist::PersistDetExt;
 use crate::game::perspective::rreturn_perspective::PerspectiveExt;
 use crate::game::fangs::rreturn_fangs::rreturn_build_fangs;
 use crate::game::hand::rreturn_hand::{ClientHandContinuitySnapshot, HandExt};
@@ -151,6 +153,7 @@ use crate::game::recipe_book::rreturn_recipe_book::{RecipeBookExt, RecipeUiSnaps
 use crate::game::remote::rreturn_remote::{
     ClientDimVisualState, GameRemoteContainerExt, RemoteExt, RemoteMiningSnapshot,
 };
+use crate::game::sculk::rreturn_sculk::SculkExt;
 use crate::game::sign_edit::rreturn_sign_edit::{SignEditExt, SignEditorSnapshot};
 use crate::game::stations::rreturn_stations::{
     MerchantOfferSnapshot, MerchantUiSnapshot, StationUiSnapshot, StationsExt,
@@ -162,6 +165,7 @@ use horizon_client::{
     advancements::Progress,
     arrows::ArrowState,
     attack_strength::AttackStrength,
+    biome::Biomes,
     block_entity_anim::{
         Bell, BlockEntityAnims, ChestLid, Conduit, EnchantingBook, EndGateway, PotWobble,
         Shulker, ShulkerStatus, Skull, WobbleStyle,
@@ -179,7 +183,7 @@ use horizon_client::{
     entities::{ArmorStand, Cushion, Experience, ItemFrame, Painting},
     entity_nbt::{self, mob_from_nbt_remote, mob_from_nbt_with_random},
     falling_block::Damage as FallingDamage,
-    fast_hash::FxHashMap,
+    fast_hash::{FxHashMap, FxHashSet},
     first_person::{
         Clicks, Destroying, Hand, HandHeights, HandSway, SwingAnimation, SwingDescription,
         SwingState,
@@ -190,6 +194,7 @@ use horizon_client::{
     hud_overlays::Titles,
     item_activation::ItemActivation,
     items::ItemStack,
+    join_seq::{JoinList, ListStamp, ResidentList},
     screen_effects::ScreenEffects,
     keybinds,
     lan::{abilities::PlayerAbilities, guest::SavedBody},
@@ -203,15 +208,16 @@ use horizon_client::{
     random_sequences::RandomSequences,
     recipe_book::Settings as RecipeBookSettings,
     save::{
-        block_entity_encode, decode_block_entity, decode_block_entity_for_block,
-        insecure_uuid, item_from_nbt, item_to_nbt, read_dat, write_dat, Level,
+        block_entity_encode, decode_block_entity, decode_block_entity_for_block, dimension_dir,
+        insecure_uuid, item_from_nbt, item_to_nbt, read_dat, write_dat, Level, SaveDir,
+        SaveTables,
     },
     scoreboard::Scoreboard,
     sculk::WardenSpawnTracker,
     stopwatches::Stopwatches,
     tab_list,
     text::Text,
-    world::{HealthRules, Weather},
+    world::{DirtySections, HealthRules, Weather},
     worldborder::WorldBorder,
 };
 use horizon_core::{
@@ -231,6 +237,7 @@ use horizon_protocol::{
     },
     text::literal,
 };
+use horizon_world::registry::BlockRegistry;
 use horizon_world::{
     compression::Compression,
     ground_support::GroundState,
@@ -247,9 +254,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering},
-        mpsc, Arc, Mutex, OnceLock, RwLock,
+        mpsc, Arc, Condvar, Mutex, OnceLock, RwLock,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 "#;
 

@@ -4,6 +4,10 @@ pub trait PersistDetExt {
     fn rreturn_det_uuid_for(&mut self, id: u32) -> Option<[i32; 4]>;
     fn rreturn_det_saved_uuid_or_random(&self, id: u32) -> Option<[i32; 4]>;
     fn rreturn_det_load_dragon(&mut self, tag: &Tag, uuid: Option<[i32; 4]>) -> bool;
+    fn rreturn_entity_chunks_for_keys(
+        &mut self,
+        keys: &std::collections::HashSet<(i32, i32)>,
+    ) -> Vec<((i32, i32), Vec<Tag>)>;
 }
 
 impl PersistDetExt for Game<'_> {
@@ -54,5 +58,12 @@ impl PersistDetExt for Game<'_> {
             assert!(self.dragon.install(d).is_ok());
         }
         true
+    }
+
+    fn rreturn_entity_chunks_for_keys(
+        &mut self,
+        keys: &std::collections::HashSet<(i32, i32)>,
+    ) -> Vec<((i32, i32), Vec<Tag>)> {
+        self.entity_chunks(keys, false)
     }
 }

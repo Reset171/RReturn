@@ -244,24 +244,85 @@ impl Default for AnchorSettings {
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RollbackBenchmark {
     pub total_ms: f64,
-    #[serde(default)]
     pub hydrate_ms: f64,
     pub globals_ms: f64,
     pub blocks_ms: f64,
     pub containers_ms: f64,
     pub entities_ms: f64,
     pub player_ms: f64,
+    pub total_ns: u64,
+    pub hydrate_ns: u64,
+    pub flush_save_ns: u64,
+    pub disk_files_ns: u64,
+    pub streaming_ns: u64,
+    pub globals_ns: u64,
+    pub bosses_ns: u64,
+    pub future_mca_ns: u64,
+    pub blocks_ns: u64,
+    pub containers_ns: u64,
+    pub ticks_ns: u64,
+    pub entities_ns: u64,
+    pub sculk_ns: u64,
+    pub player_ns: u64,
+    pub client_snap_ns: u64,
+    pub other_ns: u64,
+    pub chunks_total: usize,
+    pub chunks_changed: usize,
+    pub sections_changed: usize,
+    pub mobs: usize,
+    pub is_hot_ram: bool,
+    pub disk_restored: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ClientRollbackBenchmark {
+    pub total_ns: u64,
+    pub total_ms: f64,
+    pub reset_ns: u64,
+    pub lookup_ns: u64,
+    pub scan_swap_ns: u64,
+    pub ui_ns: u64,
+    pub chunks_total: usize,
+    pub chunks_swapped: usize,
+    pub sections_dirtied: usize,
+    pub used_delta_cursor: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SaveBenchmark {
     pub total_ms: f64,
     pub flush_ms: f64,
     pub disk_write_ms: f64,
     pub chunks: usize,
     pub mobs: usize,
+    pub total_ns: u64,
+    pub cart_flush_ns: u64,
+    pub players_ns: u64,
+    pub chunks_ns: u64,
+    pub be_ns: u64,
+    pub entities_ns: u64,
+    pub globals_ns: u64,
+    pub client_snap_ns: u64,
+    pub queue_persist_ns: u64,
+    pub client_ui_ns: u64,
+    pub bg_disk_last_ns: u64,
+    pub cow_chunks_reused: bool,
+    pub cow_entity_lists_reused: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct EndToEndBenchmark {
+    pub total_ns: u64,
+    pub ipc_call_ns: u64,
+    pub server_ns: u64,
+    pub client_ns: u64,
+    pub total_ms: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,7 +371,10 @@ pub struct RReturnState {
     pub pending_save_request: bool,
     pub pending_load_request: bool,
     pub last_benchmark: Option<RollbackBenchmark>,
+    pub last_client_rollback_benchmark: Option<ClientRollbackBenchmark>,
     pub last_save_benchmark: Option<SaveBenchmark>,
+    pub last_save_e2e_benchmark: Option<EndToEndBenchmark>,
+    pub last_load_e2e_benchmark: Option<EndToEndBenchmark>,
     pub f3_loop_hitboxes: bool,
     pub dev_mode: bool,
     pub scrub_enabled: bool,
@@ -357,7 +421,10 @@ impl Default for RReturnState {
             pending_save_request: false,
             pending_load_request: false,
             last_benchmark: None,
+            last_client_rollback_benchmark: None,
             last_save_benchmark: None,
+            last_save_e2e_benchmark: None,
+            last_load_e2e_benchmark: None,
             f3_loop_hitboxes: true,
             dev_mode: std::env::var_os("RRETURN_DEV").is_some_and(|v| v == "1" || v == "true"),
         }

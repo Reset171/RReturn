@@ -133,28 +133,33 @@ pub fn hydrate_level_from_disk(
             }
         });
 
+    let has_playing_jukebox = block_entities.values().any(|be| {
+        matches!(be, horizon_client::containers::BlockEntity::Jukebox(j) if j.playing)
+    });
+
     Some(LevelSnapshot {
-        chunks: chunks_res.chunks,
-        block_entities,
+        chunks: Arc::new(chunks_res.chunks),
+        chunks_touch_cursor: None,
+        block_entities: Arc::new(block_entities),
         block_entity_ticker_order: chunks_res.be_ticker_order,
         block_entity_asleep: chunks_res.be_asleep,
-        block_names: chunks_res.block_names,
+        block_names: Arc::new(chunks_res.block_names),
         be_attachments: chunks_res.be_attachments,
         world_attachments: chunks_res.world_attachments,
         chest_openers: chunks_res.chest_openers,
         border: hydrated_border,
         shulker_anims: Vec::new(),
         gateway_anims: chunks_res.gateway_anims,
-        fangs: entities_res.fangs,
+        fangs: Arc::new(entities_res.fangs),
         ominous_spawners: entities_res.ominous_spawners,
         portals_entities: entities_res.portals_entities,
         lectern_pulses: chunks_res.lectern_pulses,
         lid_openers: chunks_res.lid_openers,
-        inhabited: chunks_res.inhabited,
+        inhabited: Arc::new(chunks_res.inhabited),
         end_clock: chunks_res.end_clock,
         random: hydrated_random,
         forced_chunks: chunks_res.forced_chunks,
-        chunk_ticks: chunks_res.chunk_ticks,
+        chunk_ticks: Arc::new(chunks_res.chunk_ticks),
         random_tick_value: hydrated_rtv,
         comparator_outputs: chunks_res.comparator_outputs,
         torch_toggles: chunks_res.torch_toggles,
@@ -162,20 +167,22 @@ pub fn hydrate_level_from_disk(
         piston_pushes: chunks_res.piston_pushes,
         block_events: chunks_res.block_events,
         hoppers: chunks_res.hoppers,
-        mobs: entities_res.mobs,
-        dropped: entities_res.dropped,
-        orbs: entities_res.orbs,
-        projectiles: entities_res.projectiles,
-        boats: entities_res.boats,
-        carts: entities_res.carts,
-        tnts: entities_res.tnts,
-        falling: entities_res.falling,
-        paintings: entities_res.paintings,
-        item_frames: entities_res.item_frames,
-        armor_stands: entities_res.armor_stands,
-        cushions: entities_res.cushions,
-        others: entities_res.others,
-        crystals: entities_res.crystals,
+        mobs: Arc::new(entities_res.mobs),
+        dropped: Arc::new(entities_res.dropped),
+        orbs: Arc::new(entities_res.orbs),
+        projectiles: Arc::new(entities_res.projectiles),
+        boats: Arc::new(entities_res.boats),
+        carts: Arc::new(entities_res.carts),
+        tnts: Arc::new(entities_res.tnts),
+        falling: Arc::new(entities_res.falling),
+        paintings: Arc::new(entities_res.paintings),
+        item_frames: Arc::new(entities_res.item_frames),
+        armor_stands: Arc::new(entities_res.armor_stands),
+        cushions: Arc::new(entities_res.cushions),
+        others: Arc::new(entities_res.others),
+        crystals: Arc::new(entities_res.crystals),
+        join_stamps: [None; 13],
+        has_playing_jukebox,
         dragon: entities_res.dragon,
         tridents: entities_res.tridents,
         rockets: entities_res.rockets,
@@ -322,10 +329,12 @@ pub fn hydrate_slot_from_disk_on_server(
                 if dim == game.dim {
                     set_client_slot_snapshot(
                         slot,
-                        ClientBlockSnapshot {
+                        Arc::new(ClientBlockSnapshot {
                             dim,
                             chunks: lsnap.chunks.clone(),
-                        },
+                            changed_hint: None,
+                            removed_hint: None,
+                        }),
                     );
                 }
                 snap.levels.insert(dim, lsnap);

@@ -5,25 +5,74 @@ use super::det_rng::*;
 use super::persistence::{save_checkpoint_to_disk, save_slot_to_disk_with_facts};
 use super::scrub_perf::*;
 use super::snapshots::*;
+use super::storage::is_slot_storage_writable;
 use super::types::*;
 use horizon_client::{
     chunk::Chunk,
     cooldowns::Cooldowns,
     fast_hash::FxHashMap,
     lan::guest::SavedBody,
+    save::read_dat,
 };
 use horizon_core::{
     geometry::Vec3,
+    nbt::Tag,
     position::ChunkPos,
     ticks::ChunkTicks,
 };
 use horizon_world::{ground_support::GroundState, level::Ticks};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+type CachedTraderDiskEntry = (
+    PathBuf,
+    Option<(u64, std::time::SystemTime)>,
+    Option<Vec<u8>>,
+    Option<Tag>,
+);
+
+std::thread_local! {
+    static CACHED_TRADER_DISK: RefCell<Option<CachedTraderDiskEntry>> =
+        const { RefCell::new(None) };
+}
+
+fn cached_trader_disk_state(world_root: &Path) -> (Option<Vec<u8>>, Option<Tag>) {
+    let path = trader_dat_path(world_root);
+    let stamp = fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok().map(|t| (m.len(), t)));
+    CACHED_TRADER_DISK.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some((p, st, bytes, tag)) = cache.as_ref()
+            && *p == path
+            && *st == stamp
+        {
+            return (bytes.clone(), tag.clone());
+        }
+        let (bytes, tag) = if stamp.is_some() {
+            let raw = fs::read(&path).ok();
+            let parsed = raw.as_ref().and_then(|_| read_dat(&path));
+            (raw, parsed)
+        } else {
+            (None, None)
+        };
+        *cache = Some((path, stamp, bytes.clone(), tag.clone()));
+        (bytes, tag)
+    })
+}
+
+fn capture_trader_snapshot(game: &Game<'_>) -> (Option<Vec<u8>>, Option<Tag>, bool) {
+    let live_tag = game.creatures.trader.to_save();
+    let dirty = live_tag.is_some();
+    let (disk_bytes, disk_tag) = cached_trader_disk_state(&game.world_root);
+    let tag = live_tag.or(disk_tag);
+    (disk_bytes, tag, dirty)
+}
 
 pub fn snapshot_stopwatches_elapsed(sw: &Stopwatches) -> BTreeMap<String, i64> {
     let mut out = BTreeMap::new();
@@ -68,6 +117,9 @@ pub fn capture_chunk_ticks(
     chunks: &FxHashMap<(i32, i32), Arc<Chunk>>,
     ticks: &Ticks,
 ) -> HashMap<(i32, i32), (ChunkTicks, ChunkTicks)> {
+    if ticks.blocks.count() == 0 && ticks.fluids.count() == 0 {
+        return HashMap::new();
+    }
     let mut out = HashMap::new();
     for &(cx, cz) in chunks.keys() {
         let cpos = ChunkPos::new(cx, cz);
@@ -164,6 +216,73 @@ pub fn capture_level_snapshot_in_memory(game: &Game<'_>, dim: Dim) -> LevelSnaps
 }
 
 fn capture_level_snapshot_opts(game: &Game<'_>, dim: Dim, read_disk_raids: bool) -> LevelSnapshot {
+    capture_level_snapshot_cow(game, dim, read_disk_raids).0
+}
+
+fn cow_capture_chunks(
+    dim: Dim,
+    chunk_map: &horizon_client::chunk_map::ChunkMap,
+) -> (Arc<FxHashMap<(i32, i32), Arc<Chunk>>>, Option<(u64, u64)>, bool) {
+    let cursor = chunk_map.touch_cursor();
+    let live_len = chunk_map.len();
+    let (arc, reused) = CAPTURE_COW_CACHE.with(|cell| {
+        let mut cache_map = cell.borrow_mut();
+        let entry = cache_map.entry(dim).or_default();
+        if let (Some(cached_arc), Some(prev_cursor)) = (&entry.chunks, entry.chunk_cursor)
+            && let Some(iter) = chunk_map.touched_since(prev_cursor)
+        {
+            let touched: Vec<(i32, i32)> = iter.copied().collect();
+            if touched.is_empty() && cached_arc.len() == live_len {
+                entry.chunk_cursor = Some(cursor);
+                return (Arc::clone(cached_arc), true);
+            }
+            let mut next = (**cached_arc).clone();
+            for key in touched {
+                if let Some(ch) = chunk_map.get(&key) {
+                    next.insert(key, Arc::clone(ch));
+                } else {
+                    next.remove(&key);
+                }
+            }
+            if next.len() == live_len {
+                let arc = Arc::new(next);
+                entry.chunks = Some(Arc::clone(&arc));
+                entry.chunk_cursor = Some(cursor);
+                return (arc, false);
+            }
+        }
+        let fresh: FxHashMap<(i32, i32), Arc<Chunk>> =
+            chunk_map.iter().map(|(&k, c)| (k, Arc::clone(c))).collect();
+        let arc = Arc::new(fresh);
+        entry.chunks = Some(Arc::clone(&arc));
+        entry.chunk_cursor = Some(cursor);
+        (arc, false)
+    });
+    (arc, Some(cursor), reused)
+}
+
+fn cow_capture_join<T: Clone, const DIRECT: bool>(
+    slot: &mut Option<(ListStamp, Arc<JoinList<T, DIRECT>>)>,
+    live: &JoinList<T, DIRECT>,
+    reused_count: &mut usize,
+) -> (Arc<JoinList<T, DIRECT>>, Option<ListStamp>) {
+    let stamp = live.stamp();
+    if let Some((cached_stamp, cached_arc)) = slot
+        && *cached_stamp == stamp
+    {
+        *reused_count += 1;
+        return (Arc::clone(cached_arc), Some(stamp));
+    }
+    let arc = Arc::new(live.clone());
+    *slot = Some((stamp, Arc::clone(&arc)));
+    (arc, Some(stamp))
+}
+
+fn capture_level_snapshot_cow(
+    game: &Game<'_>,
+    dim: Dim,
+    read_disk_raids: bool,
+) -> (LevelSnapshot, bool, usize, u64, u64) {
     let t_ch_0 = std::time::Instant::now();
     let raids_dat = if read_disk_raids {
         fs::read(raids_dat_path(&game.world_root, dim)).ok()
@@ -172,12 +291,46 @@ fn capture_level_snapshot_opts(game: &Game<'_>, dim: Dim, read_disk_raids: bool)
     };
     let raids_mem = Some(game.raiding.raids.clone());
     let raid_runtime = capture_raiding_runtime(&game.raiding, dim);
-    let chunks_map: FxHashMap<(i32, i32), Arc<Chunk>> = (&*game.world.chunks).clone();
+    let (chunks_arc, chunks_touch_cursor, chunks_reused) =
+        cow_capture_chunks(dim, &game.world.chunks);
+    let t_be_0 = std::time::Instant::now();
     let mut be_attachments = Vec::new();
-    for &(cx, cz) in chunks_map.keys() {
-        be_attachments.extend(game.world.block_entities.chunk_attachments(cx, cz));
+    if !game.world.block_entities.is_empty() {
+        for &(cx, cz) in chunks_arc.keys() {
+            be_attachments.extend(game.world.block_entities.chunk_attachments(cx, cz));
+        }
     }
-    let chunk_ticks = capture_chunk_ticks(&chunks_map, &game.block_ticks);
+    let chunk_ticks_map = capture_chunk_ticks(&chunks_arc, &game.block_ticks);
+    let chunk_ticks = if chunk_ticks_map.is_empty() {
+        empty_chunk_ticks_arc()
+    } else {
+        Arc::new(chunk_ticks_map)
+    };
+    let (block_entity_ticker_order, block_entity_asleep) = if game.world.block_entities.is_empty()
+    {
+        (Vec::new(), Vec::new())
+    } else {
+        capture_be_tick_meta(&game.world)
+    };
+    let block_entities = if game.world.block_entities.is_empty() {
+        empty_bes_arc()
+    } else {
+        Arc::new((&*game.world.block_entities).clone())
+    };
+    let has_playing_jukebox = block_entities.values().any(|be| {
+        matches!(be, horizon_client::containers::BlockEntity::Jukebox(j) if j.playing)
+    });
+    let block_names = if game.world.block_names.is_empty() {
+        empty_block_names_arc()
+    } else {
+        Arc::new(game.world.block_names.clone())
+    };
+    let inhabited = if game.world.inhabited.is_empty() {
+        empty_inhabited_arc()
+    } else {
+        Arc::new(game.world.inhabited.clone())
+    };
+    let be_ns = t_be_0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
     let t_ch = t_ch_0.elapsed();
 
     let t_ent_0 = std::time::Instant::now();
@@ -236,13 +389,62 @@ fn capture_level_snapshot_opts(game: &Game<'_>, dim: Dim, read_disk_raids: bool)
             }
         })
         .collect();
-    let (block_entity_ticker_order, block_entity_asleep) = capture_be_tick_meta(&game.world);
-    LevelSnapshot {
-        chunks: chunks_map,
-        block_entities: (&*game.world.block_entities).clone(),
+
+    let mut ent_reused = 0usize;
+    let t_mb_0 = std::time::Instant::now();
+    let (
+        (mobs, st_mobs),
+        (dropped, st_dropped),
+        (orbs, st_orbs),
+        (projectiles, st_proj),
+        (boats, st_boats),
+        (carts, st_carts),
+        (tnts, st_tnts),
+        (falling, st_falling),
+        (paintings, st_paint),
+        (item_frames, st_frames),
+        (armor_stands, st_stands),
+        (cushions, st_cush),
+        (crystals, st_cryst),
+    ) = CAPTURE_COW_CACHE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let entry = map.entry(dim).or_default();
+        (
+            cow_capture_join(&mut entry.mobs, &game.mobs, &mut ent_reused),
+            cow_capture_join(&mut entry.dropped, &game.dropped, &mut ent_reused),
+            cow_capture_join(&mut entry.orbs, &game.orbs, &mut ent_reused),
+            cow_capture_join(
+                &mut entry.projectiles,
+                &game.creatures.projectiles,
+                &mut ent_reused,
+            ),
+            cow_capture_join(&mut entry.boats, &game.boats, &mut ent_reused),
+            cow_capture_join(&mut entry.carts, &game.carts, &mut ent_reused),
+            cow_capture_join(&mut entry.tnts, &game.tnts, &mut ent_reused),
+            cow_capture_join(&mut entry.falling, &game.falling, &mut ent_reused),
+            cow_capture_join(&mut entry.paintings, &game.paintings, &mut ent_reused),
+            cow_capture_join(&mut entry.item_frames, &game.item_frames, &mut ent_reused),
+            cow_capture_join(&mut entry.armor_stands, &game.armor_stands, &mut ent_reused),
+            cow_capture_join(&mut entry.cushions, &game.cushions, &mut ent_reused),
+            cow_capture_join(&mut entry.crystals, &game.crystals, &mut ent_reused),
+        )
+    });
+    let t_mb = t_mb_0.elapsed();
+    let t_ent = t_ent_0.elapsed();
+    let entities_ns = t_ent.as_nanos().min(u64::MAX as u128) as u64;
+    record_raw_capture_sub_perf(
+        t_ch.as_micros() as u64,
+        t_mb.as_micros() as u64,
+        t_ent.as_micros() as u64,
+    );
+
+    let snap = LevelSnapshot {
+        chunks: chunks_arc,
+        chunks_touch_cursor,
+        block_entities,
         block_entity_ticker_order,
         block_entity_asleep,
-        block_names: game.world.block_names.clone(),
+        block_names,
         be_attachments,
         world_attachments: game.world.attachments.clone(),
         chest_openers: game
@@ -264,7 +466,7 @@ fn capture_level_snapshot_opts(game: &Game<'_>, dim: Dim, read_disk_raids: bool)
             .iter()
             .map(|(&k, &v)| (k, v))
             .collect(),
-        fangs: game.fangs.list.clone(),
+        fangs: Arc::new(game.fangs.list.clone()),
         ominous_spawners: game
             .ominous_spawners
             .iter()
@@ -284,7 +486,7 @@ fn capture_level_snapshot_opts(game: &Game<'_>, dim: Dim, read_disk_raids: bool)
         portals_entities: game.portals.entities.clone(),
         lectern_pulses: game.lectern_pulses.clone(),
         lid_openers: game.lid_openers.clone(),
-        inhabited: game.world.inhabited.clone(),
+        inhabited,
         end_clock: game.world.end_clock,
         random: game.world.random.clone(),
         forced_chunks: game.streaming.forced.clone(),
@@ -296,31 +498,25 @@ fn capture_level_snapshot_opts(game: &Game<'_>, dim: Dim, read_disk_raids: bool)
         piston_pushes: game.block_ticks.piston_pushes.clone(),
         block_events: game.block_ticks.block_events.clone(),
         hoppers: game.hoppers.clone(),
-        mobs: {
-            let t_mb_0 = std::time::Instant::now();
-            let mb = game.mobs.clone();
-            let t_mb = t_mb_0.elapsed();
-            let t_ent = t_ent_0.elapsed();
-            record_raw_capture_sub_perf(
-                t_ch.as_micros() as u64,
-                t_mb.as_micros() as u64,
-                t_ent.as_micros() as u64,
-            );
-            mb
-        },
-        dropped: game.dropped.clone(),
-        orbs: game.orbs.clone(),
-        projectiles: game.creatures.projectiles.clone(),
-        boats: game.boats.clone(),
-        carts: game.carts.clone(),
-        tnts: game.tnts.clone(),
-        falling: game.falling.clone(),
-        paintings: game.paintings.clone(),
-        item_frames: game.item_frames.clone(),
-        armor_stands: game.armor_stands.clone(),
-        cushions: game.cushions.clone(),
-        others: game.others.clone(),
-        crystals: game.crystals.clone(),
+        mobs,
+        dropped,
+        orbs,
+        projectiles,
+        boats,
+        carts,
+        tnts,
+        falling,
+        paintings,
+        item_frames,
+        armor_stands,
+        cushions,
+        others: Arc::new(game.others.clone()),
+        crystals,
+        join_stamps: [
+            st_mobs, st_dropped, st_orbs, st_proj, st_boats, st_carts, st_tnts, st_falling,
+            st_paint, st_frames, st_stands, st_cush, st_cryst,
+        ],
+        has_playing_jukebox,
         dragon: game.dragon.as_ref().map(DragonSnapshot::from_live),
         tridents,
         rockets,
@@ -336,7 +532,8 @@ fn capture_level_snapshot_opts(game: &Game<'_>, dim: Dim, read_disk_raids: bool)
         last_hurt_by_player: game.last_hurt_by_player.clone(),
         love_cause: game.love_cause.clone(),
         died: game.died.iter().copied().collect(),
-    }
+    };
+    (snap, chunks_reused, ent_reused, be_ns, entities_ns)
 }
 
 pub fn capture_parked_snapshot(
@@ -361,6 +558,15 @@ fn capture_parked_snapshot_opts(
     p: &crate::game::levels::Parked,
     read_disk_raids: bool,
 ) -> LevelSnapshot {
+    capture_parked_snapshot_cow(game, dim, p, read_disk_raids).0
+}
+
+fn capture_parked_snapshot_cow(
+    game: &Game<'_>,
+    dim: Dim,
+    p: &crate::game::levels::Parked,
+    read_disk_raids: bool,
+) -> (LevelSnapshot, bool, usize, u64, u64) {
     let raids_dat = if read_disk_raids {
         fs::read(raids_dat_path(&game.world_root, dim)).ok()
     } else {
@@ -370,12 +576,46 @@ fn capture_parked_snapshot_opts(
     let mut raid_runtime = capture_raiding_runtime(&p.raiding, dim);
     raid_runtime.omen_position = game.raiding.omen_position;
     raid_runtime.omen_loaded = game.raiding.omen_loaded;
-    let chunks_map: FxHashMap<(i32, i32), Arc<Chunk>> = (&*p.world.chunks).clone();
+    let (chunks_arc, chunks_touch_cursor, chunks_reused) = cow_capture_chunks(dim, &p.world.chunks);
+    let t_be_0 = std::time::Instant::now();
     let mut be_attachments = Vec::new();
-    for &(cx, cz) in chunks_map.keys() {
-        be_attachments.extend(p.world.block_entities.chunk_attachments(cx, cz));
+    if !p.world.block_entities.is_empty() {
+        for &(cx, cz) in chunks_arc.keys() {
+            be_attachments.extend(p.world.block_entities.chunk_attachments(cx, cz));
+        }
     }
-    let chunk_ticks = capture_chunk_ticks(&chunks_map, &p.block_ticks);
+    let chunk_ticks_map = capture_chunk_ticks(&chunks_arc, &p.block_ticks);
+    let chunk_ticks = if chunk_ticks_map.is_empty() {
+        empty_chunk_ticks_arc()
+    } else {
+        Arc::new(chunk_ticks_map)
+    };
+    let (block_entity_ticker_order, block_entity_asleep) = if p.world.block_entities.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        capture_be_tick_meta(&p.world)
+    };
+    let block_entities = if p.world.block_entities.is_empty() {
+        empty_bes_arc()
+    } else {
+        Arc::new((&*p.world.block_entities).clone())
+    };
+    let has_playing_jukebox = block_entities.values().any(|be| {
+        matches!(be, horizon_client::containers::BlockEntity::Jukebox(j) if j.playing)
+    });
+    let block_names = if p.world.block_names.is_empty() {
+        empty_block_names_arc()
+    } else {
+        Arc::new(p.world.block_names.clone())
+    };
+    let inhabited = if p.world.inhabited.is_empty() {
+        empty_inhabited_arc()
+    } else {
+        Arc::new(p.world.inhabited.clone())
+    };
+    let be_ns = t_be_0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+
+    let t_ent_0 = std::time::Instant::now();
     let registry = game.pack.assets.registry;
     let tridents = p
         .tridents
@@ -431,13 +671,50 @@ fn capture_parked_snapshot_opts(
             }
         })
         .collect();
-    let (block_entity_ticker_order, block_entity_asleep) = capture_be_tick_meta(&p.world);
-    LevelSnapshot {
-        chunks: chunks_map,
-        block_entities: (&*p.world.block_entities).clone(),
+
+    let mut ent_reused = 0usize;
+    let (
+        (mobs, st_mobs),
+        (dropped, st_dropped),
+        (orbs, st_orbs),
+        (projectiles, st_proj),
+        (boats, st_boats),
+        (carts, st_carts),
+        (tnts, st_tnts),
+        (falling, st_falling),
+        (paintings, st_paint),
+        (item_frames, st_frames),
+        (armor_stands, st_stands),
+        (cushions, st_cush),
+        (crystals, st_cryst),
+    ) = CAPTURE_COW_CACHE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let entry = map.entry(dim).or_default();
+        (
+            cow_capture_join(&mut entry.mobs, &p.mobs, &mut ent_reused),
+            cow_capture_join(&mut entry.dropped, &p.dropped, &mut ent_reused),
+            cow_capture_join(&mut entry.orbs, &p.orbs, &mut ent_reused),
+            cow_capture_join(&mut entry.projectiles, &p.projectiles, &mut ent_reused),
+            cow_capture_join(&mut entry.boats, &p.boats, &mut ent_reused),
+            cow_capture_join(&mut entry.carts, &p.carts, &mut ent_reused),
+            cow_capture_join(&mut entry.tnts, &p.tnts, &mut ent_reused),
+            cow_capture_join(&mut entry.falling, &p.falling, &mut ent_reused),
+            cow_capture_join(&mut entry.paintings, &p.paintings, &mut ent_reused),
+            cow_capture_join(&mut entry.item_frames, &p.item_frames, &mut ent_reused),
+            cow_capture_join(&mut entry.armor_stands, &p.armor_stands, &mut ent_reused),
+            cow_capture_join(&mut entry.cushions, &p.cushions, &mut ent_reused),
+            cow_capture_join(&mut entry.crystals, &p.crystals, &mut ent_reused),
+        )
+    });
+    let entities_ns = t_ent_0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+
+    let snap = LevelSnapshot {
+        chunks: chunks_arc,
+        chunks_touch_cursor,
+        block_entities,
         block_entity_ticker_order,
         block_entity_asleep,
-        block_names: p.world.block_names.clone(),
+        block_names,
         be_attachments,
         world_attachments: p.world.attachments.clone(),
         chest_openers: p
@@ -459,7 +736,7 @@ fn capture_parked_snapshot_opts(
             .iter()
             .map(|(&k, &v)| (k, v))
             .collect(),
-        fangs: p.fangs.list.clone(),
+        fangs: Arc::new(p.fangs.list.clone()),
         ominous_spawners: p
             .ominous_spawners
             .iter()
@@ -479,7 +756,7 @@ fn capture_parked_snapshot_opts(
         portals_entities: p.portal_states.clone(),
         lectern_pulses: p.lectern_pulses.clone(),
         lid_openers: p.lid_openers.clone(),
-        inhabited: p.world.inhabited.clone(),
+        inhabited,
         end_clock: p.world.end_clock,
         random: p.world.random.clone(),
         forced_chunks: p.streaming.forced.clone(),
@@ -491,20 +768,25 @@ fn capture_parked_snapshot_opts(
         piston_pushes: p.block_ticks.piston_pushes.clone(),
         block_events: p.block_ticks.block_events.clone(),
         hoppers: p.hoppers.clone(),
-        mobs: p.mobs.clone(),
-        dropped: p.dropped.clone(),
-        orbs: p.orbs.clone(),
-        projectiles: p.projectiles.clone(),
-        boats: p.boats.clone(),
-        carts: p.carts.clone(),
-        tnts: p.tnts.clone(),
-        falling: p.falling.clone(),
-        paintings: p.paintings.clone(),
-        item_frames: p.item_frames.clone(),
-        armor_stands: p.armor_stands.clone(),
-        cushions: p.cushions.clone(),
-        others: p.others.clone(),
-        crystals: p.crystals.clone(),
+        mobs,
+        dropped,
+        orbs,
+        projectiles,
+        boats,
+        carts,
+        tnts,
+        falling,
+        paintings,
+        item_frames,
+        armor_stands,
+        cushions,
+        others: Arc::new(p.others.clone()),
+        crystals,
+        join_stamps: [
+            st_mobs, st_dropped, st_orbs, st_proj, st_boats, st_carts, st_tnts, st_falling,
+            st_paint, st_frames, st_stands, st_cush, st_cryst,
+        ],
+        has_playing_jukebox,
         dragon: p.dragon.as_ref().map(DragonSnapshot::from_live),
         tridents,
         rockets,
@@ -520,7 +802,8 @@ fn capture_parked_snapshot_opts(
         last_hurt_by_player: HashMap::new(),
         love_cause: HashMap::new(),
         died: Default::default(),
-    }
+    };
+    (snap, chunks_reused, ent_reused, be_ns, entities_ns)
 }
 
 pub fn create_checkpoint_on_server(game: &mut Game<'_>, requester: Option<u128>) -> bool {
@@ -725,6 +1008,7 @@ pub fn capture_timeline_snapshot_in_memory(game: &Game<'_>) -> Arc<TimelineSnaps
     for (&dim, parked) in &game.levels.parked {
         levels.insert(dim, capture_parked_snapshot_in_memory(game, dim, parked));
     }
+    let (trader_dat, trader_tag, trader_dirty) = capture_trader_snapshot(game);
     let (anchor_set, policy) = with_state(|st| {
         let anchors: HashSet<u128> = resolve_anchors(&st.anchor, &online, game.world.game_time, None)
             .into_iter()
@@ -739,16 +1023,16 @@ pub fn capture_timeline_snapshot_in_memory(game: &Game<'_>) -> Arc<TimelineSnaps
         day_time: game.world.day_time,
         weather: game.world.weather,
         health_rules: game.world.health_rules,
-        rules: game.ui.rules.clone(),
+        rules: Arc::new(game.ui.rules.clone()),
         border: game.border.clone(),
         bossbars: game.bosses.bars.pack(),
         sculk_tracker: game.sculk.tracker,
         sculk_darkness: game.sculk.darkness,
         dragon_fight_dat: None,
         fight_tag: Some(game.fight.rreturn_pack()),
-        trader_dat: None,
-        trader_tag: game.creatures.trader.to_save(),
-        rand_sequences: game.rand_sequences.clone(),
+        trader_dat,
+        trader_tag,
+        rand_sequences: Arc::new(game.rand_sequences.clone()),
         region_files: HashSet::new(),
         difficulty: game.ui.difficulty,
         difficulty_locked: game.level.difficulty_locked,
@@ -767,11 +1051,11 @@ pub fn capture_timeline_snapshot_in_memory(game: &Game<'_>) -> Arc<TimelineSnaps
         phantom_tick: game.stats.rreturn_phantom_tick(),
         patrol_next_tick: game.rreturn_patrol_next_tick(),
         trader_tick_delay: current_trader_tick_delay(),
-        trader_dirty: game.creatures.trader.to_save().is_some(),
+        trader_dirty,
         village_siege: current_village_siege(),
         player_extra: game.level.player_extra.clone(),
         shoulder_time: game.creatures.shoulder_time.clone(),
-        fangs: game.fangs.list.clone(),
+        fangs: Arc::new(game.fangs.list.clone()),
         ominous_spawners: game
             .ominous_spawners
             .iter()
@@ -801,17 +1085,19 @@ pub fn capture_timeline_snapshot_in_memory(game: &Game<'_>) -> Arc<TimelineSnaps
             host.hub.guests.iter().map(|g| (g.uuid, (*g.attachments).clone())).collect()
         }).unwrap_or_default(),
         scheduled_events: game.fns.schedule.clone(),
-        scoreboard: game.score.board.clone(),
-        command_storage: Some(game.score.storage.clone()),
+        scoreboard: Arc::new(game.score.board.clone()),
+        command_storage: Some(Arc::new(game.score.storage.clone())),
         stopwatches_elapsed: Some(snapshot_stopwatches_elapsed(&game.score.stopwatches)),
         sound_seed_state: None,
         det_rng_uniquifier: current_det_rng_uniquifier(),
         cmd_post_effects: game.cmds.post_effects.clone(),
         guests,
-        offline_player_data: HashMap::new(),
+        offline_player_data: empty_offline_files_arc(),
         levels,
         mob_players: game.lan.as_ref().map(|h| h.mob_players.clone()).unwrap_or_default(),
         disk_restored: true,
+        disk_unload_epoch: current_chunk_unload_epoch(),
+        disk_mutation_epoch: current_world_disk_mutation_epoch(),
         client_using: game.using,
         client_use_duration: game.use_duration,
         client_use_ticks_set: false,
@@ -824,54 +1110,43 @@ pub fn create_slot_checkpoint_on_server(
     requester: Option<u128>,
     slot: &str,
 ) -> bool {
+    create_slot_checkpoint_on_server_opts(game, requester, slot, true)
+}
+
+pub fn create_slot_checkpoint_on_server_opts(
+    game: &mut Game<'_>,
+    requester: Option<u128>,
+    slot: &str,
+    queue_disk: bool,
+) -> bool {
     if !is_valid_slot_name(slot.trim()) {
         return false;
     }
+    if queue_disk && !is_slot_storage_writable(&game.world_root, slot) {
+        return false;
+    }
+    let t_capture_start = std::time::Instant::now();
+    let now = game.world.game_time;
+    bench_begin_fast(false, now);
+
+    let t_cart = std::time::Instant::now();
     promote_world_block_entity_tickers(&mut game.world);
     for parked in game.levels.parked.values_mut() {
         promote_world_block_entity_tickers(&mut parked.world);
     }
-    let now = game.world.game_time;
-    let t_capture_start = std::time::Instant::now();
-    bench_begin(&format!("CHECKPOINT CAPTURE [{}]", slot), now);
-
-    let t_raids = std::time::Instant::now();
-    let open_cart_keys: Vec<(i32, i32, i32)> = game
-        .world
-        .block_entities
-        .keys()
-        .copied()
-        .filter(|k| k.1 == horizon_gameplay::minecarts::CART_KEY_Y)
-        .collect();
-    for key in open_cart_keys {
-        game.store_cart_items(key);
-    }
-    game.save_world_state();
-    game.score.storage.save(&game.world_root);
-    game.score.stopwatches.save(&game.world_root);
-    game.save_scoreboard();
-    game.save_bossbars();
-    game.save_schedule();
-    game.save_maps();
-    game.save_portal_arrivals();
-    game.raiding.raids.dirty = true;
-    game.save_raids();
-    game.save_fight();
-    game.save_wandering_trader();
-    if game.save_game_with(true).is_err()
-        || game.save_entities(true).is_err()
-        || game.save.flush().is_err()
-    {
-        let _ = bench_end_and_log();
-        return false;
-    }
-    for parked in game.levels.parked.values() {
-        if parked.save.flush().is_err() {
-            let _ = bench_end_and_log();
-            return false;
+    if !game.world.block_entities.is_empty() {
+        let open_cart_keys: Vec<(i32, i32, i32)> = game
+            .world
+            .block_entities
+            .keys()
+            .copied()
+            .filter(|k| k.1 == horizon_gameplay::minecarts::CART_KEY_Y)
+            .collect();
+        for key in open_cart_keys {
+            game.store_cart_items(key);
         }
     }
-    bench_accum(Phase::CaptureRaids, t_raids);
+    let cart_flush_ns = t_cart.elapsed().as_nanos().min(u64::MAX as u128) as u64;
 
     let t_players = std::time::Instant::now();
     let (guests, online) = capture_guests_snapshot(game);
@@ -879,10 +1154,27 @@ pub fn create_slot_checkpoint_on_server(
     bench_accum(Phase::CapturePlayers, t_players);
 
     let t_chunks = std::time::Instant::now();
+    let mut cow_entity_lists_reused = 0usize;
+    let mut be_ns = 0u64;
+    let mut entities_ns = 0u64;
+
     let mut levels = HashMap::new();
-    levels.insert(game.dim, capture_level_snapshot(game, game.dim));
+    let (active_lvl, active_reused, active_ent_reused, active_be_ns, active_ent_ns) =
+        capture_level_snapshot_cow(game, game.dim, false);
+    let cow_chunks_reused = active_reused;
+    cow_entity_lists_reused += active_ent_reused;
+    be_ns += active_be_ns;
+    entities_ns += active_ent_ns;
+    let active_chunks_arc = Arc::clone(&active_lvl.chunks);
+    levels.insert(game.dim, active_lvl);
+
     for (&dim, parked) in &game.levels.parked {
-        levels.insert(dim, capture_parked_snapshot(game, dim, parked));
+        let (plvl, _, p_ent_reused, p_be_ns, p_ent_ns) =
+            capture_parked_snapshot_cow(game, dim, parked, false);
+        cow_entity_lists_reused += p_ent_reused;
+        be_ns += p_be_ns;
+        entities_ns += p_ent_ns;
+        levels.insert(dim, plvl);
     }
     let total_chunks: usize = levels.values().map(|l| l.chunks.len()).sum();
     let total_mobs: usize = levels.values().map(|l| l.mobs.len()).sum();
@@ -898,43 +1190,7 @@ pub fn create_slot_checkpoint_on_server(
         (anchors, st.policy)
     });
 
-    let dragon_fight_dat = fs::read(fight_dat_path(&game.world_root)).ok();
-    let trader_dat = fs::read(trader_dat_path(&game.world_root)).ok();
-    let Ok(offline_player_data) = try_backup_offline_files(&game.world_root) else {
-        let _ = bench_end_and_log();
-        return false;
-    };
-
-    let mut region_files = HashSet::new();
-    let subfolders = ["region", "entities", "poi"];
-    let dims = [
-        "dimensions/minecraft/overworld",
-        "dimensions/minecraft/the_nether",
-        "dimensions/minecraft/the_end",
-    ];
-    for dim_path in dims {
-        for sub in subfolders {
-            let rdir = game.world_root.join(dim_path).join(sub);
-            if !rdir.exists() {
-                continue;
-            }
-            let Ok(entries) = fs::read_dir(rdir) else {
-                let _ = bench_end_and_log();
-                return false;
-            };
-            for entry in entries {
-                let Ok(e) = entry else {
-                    let _ = bench_end_and_log();
-                    return false;
-                };
-                let p = e.path();
-                if p.is_file() {
-                    region_files.insert(p);
-                }
-            }
-        }
-    }
-
+    let (slot_trader_dat, slot_trader_tag, slot_trader_dirty) = capture_trader_snapshot(game);
     let timeline = Arc::new(TimelineSnapshot {
         anchor_ids: anchor_set.clone(),
         policy,
@@ -942,17 +1198,17 @@ pub fn create_slot_checkpoint_on_server(
         day_time: game.world.day_time,
         weather: game.world.weather,
         health_rules: game.world.health_rules,
-        rules: game.ui.rules.clone(),
+        rules: Arc::new(game.ui.rules.clone()),
         border: game.border.clone(),
         bossbars: game.bosses.bars.pack(),
         sculk_tracker: game.sculk.tracker,
         sculk_darkness: game.sculk.darkness,
-        dragon_fight_dat,
+        dragon_fight_dat: None,
         fight_tag: Some(game.fight.rreturn_pack()),
-        trader_dat,
-        trader_tag: game.creatures.trader.to_save(),
-        rand_sequences: game.rand_sequences.clone(),
-        region_files,
+        trader_dat: slot_trader_dat,
+        trader_tag: slot_trader_tag,
+        rand_sequences: Arc::new(game.rand_sequences.clone()),
+        region_files: HashSet::new(),
         difficulty: game.ui.difficulty,
         difficulty_locked: game.level.difficulty_locked,
         clock_rate: game.clock.rate(),
@@ -970,11 +1226,11 @@ pub fn create_slot_checkpoint_on_server(
         phantom_tick: game.stats.rreturn_phantom_tick(),
         patrol_next_tick: game.rreturn_patrol_next_tick(),
         trader_tick_delay: current_trader_tick_delay(),
-        trader_dirty: game.creatures.trader.to_save().is_some(),
+        trader_dirty: slot_trader_dirty,
         village_siege: current_village_siege(),
         player_extra: game.level.player_extra.clone(),
         shoulder_time: game.creatures.shoulder_time.clone(),
-        fangs: game.fangs.list.clone(),
+        fangs: Arc::new(game.fangs.list.clone()),
         ominous_spawners: game
             .ominous_spawners
             .iter()
@@ -1000,35 +1256,43 @@ pub fn create_slot_checkpoint_on_server(
         lid_openers: game.lid_openers.clone(),
         entity_attachments: game.entity_attachments.clone(),
         player_attachments: game.player_state.attachments.clone(),
-        guest_attachments: game.lan.as_ref().map(|host| {
-            host.hub.guests.iter().map(|g| (g.uuid, (*g.attachments).clone())).collect()
-        }).unwrap_or_default(),
+        guest_attachments: game
+            .lan
+            .as_ref()
+            .map(|host| {
+                host.hub
+                    .guests
+                    .iter()
+                    .map(|g| (g.uuid, (*g.attachments).clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
         scheduled_events: game.fns.schedule.clone(),
-        scoreboard: game.score.board.clone(),
-        command_storage: Some(game.score.storage.clone()),
+        scoreboard: Arc::new(game.score.board.clone()),
+        command_storage: Some(Arc::new(game.score.storage.clone())),
         stopwatches_elapsed: Some(snapshot_stopwatches_elapsed(&game.score.stopwatches)),
         sound_seed_state: None,
         det_rng_uniquifier: current_det_rng_uniquifier(),
         cmd_post_effects: game.cmds.post_effects.clone(),
         guests,
-        offline_player_data,
+        offline_player_data: empty_offline_files_arc(),
         levels,
-        mob_players: game.lan.as_ref().map(|h| h.mob_players.clone()).unwrap_or_default(),
+        mob_players: game
+            .lan
+            .as_ref()
+            .map(|h| h.mob_players.clone())
+            .unwrap_or_default(),
         disk_restored: true,
+        disk_unload_epoch: current_chunk_unload_epoch(),
+        disk_mutation_epoch: current_world_disk_mutation_epoch(),
         client_using: game.using,
         client_use_duration: game.use_duration,
         client_use_ticks_set: false,
         client_crossbow_sounds: game.crossbow_sounds,
     });
-
     bench_accum(Phase::CaptureGlobals, t_globals);
 
     let t_world_state = std::time::Instant::now();
-    if !save_slot_to_disk_with_facts(&game.world_root, slot, &timeline, Some(game.res.facts())) {
-        let _ = bench_end_and_log();
-        return false;
-    }
-
     with_state_mut(|st| {
         st.anchor_ids = anchor_set;
         st.has_checkpoint = true;
@@ -1038,31 +1302,56 @@ pub fn create_slot_checkpoint_on_server(
         st.relax_ticks = 0;
     });
 
-    set_slot_snapshot(slot, timeline);
+    set_slot_snapshot(slot, Arc::clone(&timeline));
 
-    let client_snap = ClientBlockSnapshot {
+    let t_cli = std::time::Instant::now();
+    let client_snap = Arc::new(ClientBlockSnapshot {
         dim: game.dim,
-        chunks: (&*game.world.chunks).clone(),
-    };
+        chunks: active_chunks_arc,
+        changed_hint: None,
+        removed_hint: None,
+    });
     set_client_slot_snapshot(slot, client_snap);
+    let client_snap_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
 
     if let Ok(mut tr) = loop_tracker().write() {
         tr.on_checkpoint(game.world.game_time);
     }
     record_scrub_checkpoint_marker(game.world.game_time);
+
+    let t_queue = std::time::Instant::now();
+    if queue_disk {
+        enqueue_pending_disk_persist(&game.world_root, slot, timeline);
+    }
+    let queue_persist_ns = t_queue.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    bench_add_ns(Phase::QueueDiskPersist, queue_persist_ns);
     bench_accum(Phase::CaptureWorldState, t_world_state);
 
+    let total_ns = t_capture_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    let _ = bench_close_silent();
+    let bg_last_ns = bg_disk_persist_last_ns();
+
     let save_bench = SaveBenchmark {
-        total_ms: t_capture_start.elapsed().as_secs_f64() * 1000.0,
-        flush_ms: bench_phase_ms(Phase::CaptureRaids),
-        disk_write_ms: bench_phase_ms(Phase::CaptureWorldState),
+        total_ms: total_ns as f64 / 1_000_000.0,
+        flush_ms: cart_flush_ns as f64 / 1_000_000.0,
+        disk_write_ms: queue_persist_ns as f64 / 1_000_000.0,
         chunks: total_chunks,
         mobs: total_mobs,
+        total_ns,
+        cart_flush_ns,
+        players_ns: bench_phase_ns(Phase::CapturePlayers),
+        chunks_ns: bench_phase_ns(Phase::CaptureChunks),
+        be_ns,
+        entities_ns,
+        globals_ns: bench_phase_ns(Phase::CaptureGlobals),
+        client_snap_ns,
+        queue_persist_ns,
+        client_ui_ns: 0,
+        bg_disk_last_ns: bg_last_ns,
+        cow_chunks_reused,
+        cow_entity_lists_reused,
     };
     with_state_mut(|st| st.last_save_benchmark = Some(save_bench));
-
-    let bench_report = bench_end_and_log();
-    log::info!("{}", bench_report);
-    append_to_rreturn_log(&game.world_root, &bench_report);
+    enqueue_save_bench_log(&game.world_root, slot, save_bench, queue_disk);
     true
 }

@@ -5,6 +5,10 @@ use super::restore::*;
 use super::restore_client::*;
 use super::scrub::*;
 use super::scrub_audio::*;
+use super::scrub_disk_store::{
+    ScrubDiskStats, scrub_disk_clear_all, scrub_disk_limit_bytes, scrub_disk_stats,
+    set_scrub_disk_limit_bytes,
+};
 use super::scrub_hud::scrub_hud_bounds_json;
 use super::scrub_perf::*;
 use super::scrub_server::*;
@@ -33,7 +37,7 @@ pub fn execute_rreturn_command(
     let words: Vec<&str> = command.split_whitespace().collect();
     let sub = words.get(1).copied().unwrap_or("status");
     let reply = match sub {
-                "json" => report_status_json(game),
+        "json" => report_status_json(game),
         "status" => {
             if words.get(2).copied() == Some("--json") {
                 report_status_json(game)
@@ -1044,6 +1048,108 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
             mark_telemetry_chat_text(&json);
             json
         }
+        "clear" => {
+            if is_scrubbing() {
+                cancel_scrub(game);
+            }
+            with_scrub_ring_mut(|r| r.clear());
+            if let Some(ref srv) = game.integrated {
+                srv.call(|_| clear_server_scrub());
+            } else {
+                clear_server_scrub();
+            }
+            scrub_disk_clear_all();
+            clear_reverse_audio_cache();
+            "[RReturn] Cleared scrub memory and disk archive.".to_owned()
+        }
+        "disk_limit" => {
+            match args.get(1).copied() {
+                Some("default" | "reset") => {
+                    clear_scrub_disk_limit_kb_override();
+                    with_state_mut(|st| {
+                        st.scrub_disk_limit_mb = DEFAULT_SCRUB_DISK_LIMIT_MB;
+                        sync_scrub_atomics_from_state(st);
+                    });
+                    save_current_settings(game);
+                    format!(
+                        "[RReturn] Scrub disk limit reset to default {} MB ({} bytes).",
+                        DEFAULT_SCRUB_DISK_LIMIT_MB,
+                        scrub_disk_limit_bytes()
+                    )
+                }
+                Some(raw) => {
+                    if let Ok(mb) = raw.parse::<i32>() {
+                        let clamped = mb.clamp(256, 32768);
+                        clear_scrub_disk_limit_kb_override();
+                        with_state_mut(|st| {
+                            st.scrub_disk_limit_mb = clamped;
+                            sync_scrub_atomics_from_state(st);
+                        });
+                        set_scrub_disk_limit_bytes(clamped as u64 * 1024 * 1024);
+                        save_current_settings(game);
+                        format!(
+                            "[RReturn] Scrub disk limit set to {} MB ({} bytes).",
+                            clamped,
+                            scrub_disk_limit_bytes()
+                        )
+                    } else {
+                        "[RReturn] Usage: /rreturn scrub disk_limit <256..32768|default>".to_owned()
+                    }
+                }
+                None => {
+                    let mb = with_state(|st| st.scrub_disk_limit_mb);
+                    format!(
+                        "[RReturn] Scrub disk limit: {} MB ({} bytes).",
+                        mb,
+                        scrub_disk_limit_bytes()
+                    )
+                }
+            }
+        }
+        "disk_limit_kb" => {
+            match args.get(1).copied() {
+                Some("clear" | "reset" | "off") => {
+                    clear_scrub_disk_limit_kb_override();
+                    let mb = with_state(|st| st.scrub_disk_limit_mb.clamp(256, 32768) as u64);
+                    set_scrub_disk_limit_bytes(mb * 1024 * 1024);
+                    format!(
+                        "[RReturn] Scrub disk limit KB override cleared (now {} MB / {} bytes).",
+                        mb,
+                        scrub_disk_limit_bytes()
+                    )
+                }
+                Some(raw) => {
+                    if let Ok(kb) = raw.parse::<u64>() {
+                        set_scrub_disk_limit_kb_override(kb);
+                        format!(
+                            "[RReturn] Scrub disk limit KB override set to {} KB ({} bytes).",
+                            kb.max(4),
+                            scrub_disk_limit_bytes()
+                        )
+                    } else {
+                        "[RReturn] Usage: /rreturn scrub disk_limit_kb <kb|clear>".to_owned()
+                    }
+                }
+                None => format!(
+                    "[RReturn] Scrub disk limit bytes: {}.",
+                    scrub_disk_limit_bytes()
+                ),
+            }
+        }
+        "history_seconds" | "history" => {
+            if let Some(val) = args.get(1).and_then(|s| s.parse::<i32>().ok()) {
+                let clamped = val.clamp(30, 1200);
+                with_state_mut(|st| {
+                    st.scrub_history_seconds = clamped;
+                    sync_scrub_atomics_from_state(st);
+                });
+                save_current_settings(game);
+                format!("[RReturn] Scrub RAM history set to {}s.", clamped)
+            } else {
+                let cur = with_state(|st| st.scrub_history_seconds);
+                format!("[RReturn] Scrub RAM history: {}s (range: 30..1200).", cur)
+            }
+        }
         "status" => {
             let enabled = with_state(|st| st.scrub_enabled);
             let swinging = game.swing.current.is_some();
@@ -1074,14 +1180,23 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
             let walk_dist = game.avatar.walk_dist;
             let day_time = game.world.day_time;
             let rain_level = game.world.weather.rain_level.1;
-            let srv_range = if let Some(server) = &game.integrated {
+            let (srv_range, ram_srv_range) = if let Some(server) = &game.integrated {
                 server
-                    .call(|_| server_scrub_time_range())
-                    .flatten()
-                    .unwrap_or((0, 0))
+                    .call(|_| (server_scrub_time_range(), server_scrub_ram_time_range()))
+                    .unwrap_or((None, None))
             } else {
-                server_scrub_time_range().unwrap_or((0, 0))
+                (server_scrub_time_range(), server_scrub_ram_time_range())
             };
+            let srv_range = srv_range.unwrap_or((0, 0));
+            let disk_st = scrub_disk_stats();
+            let disk_limit_mb = with_state(|st| st.scrub_disk_limit_mb);
+            let ram_c_range = with_scrub_ring(|r| r.ram_time_range());
+            let disk_fields = format_scrub_status_disk_fields(
+                &disk_st,
+                disk_limit_mb,
+                ram_c_range,
+                ram_srv_range,
+            );
             let playback_speed = get_scrub_playback_speed();
             let render_gt = game.world.game_time;
             let tex_ticks = game.texture_ticks;
@@ -1095,14 +1210,14 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
             let has_title = game.titles.time > 0 || game.titles.overlay_time > 0;
             if let Some((curr, min_t, max_t)) = get_scrub_info() {
                 format!(
-                    r#"{{"enabled":{},"active":true,"current_time":{:.2},"min_tick":{},"anchor_tick":{},"playback_speed":{:.2},"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"audio_tape_frames":{},"audio_tape_voices":{},"audio_tape_rms":{:.4},"audio_tape_dir":{},"last_sound_vol":{:.2},"last_sound_pitch":{:.2},"premat_cached_tick":{},"premat_cache_hits":{},"preview_cache_hits":{},"pool_mobs":{},"pool_ents":{},"dropped_max_count":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
-                    enabled, curr, min_t, max_t, playback_speed, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, tape_frames, tape_voices, tape_rms, tape_dir, last_sound_vol, last_sound_pitch, premat_cached_tick, premat_cache_hits, preview_cache_hits, pool_mobs, pool_ents, dropped_max_count, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
+                    r#"{{"enabled":{},"active":true,"current_time":{:.2},"min_tick":{},"anchor_tick":{},"playback_speed":{:.2},"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"audio_tape_frames":{},"audio_tape_voices":{},"audio_tape_rms":{:.4},"audio_tape_dir":{},"last_sound_vol":{:.2},"last_sound_pitch":{:.2},"premat_cached_tick":{},"premat_cache_hits":{},"preview_cache_hits":{},"pool_mobs":{},"pool_ents":{},"dropped_max_count":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3},{}}}"#,
+                    enabled, curr, min_t, max_t, playback_speed, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, tape_frames, tape_voices, tape_rms, tape_dir, last_sound_vol, last_sound_pitch, premat_cached_tick, premat_cache_hits, preview_cache_hits, pool_mobs, pool_ents, dropped_max_count, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist, disk_fields
                 )
             } else {
                 let range = with_scrub_ring(|r| r.time_range()).unwrap_or((0, 0));
                 format!(
-                    r#"{{"enabled":{},"active":false,"min_tick":{},"max_tick":{},"playback_speed":0.00,"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"audio_tape_frames":{},"audio_tape_voices":{},"audio_tape_rms":{:.4},"audio_tape_dir":{},"last_sound_vol":{:.2},"last_sound_pitch":{:.2},"premat_cached_tick":{},"premat_cache_hits":{},"preview_cache_hits":{},"pool_mobs":{},"pool_ents":{},"dropped_max_count":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3}}}"#,
-                    enabled, range.0, range.1, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, tape_frames, tape_voices, tape_rms, tape_dir, last_sound_vol, last_sound_pitch, premat_cached_tick, premat_cache_hits, preview_cache_hits, pool_mobs, pool_ents, dropped_max_count, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist
+                    r#"{{"enabled":{},"active":false,"min_tick":{},"max_tick":{},"playback_speed":0.00,"render_game_time":{},"texture_ticks":{},"preview_temp_chunks":{},"eye_height":{:.3},"portal_fx":{:.3},"nausea_fx":{:.3},"bolts":{},"pickups":{},"effects_count":{},"has_title":{},"audio_tape_frames":{},"audio_tape_voices":{},"audio_tape_rms":{:.4},"audio_tape_dir":{},"last_sound_vol":{:.2},"last_sound_pitch":{:.2},"premat_cached_tick":{},"premat_cache_hits":{},"preview_cache_hits":{},"pool_mobs":{},"pool_ents":{},"dropped_max_count":{},"server_min_tick":{},"server_max_tick":{},"day_time":{},"rain_level":{:.3},"swinging":{},"swing_anim":{:.2},"particles":{},"sounds":{},"fov_modifier":{:.3},"walk_dist":{:.3},{}}}"#,
+                    enabled, range.0, range.1, render_gt, tex_ticks, temp_chunks, eye_h, portal_fx, nausea_fx, bolts_n, pickups_n, effects_n, has_title, tape_frames, tape_voices, tape_rms, tape_dir, last_sound_vol, last_sound_pitch, premat_cached_tick, premat_cache_hits, preview_cache_hits, pool_mobs, pool_ents, dropped_max_count, srv_range.0, srv_range.1, day_time, rain_level, swinging, swing_anim, p_count, s_count, fov, walk_dist, disk_fields
                 )
             }
         }
@@ -1218,8 +1333,34 @@ fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Option
                 format!("[RReturn] Scrub wheel sensitivity: {} (range: 5..40).", cur)
             }
         }
-        _ => "[RReturn] Usage: /rreturn scrub [on|off|toggle|start|step <N>|commit|cancel|status|rewind <sec>|sensitivity <5..40>|policy ...]".to_owned(),
+        _ => "[RReturn] Usage: /rreturn scrub [on|off|toggle|start|step <N>|commit|cancel|clear|status|rewind <sec>|sensitivity <5..40>|disk_limit <MB|default>|policy ...]".to_owned(),
     }
+}
+
+fn format_scrub_status_disk_fields(
+    disk: &ScrubDiskStats,
+    limit_mb: i32,
+    ram_c: Option<(i64, i64)>,
+    ram_s: Option<(i64, i64)>,
+) -> String {
+    format!(
+        r#""scrub_disk_limit_mb":{},"disk_limit_bytes":{},"disk_bytes":{},"disk_raw_bytes":{},"disk_segments":{},"disk_client_segments":{},"disk_server_segments":{},"disk_min_tick":{},"disk_max_tick":{},"disk_server_min_tick":{},"disk_server_max_tick":{},"ram_min_tick":{},"ram_max_tick":{},"ram_server_min_tick":{},"ram_server_max_tick":{}"#,
+        limit_mb,
+        disk.limit_bytes,
+        disk.used_bytes,
+        disk.raw_bytes,
+        disk.client_segments + disk.server_segments,
+        disk.client_segments,
+        disk.server_segments,
+        disk.client_min_tick.unwrap_or(-1),
+        disk.client_max_tick.unwrap_or(-1),
+        disk.server_min_tick.unwrap_or(-1),
+        disk.server_max_tick.unwrap_or(-1),
+        ram_c.map(|r| r.0).unwrap_or(-1),
+        ram_c.map(|r| r.1).unwrap_or(-1),
+        ram_s.map(|r| r.0).unwrap_or(-1),
+        ram_s.map(|r| r.1).unwrap_or(-1),
+    )
 }
 
 pub fn intercept_guest_command(

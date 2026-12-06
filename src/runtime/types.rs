@@ -290,6 +290,7 @@ pub struct RReturnState {
     pub policy: RollbackPolicy,
     pub scrub_policy: RollbackPolicy,
     pub scrub_history_seconds: i32,
+    pub scrub_disk_limit_mb: i32,
     pub scrub_wheel_sensitivity: i32,
     pub scrub_reverse_audio: bool,
     pub scrub_show_hud: bool,
@@ -336,6 +337,7 @@ impl Default for RReturnState {
             policy: RollbackPolicy::default(),
             scrub_policy: RollbackPolicy::default(),
             scrub_history_seconds: 1200,
+            scrub_disk_limit_mb: DEFAULT_SCRUB_DISK_LIMIT_MB,
             scrub_wheel_sensitivity: 15,
             scrub_reverse_audio: true,
             scrub_show_hud: true,
@@ -366,7 +368,17 @@ static SCRUB_MAX_TICKS_ATOMIC: AtomicUsize = AtomicUsize::new(24_000);
 static SCRUB_WHEEL_SENS_ATOMIC: AtomicI32 = AtomicI32::new(15);
 static SCRUB_REVERSE_AUDIO_ATOMIC: AtomicBool = AtomicBool::new(true);
 static SCRUB_SHOW_HUD_ATOMIC: AtomicBool = AtomicBool::new(true);
+static SCRUB_DISK_KB_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static DIAG_LOGS_ATOMIC: AtomicBool = AtomicBool::new(false);
+
+pub fn set_scrub_disk_limit_kb_override(kb: u64) {
+    SCRUB_DISK_KB_OVERRIDE.store(true, Ordering::Relaxed);
+    set_scrub_disk_limit_bytes(kb.max(4) * 1024);
+}
+
+pub fn clear_scrub_disk_limit_kb_override() {
+    SCRUB_DISK_KB_OVERRIDE.store(false, Ordering::Relaxed);
+}
 
 pub fn sync_scrub_atomics_from_state(st: &RReturnState) {
     let ticks = (st.scrub_history_seconds.clamp(30, 1200) as usize) * 20;
@@ -374,6 +386,10 @@ pub fn sync_scrub_atomics_from_state(st: &RReturnState) {
     SCRUB_WHEEL_SENS_ATOMIC.store(st.scrub_wheel_sensitivity.clamp(5, 40), Ordering::Relaxed);
     SCRUB_REVERSE_AUDIO_ATOMIC.store(st.scrub_reverse_audio, Ordering::Relaxed);
     SCRUB_SHOW_HUD_ATOMIC.store(st.scrub_show_hud, Ordering::Relaxed);
+    if !SCRUB_DISK_KB_OVERRIDE.load(Ordering::Relaxed) {
+        let mb = st.scrub_disk_limit_mb.clamp(256, 32768) as u64;
+        set_scrub_disk_limit_bytes(mb * 1024 * 1024);
+    }
     DIAG_LOGS_ATOMIC.store(st.logs, Ordering::Relaxed);
 }
 

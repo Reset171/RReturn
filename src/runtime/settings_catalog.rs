@@ -116,6 +116,7 @@ pub enum SliderUnit {
     Sec,
     Pct,
     TenthsX,
+    SizeMB,
 }
 
 #[derive(Clone, Copy)]
@@ -259,6 +260,7 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_b("scrub_reverse_audio", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_reverse_audio", "rreturn.ui.opt.scrub_reverse_audio.desc"),
     opt_b("scrub_show_hud", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_show_hud", "rreturn.ui.opt.scrub_show_hud.desc"),
     opt_s("scrub_history_seconds", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_history_seconds", "rreturn.ui.opt.scrub_history_seconds.desc", 30, 1200, 30, SliderUnit::Sec),
+    opt_s("scrub_disk_limit_mb", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_disk_limit_mb", "rreturn.ui.opt.scrub_disk_limit_mb.desc", 256, 32768, 256, SliderUnit::SizeMB),
     opt_s("scrub_wheel_sensitivity", UiTab::Scrub, UiGroup::ScrubGeneral, "rreturn.ui.opt.scrub_wheel_sensitivity", "rreturn.ui.opt.scrub_wheel_sensitivity.desc", 5, 40, 1, SliderUnit::TenthsX),
     opt_b("scrub.blocks", UiTab::Scrub, UiGroup::ScrubWorld, POLICY_SPECS[0].1, POLICY_SPECS[0].2),
     opt_b("scrub.biomes", UiTab::Scrub, UiGroup::ScrubWorld, POLICY_SPECS[1].1, POLICY_SPECS[1].2),
@@ -399,6 +401,7 @@ pub fn read_slider_setting(st: &RReturnState, id: &str) -> i32 {
         "anchor_rotation_sec" => st.anchor.rotation_seconds,
         "rollback_cooldown_sec" => st.anchor.rollback_cooldown_seconds,
         "scrub_history_seconds" => st.scrub_history_seconds,
+        "scrub_disk_limit_mb" => st.scrub_disk_limit_mb,
         "scrub_wheel_sensitivity" => st.scrub_wheel_sensitivity,
         _ => 0,
     }
@@ -427,6 +430,10 @@ pub fn write_slider_setting(st: &mut RReturnState, id: &str, val: i32) {
             st.last_rollback_tick = None;
         }
         "scrub_history_seconds" => st.scrub_history_seconds = val.clamp(30, 1200),
+        "scrub_disk_limit_mb" => {
+            clear_scrub_disk_limit_kb_override();
+            st.scrub_disk_limit_mb = val.clamp(256, 32768);
+        }
         "scrub_wheel_sensitivity" => st.scrub_wheel_sensitivity = val.clamp(5, 40),
         _ => {}
     }
@@ -438,6 +445,15 @@ pub fn format_slider_value(val: i32, unit: SliderUnit) -> String {
         SliderUnit::Sec => format!("{} {}", val, tr("rreturn.ui.sec_unit")),
         SliderUnit::Pct => format!("{}{}", val, tr("rreturn.ui.pct_unit")),
         SliderUnit::TenthsX => format!("{:.1}x", val as f32 / 10.0),
+        SliderUnit::SizeMB => {
+            if val >= 1024 && val % 1024 == 0 {
+                format!("{} {}", val / 1024, tr("rreturn.ui.gb_unit"))
+            } else if val >= 1024 {
+                format!("{:.1} {}", val as f32 / 1024.0, tr("rreturn.ui.gb_unit"))
+            } else {
+                format!("{} {}", val, tr("rreturn.ui.mb_unit"))
+            }
+        }
     }
 }
 

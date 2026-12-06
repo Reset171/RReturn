@@ -1,6 +1,7 @@
 use super::super::Dim;
 use super::disk_schema::*;
 use super::potions_ext::{DiskPotionVictim, DiskThrownPotion};
+use super::rrbin::{rrbin_bytes, rrbin_opt_bytes, rrbin_vec_opt_bytes};
 use super::snapshots::*;
 use std::collections::{BTreeMap, HashMap};
 
@@ -9,9 +10,18 @@ pub const SCRUB_DISK_CLIENT_MAGIC: [u8; 4] = *b"RRCG";
 pub const SCRUB_DISK_SERVER_MAGIC: [u8; 4] = *b"RRSG";
 pub const SCRUB_DISK_POOL_MAGIC: [u8; 4] = *b"RRSP";
 pub const SCRUB_DISK_UNLOADED_MAGIC: [u8; 4] = *b"RRSU";
-pub const SCRUB_DISK_FORMAT_VER: u16 = 2;
+pub const SCRUB_DISK_FORMAT_VER: u16 = 3;
+pub const SCRUB_DISK_CODEC_NONE: u8 = 0;
+pub const SCRUB_DISK_CODEC_LZ4: u8 = 1;
+pub const SCRUB_DISK_CODEC_ZLIB: u8 = 2;
 pub const SCRUB_DISK_MAX_BLOB: usize = 512 * 1024 * 1024;
 pub const DEFAULT_SCRUB_DISK_LIMIT_MB: i32 = 4096;
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct DiskOptBytes(#[serde(with = "rrbin_opt_bytes")] pub Option<Vec<u8>>);
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct DiskOptItemVec(#[serde(with = "rrbin_vec_opt_bytes")] pub Vec<Option<Vec<u8>>>);
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct DiskClientSegMeta {
@@ -60,22 +70,30 @@ pub struct DiskScrubIndex {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum DiskLightData {
     Uniform(u8),
-    Sky(Vec<u8>, u8),
-    Block(Vec<u8>, u8),
-    Full(Vec<u8>),
+    Sky(#[serde(with = "rrbin_bytes")] Vec<u8>, u8),
+    Block(#[serde(with = "rrbin_bytes")] Vec<u8>, u8),
+    Full(#[serde(with = "rrbin_bytes")] Vec<u8>),
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum DiskBlocksData {
     Uniform(u32),
-    Paletted { palette: Vec<u32>, data: Vec<u8> },
+    Paletted {
+        palette: Vec<u32>,
+        #[serde(with = "rrbin_bytes")]
+        data: Vec<u8>,
+    },
     Array(Vec<u32>),
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum DiskBiomesData {
     Uniform(u32),
-    Paletted { palette: Vec<u32>, data: Vec<u8> },
+    Paletted {
+        palette: Vec<u32>,
+        #[serde(with = "rrbin_bytes")]
+        data: Vec<u8>,
+    },
     Array(Vec<u32>),
 }
 
@@ -277,11 +295,12 @@ pub struct DiskBoltEntry {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum DiskTakenVisual {
-    Item(Vec<u8>, DiskItemRtEntry),
-    Orb(Vec<u8>, u32),
-    Arrow(String, Vec<u8>, DiskProjectileEntry),
+    Item(#[serde(with = "rrbin_bytes")] Vec<u8>, DiskItemRtEntry),
+    Orb(#[serde(with = "rrbin_bytes")] Vec<u8>, u32),
+    Arrow(String, #[serde(with = "rrbin_bytes")] Vec<u8>, DiskProjectileEntry),
     Trident {
         id: u32,
+        #[serde(with = "rrbin_bytes")]
         nbt: Vec<u8>,
         position: [f64; 3],
         yaw: f32,
@@ -310,6 +329,7 @@ pub struct DiskVisualFx {
     pub o_nausea: f32,
     pub spinning_time: f32,
     pub spinning_speed: f32,
+    #[serde(with = "rrbin_opt_bytes")]
     pub activation_item: Option<Vec<u8>>,
     pub title_text: Option<String>,
     pub subtitle_text: Option<String>,
@@ -370,20 +390,21 @@ pub struct DiskClientFrame {
     pub dim: String,
     pub day_time: i64,
     pub weather: DiskWeather,
-    pub border_nbt: Vec<u8>,
-    pub boss_overlay: DiskBossOverlay,
+    #[serde(with = "rrbin_opt_bytes")]
+    pub border_nbt: Option<Vec<u8>>,
+    pub boss_overlay: Option<DiskBossOverlay>,
     pub sculk_darkness: (f32, f32),
     pub flash: u32,
-    pub be_anims: DiskBeAnims,
+    pub be_anims: Option<DiskBeAnims>,
     pub spawner_spins: Vec<([i32; 3], f64, f64, i32)>,
     pub moving_pistons: Vec<DiskMovingPistonAnim>,
     pub player_pos: [f64; 3],
     pub player_yaw: f32,
     pub player_pitch: f32,
     pub player_selected: usize,
-    pub player_inventory: Vec<Option<Vec<u8>>>,
-    pub player_armor: Vec<Option<Vec<u8>>>,
-    pub player_offhand: Option<Vec<u8>>,
+    pub player_inventory: Option<DiskOptItemVec>,
+    pub player_armor: Option<DiskOptItemVec>,
+    pub player_offhand: Option<DiskOptBytes>,
     pub player_using: Option<(usize, u32)>,
     pub player_use_duration: i32,
     pub player_health: f32,
@@ -410,14 +431,14 @@ pub struct DiskClientFrame {
     pub tridents: Vec<DiskEntityPose>,
     pub rockets: Vec<DiskEntityPose>,
     pub crystals: Vec<DiskEntityPose>,
-    pub paintings_nbt: Vec<(u32, Vec<u8>, [i32; 3], u8, String, i32, i32, u32)>,
-    pub item_frames_nbt: Vec<(u32, [i32; 3], u8, bool, Option<Vec<u8>>, i8, f32)>,
-    pub armor_stands_nbt: Vec<(u32, Vec<u8>, [f64; 3], f32, f32)>,
-    pub cushions_nbt: Vec<(u32, [f64; 3], [i32; 3], f32, u8)>,
-    pub others: Vec<DiskOtherEntityEntry>,
+    pub paintings_nbt: Option<Vec<(u32, Vec<u8>, [i32; 3], u8, String, i32, i32, u32)>>,
+    pub item_frames_nbt: Option<Vec<(u32, [i32; 3], u8, bool, Option<Vec<u8>>, i8, f32)>>,
+    pub armor_stands_nbt: Option<Vec<(u32, Vec<u8>, [f64; 3], f32, f32)>>,
+    pub cushions_nbt: Option<Vec<(u32, [f64; 3], [i32; 3], f32, u8)>>,
+    pub others: Option<Vec<DiskOtherEntityEntry>>,
     pub dragon: Option<(u32, Vec<u8>)>,
-    pub breath_clouds: Vec<DiskBreathEntry>,
-    pub fangs: Vec<DiskFangsEntry>,
+    pub breath_clouds: Option<Vec<DiskBreathEntry>>,
+    pub fangs: Option<Vec<DiskFangsEntry>>,
     pub thrown_potions: Vec<(u32, [f64; 3], [f64; 3], u32)>,
     pub hook: Option<(u32, [f64; 3], [f64; 3], i32, bool)>,
     pub break_progress: Vec<(i32, [i32; 3], u8)>,
@@ -431,17 +452,17 @@ pub struct DiskClientFrame {
     pub player_sprinting: bool,
     pub player_hurt_time: i32,
     pub player_hurt_dir: f32,
-    pub carried: Option<Vec<u8>>,
+    pub carried: Option<DiskOptBytes>,
     pub inv_drag: Option<(i32, Vec<usize>)>,
-    pub craft_grid: Vec<Option<Vec<u8>>>,
-    pub ender_items: Vec<Option<Vec<u8>>>,
-    pub visible_hands: Vec<(usize, Option<Vec<u8>>)>,
+    pub craft_grid: Option<DiskOptItemVec>,
+    pub ender_items: Option<DiskOptItemVec>,
+    pub visible_hands: Option<Vec<(usize, Option<Vec<u8>>)>>,
     pub hands_replaced: [bool; 2],
     pub cursor_pos: [f32; 2],
     pub pointer_captured: bool,
-    pub ui: DiskUiSnapshot,
-    pub open_container_bes: Option<Vec<([i32; 3], String, Vec<u8>)>>,
-    pub visual_fx: DiskVisualFx,
+    pub ui: Option<DiskUiSnapshot>,
+    pub open_container_bes: Option<Option<Vec<([i32; 3], String, Vec<u8>)>>>,
+    pub visual_fx: Option<DiskVisualFx>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -451,12 +472,14 @@ pub struct DiskOtherEntityEntry {
     pub pos: [f64; 3],
     pub yaw: f32,
     pub pitch: f32,
+    #[serde(with = "rrbin_opt_bytes")]
     pub raw_nbt: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DiskBreathEntry {
     pub id: u32,
+    #[serde(with = "rrbin_bytes")]
     pub nbt: Vec<u8>,
     pub at: [f64; 3],
     pub motion: [f64; 3],
@@ -468,7 +491,7 @@ pub struct DiskBreathEntry {
     pub victims: Vec<DiskPotionVictim>,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct DiskHandContinuity {
     pub swing_current: Option<(u8, u8, i32, i32)>,
     pub swing_ticks: i32,
@@ -494,6 +517,7 @@ pub struct DiskHandContinuity {
     pub use_duration: i32,
     pub use_delay: u32,
     pub use_start_ticks_set: bool,
+    #[serde(with = "rrbin_opt_bytes")]
     pub use_start_item: Option<Vec<u8>>,
     pub avatar: ([f32; 4], [f64; 3], [f64; 3]),
     pub player_ground: Option<(bool, bool, bool, Option<[i32; 3]>)>,
@@ -504,7 +528,7 @@ pub struct DiskHandContinuity {
 pub struct DiskClientContinuityTick {
     pub game_time: i64,
     pub dim: String,
-    pub hand: DiskHandContinuity,
+    pub hand: Option<DiskHandContinuity>,
     pub remote_mining: Option<(Option<([i32; 3], u8, f32)>, Option<Vec<u8>>, bool, u32)>,
 }
 
@@ -529,6 +553,7 @@ pub struct DiskMobProfile {
 pub struct DiskMobFull {
     pub id: u32,
     pub kind_id: String,
+    #[serde(with = "rrbin_bytes")]
     pub nbt: Vec<u8>,
     pub rt: DiskMobRtEntry,
     pub yaw: f32,
@@ -566,11 +591,12 @@ pub struct DiskParticleTemplate {
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct DiskClientPools {
+    pub section_pool: Vec<DiskSectionData>,
     pub mob_templates: Vec<Option<DiskMobFull>>,
     pub mob_template_ticks: Vec<(i64, i64)>,
     pub particle_templates: Vec<Option<DiskParticleTemplate>>,
-    pub unloaded_chunks: Vec<(String, i32, i32, i64, DiskChunkData)>,
-    pub dim_snapshots: Vec<(String, i64, Vec<DiskChunkData>)>,
+    pub unloaded_chunks: Vec<(String, i32, i32, i64, DiskPooledChunk)>,
+    pub dim_snapshots: Vec<(String, i64, Vec<DiskPooledChunk>)>,
     pub dim_visuals: Vec<DiskDimVisualEntry>,
     pub checkpoint_markers: Vec<i64>,
     pub dim_markers: Vec<(i64, String)>,
@@ -639,6 +665,7 @@ pub struct DiskBoatServer {
     pub fall_distance: f64,
     pub stuck: [f64; 3],
     pub chest: bool,
+    #[serde(with = "rrbin_vec_opt_bytes")]
     pub items: Vec<Option<Vec<u8>>>,
     pub age: i32,
 }
@@ -647,6 +674,7 @@ pub struct DiskBoatServer {
 pub struct DiskCartServer {
     pub id: u32,
     pub kind: String,
+    #[serde(with = "rrbin_bytes")]
     pub nbt: Vec<u8>,
     pub pos: [f64; 3],
     pub previous: [f64; 3],
@@ -706,6 +734,7 @@ pub struct DiskProjectileServer {
     pub id: u32,
     pub kind_tag: u8,
     pub kind_id: String,
+    #[serde(with = "rrbin_bytes")]
     pub nbt: Vec<u8>,
     pub pos: [f64; 3],
     pub previous: [f64; 3],
@@ -748,17 +777,26 @@ pub struct DiskCowGuest {
     pub spawn: Option<[f64; 3]>,
     pub respawn_elsewhere: Option<(String, [i32; 3], f32, f32, bool)>,
     pub last_death: Option<(String, [i32; 3])>,
+    #[serde(with = "rrbin_vec_opt_bytes")]
     pub craft_grid: Vec<Option<Vec<u8>>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub craft_result: Option<Vec<u8>>,
     pub effects_tick_count: i32,
     pub effects_changes: u32,
+    #[serde(with = "rrbin_vec_opt_bytes")]
     pub inventory: Vec<Option<Vec<u8>>>,
+    #[serde(with = "rrbin_vec_opt_bytes")]
     pub armor: Vec<Option<Vec<u8>>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub offhand: Option<Vec<u8>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub carried: Option<Vec<u8>>,
+    #[serde(with = "rrbin_vec_opt_bytes")]
     pub ender_items: Vec<Option<Vec<u8>>>,
     pub selected: usize,
+    #[serde(with = "rrbin_bytes")]
     pub attachments_nbt: Vec<u8>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub saved_nbt: Option<Vec<u8>>,
     pub stats: BTreeMap<String, BTreeMap<String, i32>>,
     pub recipe_book: (bool, bool, bool, bool, bool, bool, bool, bool, Vec<String>, Vec<String>),
@@ -773,8 +811,10 @@ pub struct DiskCowLevel {
     pub be_asleep: Option<Vec<[i32; 3]>>,
     pub block_names: Option<Vec<([i32; 3], Vec<u8>)>>,
     pub be_attachments: Option<Vec<([i32; 3], Vec<u8>)>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub world_attachments_nbt: Option<Vec<u8>>,
     pub chest_openers: Option<Vec<([i32; 3], i32, u64)>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub border_nbt: Option<Vec<u8>>,
     pub shulker_anims: Vec<([i32; 3], i32, u8, f32, f32)>,
     pub gateway_anims: Vec<([i32; 3], i64, i32)>,
@@ -820,6 +860,7 @@ pub struct DiskCowLevel {
     pub persist_uuid_changes: Vec<(u32, Option<[i32; 4]>)>,
     pub persist_raw_changes: Vec<(u32, Option<Vec<u8>>)>,
     pub persist_passenger_slots: Option<Vec<(u32, Vec<(bool, u32, Option<Vec<u8>>)>)>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub raids_nbt: Option<Vec<u8>>,
     pub raid_runtime: Option<DiskRaidRuntime>,
     pub last_hurt_by_player: Option<Vec<(u32, u128)>>,
@@ -835,13 +876,20 @@ pub struct DiskServerTick {
     pub day_time: i64,
     pub weather: DiskWeather,
     pub health_rules: DiskHealthRules,
+    #[serde(with = "rrbin_opt_bytes")]
     pub rules_nbt: Option<Vec<u8>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub border_nbt: Option<Vec<u8>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub bossbars_nbt: Option<Vec<u8>>,
+    #[serde(with = "rrbin_bytes")]
     pub sculk_tracker_nbt: Vec<u8>,
     pub sculk_darkness: (f32, f32),
+    #[serde(with = "rrbin_opt_bytes")]
     pub fight_tag: Option<Vec<u8>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub trader_tag: Option<Vec<u8>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub rand_sequences_nbt: Option<Vec<u8>>,
     pub difficulty: u8,
     pub difficulty_locked: bool,
@@ -862,6 +910,7 @@ pub struct DiskServerTick {
     pub trader_tick_delay: i32,
     pub trader_dirty: bool,
     pub village_siege: DiskVillageSiege,
+    #[serde(with = "rrbin_opt_bytes")]
     pub player_extra: Option<Vec<u8>>,
     pub shoulder_time: Vec<([i32; 4], i64)>,
     pub fangs: Option<Vec<DiskFangsEntry>>,
@@ -874,9 +923,11 @@ pub struct DiskServerTick {
     pub lead_killers: Option<Vec<(u32, u128, String)>>,
     pub lid_openers: Option<Vec<([i32; 3], i32)>>,
     pub entity_attachments: Option<Vec<(u32, Vec<u8>)>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub player_attachments: Option<Vec<u8>>,
     pub guest_attachments: Option<Vec<(u128, Vec<u8>)>>,
     pub scheduled_events: Option<Vec<(String, i64, u64)>>,
+    #[serde(with = "rrbin_opt_bytes")]
     pub scoreboard_nbt: Option<Vec<u8>>,
     pub command_storage: Option<Vec<(String, Vec<u8>)>>,
     pub stopwatches_elapsed: Option<BTreeMap<String, i64>>,
@@ -943,7 +994,7 @@ pub struct DiskUnloadedEntry {
     pub cx: i32,
     pub cz: i32,
     pub tick: i64,
-    pub chunk: DiskChunkData,
+    pub chunk: DiskPooledChunk,
     pub block_entities: Vec<([i32; 3], String, Vec<u8>)>,
     pub block_names: Vec<([i32; 3], Vec<u8>)>,
     pub entities: DiskEntitiesBundle,
@@ -951,8 +1002,9 @@ pub struct DiskUnloadedEntry {
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct DiskServerUnloadedPayload {
+    pub section_pool: Vec<DiskSectionData>,
     pub baselines: Vec<DiskUnloadedEntry>,
-    pub last_seen: Vec<(String, i32, i32, DiskChunkData)>,
+    pub last_seen: Vec<(String, i32, i32, Option<DiskPooledChunk>)>,
     pub last_modified_tick: Vec<(String, i32, i32, i64)>,
     pub history: Vec<DiskUnloadedEntry>,
     pub unloaded_set: Vec<(String, i32, i32)>,

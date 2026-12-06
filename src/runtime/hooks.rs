@@ -537,7 +537,6 @@ pub fn handle_server_started(game: &mut Game<'_>) {
         scrub_disk_open_world(&game.world_root, srv_seed, srv_time);
         with_scrub_ring_mut(|r| {
             r.sync_disk_client_world(game);
-            r.hydrate_pending_particles_if_needed(game);
         });
         if let Some(ref srv) = game.integrated {
             srv.call(|s| {

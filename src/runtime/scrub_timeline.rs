@@ -18,8 +18,9 @@ use super::scrub_disk_pools_codec::{
 use super::scrub_disk_store::{
     SCRUB_DISK_CLIENT_MIN_TICK, SCRUB_DISK_INDEX_REV, SCRUB_DISK_WORLD_GEN,
     scrub_disk_get_client_blocks, scrub_disk_get_client_decoded, scrub_disk_is_open,
-    scrub_disk_list_client_segs, scrub_disk_load_client_pools, scrub_disk_save_client_pools,
-    scrub_disk_spill_client_segment, scrub_disk_truncate_after,
+    scrub_disk_list_client_segs, scrub_disk_load_client_pools, scrub_disk_prefetch_client,
+    scrub_disk_save_client_pools, scrub_disk_spill_client_segment, scrub_disk_truncate_after,
+    scrub_disk_warm_client_blocks,
 };
 use super::scrub_disk_types::{
     DiskClientContinuityTick, DiskClientFrame, DiskClientSegBlocks, DiskClientSegFull,
@@ -1145,26 +1146,29 @@ impl ScrubHistoryRing {
         }
     }
 
-    fn spill_frames_batch(&mut self, game: &Game<'_>, max_count: usize) -> bool {
+    fn spill_frames_batch(&mut self, game: &Game<'_>, max_count: usize, save_pools: bool) -> bool {
         if !scrub_disk_is_open() || max_count == 0 {
             return false;
         }
         let mut block_ticks: Vec<DiskClientTickBlocks> = Vec::with_capacity(max_count);
         let mut full_frames: Vec<DiskClientFrame> = Vec::with_capacity(max_count);
+        let mut prev_frame: Option<&TickHistoryFrame> = None;
         for f in self.frames.iter().filter(|f| f.game_time > self.spilled_until_tick).take(max_count) {
-            let (b, df) = client_frame_to_disk(self, game, f);
+            let (b, df) = client_frame_to_disk(self, game, f, prev_frame);
             block_ticks.push(b);
             full_frames.push(df);
+            prev_frame = Some(f);
         }
         if full_frames.is_empty() {
             return false;
         }
         let min_t = full_frames.first().map(|f| f.game_time).unwrap_or(0);
         let max_t = full_frames.last().map(|f| f.game_time).unwrap_or(min_t);
-        let cont: Vec<DiskClientContinuityTick> = snapshot_hand_continuity_range(min_t, max_t)
-            .iter()
-            .map(client_cont_to_disk)
-            .collect();
+        let cont_slice = snapshot_hand_continuity_range(min_t, max_t);
+        let mut cont: Vec<DiskClientContinuityTick> = Vec::with_capacity(cont_slice.len());
+        for (i, c) in cont_slice.iter().enumerate() {
+            cont.push(client_cont_to_disk(c, (i > 0).then(|| &cont_slice[i - 1])));
+        }
         let blocks = DiskClientSegBlocks {
             min_tick: min_t,
             max_tick: max_t,
@@ -1174,9 +1178,10 @@ impl ScrubHistoryRing {
             frames: full_frames,
             continuity: cont,
         };
-        let pools = client_pools_to_disk(self, game);
         if scrub_disk_spill_client_segment(min_t, max_t, blocks, full).is_some() {
-            scrub_disk_save_client_pools(pools);
+            if save_pools {
+                scrub_disk_save_client_pools(client_pools_to_disk(self, game));
+            }
             self.spilled_until_tick = self.spilled_until_tick.max(max_t);
             self.sync_disk_segs_if_changed();
             true
@@ -1191,10 +1196,10 @@ impl ScrubHistoryRing {
         }
         self.sync_disk_client_world(game);
         let mut spilled_any = false;
-        while self.spill_frames_batch(game, RRTL_SEGMENT_TICKS) {
+        while self.spill_frames_batch(game, RRTL_SEGMENT_TICKS, false) {
             spilled_any = true;
         }
-        if !spilled_any && !self.disk_client_segs.is_empty() {
+        if spilled_any || !self.disk_client_segs.is_empty() {
             scrub_disk_save_client_pools(client_pools_to_disk(self, game));
         }
     }
@@ -1666,7 +1671,7 @@ impl ScrubHistoryRing {
             && self.frames.front().is_some_and(|f| f.game_time > self.spilled_until_tick)
         {
             let batch = RRTL_SEGMENT_TICKS.min((max_ticks / 2).max(60));
-            let _ = self.spill_frames_batch(game, batch);
+            let _ = self.spill_frames_batch(game, batch, true);
         }
         let mut evicted_any = false;
         while self.frames.len() >= max_ticks {
@@ -2360,6 +2365,9 @@ impl ScrubHistoryRing {
         let t_poses = t_poses_0.elapsed();
 
         let t_part_0 = std::time::Instant::now();
+        if !self.pending_disk_particles.is_empty() && game.particles.live().next().is_some() {
+            self.hydrate_pending_particles_if_needed(game);
+        }
         let particle_states = self.track_live_particles(game);
         let live_particle_count = particle_states.len();
         let elder_guardians = game.particles.elder_guardians().to_vec();
@@ -2440,7 +2448,7 @@ impl ScrubHistoryRing {
             && self.frames.front().is_some_and(|f| f.game_time > self.spilled_until_tick)
         {
             let batch = RRTL_SEGMENT_TICKS.min((max_ticks / 2).max(60));
-            let _ = self.spill_frames_batch(game, batch);
+            let _ = self.spill_frames_batch(game, batch, true);
         }
         let mut evicted_any = false;
         while self.frames.len() >= max_ticks {
@@ -2844,14 +2852,20 @@ impl ScrubHistoryRing {
         }
         let disk_max_allowed = from_tick_inclusive.min(ram_first.saturating_sub(1));
         if to_tick_exclusive < disk_max_allowed {
-            for seg in self.disk_client_segs.iter().rev() {
-                if !seg.has_world_deltas {
-                    continue;
-                }
-                if seg.max_tick <= to_tick_exclusive || seg.min_tick > disk_max_allowed {
-                    continue;
-                }
-                if let Some(blocks) = scrub_disk_get_client_blocks(seg.seg_id) {
+            let warm_ids: Vec<u64> = self
+                .disk_client_segs
+                .iter()
+                .rev()
+                .filter(|seg| {
+                    seg.has_world_deltas
+                        && seg.max_tick > to_tick_exclusive
+                        && seg.min_tick <= disk_max_allowed
+                })
+                .map(|seg| seg.seg_id)
+                .collect();
+            scrub_disk_warm_client_blocks(&warm_ids);
+            for sid in warm_ids {
+                if let Some(blocks) = scrub_disk_get_client_blocks(sid) {
                     for tb in blocks.ticks.iter().rev() {
                         if tb.game_time <= to_tick_exclusive {
                             break;
@@ -2895,14 +2909,19 @@ impl ScrubHistoryRing {
         let ram_first = self.frames.front().map(|fr| fr.game_time).unwrap_or(i64::MAX);
         if from_tick_exclusive < ram_first.saturating_sub(1) {
             let disk_max_allowed = to_tick_inclusive.min(ram_first.saturating_sub(1));
-            for seg in &self.disk_client_segs {
-                if !seg.has_world_deltas {
-                    continue;
-                }
-                if seg.max_tick <= from_tick_exclusive || seg.min_tick > disk_max_allowed {
-                    continue;
-                }
-                if let Some(blocks) = scrub_disk_get_client_blocks(seg.seg_id) {
+            let warm_ids: Vec<u64> = self
+                .disk_client_segs
+                .iter()
+                .filter(|seg| {
+                    seg.has_world_deltas
+                        && seg.max_tick > from_tick_exclusive
+                        && seg.min_tick <= disk_max_allowed
+                })
+                .map(|seg| seg.seg_id)
+                .collect();
+            scrub_disk_warm_client_blocks(&warm_ids);
+            for sid in warm_ids {
+                if let Some(blocks) = scrub_disk_get_client_blocks(sid) {
                     for tb in &blocks.ticks {
                         if tb.game_time > disk_max_allowed {
                             break;
@@ -3012,11 +3031,10 @@ impl ScrubHistoryRing {
     ) -> Option<R> {
         let ram_first = self.frames.front().map(|fr| fr.game_time);
         let disk_limit = ram_first.unwrap_or(i64::MAX);
-        let disk_segs: Vec<&DiskClientSegMeta> = self
+        let disk_count = self
             .disk_client_segs
-            .iter()
-            .filter(|s| s.min_tick < disk_limit)
-            .collect();
+            .partition_point(|s| s.min_tick < disk_limit);
+        let disk_segs = &self.disk_client_segs[..disk_count];
 
         if disk_segs.is_empty() {
             let (p, l, r, n, a) = self.find_frame_window(target_time)?;
@@ -3028,6 +3046,11 @@ impl ScrubHistoryRing {
             && target_tick >= rf
             && !self.frames.is_empty()
         {
+            if let Some(last_disk) = disk_segs.last()
+                && target_tick - rf <= 160
+            {
+                scrub_disk_prefetch_client(&[last_disk.seg_id]);
+            }
             if self.frames.len() == 1 {
                 let single = &self.frames[0];
                 let prev_seg = disk_segs
@@ -3107,9 +3130,21 @@ impl ScrubHistoryRing {
         }
 
         let seg_pos = disk_segs
-            .iter()
-            .rposition(|s| s.min_tick <= target_tick)
-            .unwrap_or(0);
+            .partition_point(|s| s.min_tick <= target_tick)
+            .saturating_sub(1);
+        let mut pf_ids = [0u64; 2];
+        let mut pf_len = 0usize;
+        if seg_pos > 0 {
+            pf_ids[pf_len] = disk_segs[seg_pos - 1].seg_id;
+            pf_len += 1;
+        }
+        if seg_pos + 1 < disk_segs.len() {
+            pf_ids[pf_len] = disk_segs[seg_pos + 1].seg_id;
+            pf_len += 1;
+        }
+        if pf_len > 0 {
+            scrub_disk_prefetch_client(&pf_ids[..pf_len]);
+        }
         let Some(cur_seg) = scrub_disk_get_client_decoded(disk_segs[seg_pos].seg_id) else {
             let (p, l, r, n, a) = self.find_frame_window(target_time)?;
             return f(p, l, r, n, a);

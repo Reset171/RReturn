@@ -95,7 +95,8 @@ def print_rollback_breakdown(rb, cli, le2e, wall_ns, label):
         f"  +-- Client [swapped={cli.get('chunks_swapped', 0)}/{cli.get('chunks_total', 0)}, "
         f"dirty_sec={cli.get('sections_dirtied', 0)}, delta_cursor={cli.get('used_delta_cursor', False)}]: "
         f"reset={fmt_ns(cli.get('reset_ns', 0))}, lookup={fmt_ns(cli.get('lookup_ns', 0))}, "
-        f"scan_swap={fmt_ns(cli.get('scan_swap_ns', 0))}, ui={fmt_ns(cli.get('ui_ns', 0))}"
+        f"scan_swap={fmt_ns(cli.get('scan_swap_ns', 0))}, poll_remote={fmt_ns(cli.get('poll_remote_ns', 0))}, "
+        f"ui={fmt_ns(cli.get('ui_ns', 0))}"
     )
 
 
@@ -144,6 +145,7 @@ def bench_100k_blocks(h):
     h.tp(3000.5, 65, 3000.5)
     h.wait(8)
     wait_streaming_idle(h)
+    h.wait(6)
 
     h.rreturn("set")
     h.wait(2)
@@ -178,6 +180,7 @@ def bench_200_mobs(h):
     h.command("kill @e[type=!player,distance=..64]")
     h.wait(8)
     wait_streaming_idle(h)
+    h.wait(6)
 
     h.rreturn("set")
     h.wait(2)
@@ -217,6 +220,7 @@ def bench_tnt_explosion(h):
     h.command("fill 4995 64 4995 5005 64 5005 minecraft:stone")
     h.wait(4)
     wait_streaming_idle(h)
+    h.wait(6)
 
     h.rreturn("set")
     h.wait(2)
@@ -249,6 +253,7 @@ def bench_rapid_and_cold(h):
     h.tp(0.5, 65, 0.5)
     h.wait(6)
     wait_streaming_idle(h)
+    h.wait(6)
     h.rreturn("set")
     h.wait(2)
 
@@ -260,6 +265,7 @@ def bench_rapid_and_cold(h):
     rf_server_ns = []
     rf_client_ns = []
     rf_wall_ns = []
+    last_rf_cli = {}
     for _ in range(10):
         h.command("setblock 0 66 0 minecraft:gold_block")
         t0 = time.perf_counter_ns()
@@ -267,7 +273,8 @@ def bench_rapid_and_cold(h):
         rf_wall_ns.append(time.perf_counter_ns() - t0)
         bj = h.rreturn("bench --json")
         rf_server_ns.append((bj.get("last_benchmark") or {}).get("total_ns", 0))
-        rf_client_ns.append((bj.get("last_client_rollback_benchmark") or {}).get("total_ns", 0))
+        last_rf_cli = bj.get("last_client_rollback_benchmark") or {}
+        rf_client_ns.append(last_rf_cli.get("total_ns", 0))
         h.wait(1)
 
     s_srv = calc_stats_ns(rf_server_ns)
@@ -276,6 +283,14 @@ def bench_rapid_and_cold(h):
     print(f"  [Rapid-Fire 10x] Server: min={fmt_ns(s_srv['min_ns'])} | p50={fmt_ns(s_srv['p50_ns'])} | p95={fmt_ns(s_srv['p95_ns'])} | max={fmt_ns(s_srv['max_ns'])}")
     print(f"  [Rapid-Fire 10x] Client: min={fmt_ns(s_cli['min_ns'])} | p50={fmt_ns(s_cli['p50_ns'])} | p95={fmt_ns(s_cli['p95_ns'])} | max={fmt_ns(s_cli['max_ns'])}")
     print(f"  [Rapid-Fire 10x] Wall:   min={fmt_ns(s_wall['min_ns'])} | p50={fmt_ns(s_wall['p50_ns'])} | p95={fmt_ns(s_wall['p95_ns'])} | max={fmt_ns(s_wall['max_ns'])}")
+    print(
+        f"    -> Client detail: swapped={last_rf_cli.get('chunks_swapped', 0)}, "
+        f"dirty_sec={last_rf_cli.get('sections_dirtied', 0)}, "
+        f"delta_cursor={last_rf_cli.get('used_delta_cursor', False)}, "
+        f"scan_swap={fmt_ns(last_rf_cli.get('scan_swap_ns', 0))}, "
+        f"poll_remote={fmt_ns(last_rf_cli.get('poll_remote_ns', 0))}, "
+        f"ui={fmt_ns(last_rf_cli.get('ui_ns', 0))}"
+    )
 
     slot = "bench_disk_cold"
     h.tp(6000.5, 65, 6000.5)
@@ -371,6 +386,8 @@ def main():
         h.connect(timeout=45)
         h.wait_ready(timeout=60)
         h.rreturn("dev on")
+        h.command("gamerule spawn_mobs false")
+        h.command("effect give @s minecraft:resistance infinite 4 true")
 
         try:
             r_micro = bench_in_engine_micro(h, args.iters)

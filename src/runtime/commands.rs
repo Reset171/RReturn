@@ -767,6 +767,28 @@ fn command_save_slot(trimmed: &str) -> Option<&str> {
     }
 }
 
+fn command_load_slot(trimmed: &str) -> Option<&str> {
+    let mut it = trimmed.split_whitespace();
+    if it.next()? != "rreturn" {
+        return None;
+    }
+    match it.next()? {
+        "load" | "rollback" | "rewind" => {
+            let slot = it.next().unwrap_or("default");
+            is_valid_slot_name(slot).then_some(slot)
+        }
+        "slot" | "slots" if it.next() == Some("load") => {
+            let slot = it.next().unwrap_or("default");
+            is_valid_slot_name(slot).then_some(slot)
+        }
+        "trigger" if it.next() == Some("rewind") => {
+            let slot = it.next().unwrap_or("default");
+            is_valid_slot_name(slot).then_some(slot)
+        }
+        _ => None,
+    }
+}
+
 pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool) {
     let trimmed = command.trim().trim_start_matches('/');
     let Some(first) = trimmed.split_whitespace().next() else {
@@ -846,11 +868,8 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         || trimmed.starts_with("rreturn slot load ")
         || trimmed.starts_with("rreturn trigger rewind");
     let ui_save = command_save_slot(trimmed).map(|s| (s.to_owned(), capture_client_ui_snapshot(game)));
-    let is_bench_telemetry = trimmed.starts_with("rreturn bench --json")
-        || trimmed.starts_with("rreturn benchmark --json")
-        || trimmed.starts_with("rreturn bench json")
-        || trimmed.starts_with("rreturn bench run")
-        || trimmed.starts_with("rreturn benchmark run");
+    let is_bench_telemetry = is_bench_telemetry_command(trimmed);
+    let is_telemetry_output = is_telemetry_output_command(trimmed);
     let needs_level_4 = is_rollback
         || trimmed == "rreturn slot delete"
         || trimmed.starts_with("rreturn slot delete ")
@@ -862,7 +881,22 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         || trimmed.starts_with("rreturn dev ");
     let cmd_owned = trimmed.to_owned();
     let t_e2e = std::time::Instant::now();
-    let pre_cursor = ui_save.as_ref().map(|_| game.world.chunks.touch_cursor());
+    let pre_cursor = ui_save.as_ref().map(|_| {
+        (
+            game.world.chunks.touch_cursor(),
+            game.world.chunks.membership_revision(),
+        )
+    });
+    let rollback_plan = if is_rollback {
+        let expected_slot = command_load_slot(trimmed)
+            .map(str::to_owned)
+            .unwrap_or_else(|| with_state(|st| st.current_slot.clone()));
+        let preloaded_ui = get_cached_client_ui_slot(&expected_slot);
+        let local_policy = resolve_local_client_policy(game, false);
+        Some((expected_slot, preloaded_ui, local_policy))
+    } else {
+        None
+    };
     if let Some(server) = &game.integrated {
         let t_ipc = std::time::Instant::now();
         let call_res = server.call(move |srv| {
@@ -873,12 +907,30 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                 has_cheat_permission(srv, None)
             };
             if !permitted {
-                return (false, root, vec![tr("command.rreturn.no_permission")]);
+                return (
+                    false,
+                    root,
+                    vec![tr("command.rreturn.no_permission")],
+                    false,
+                    String::new(),
+                    None,
+                );
             }
-            (true, root, execute_rreturn_command(srv, None, &cmd_owned))
+            let epoch_before = get_rollback_epoch();
+            let lines = execute_rreturn_command(srv, None, &cmd_owned);
+            let did_rollback = is_rollback && get_rollback_epoch() != epoch_before;
+            if let Some((expected_slot, preloaded_ui, local_policy)) = rollback_plan
+                && did_rollback
+            {
+                let preopened =
+                    preopen_client_ui_on_server(srv, &expected_slot, preloaded_ui, &local_policy);
+                (true, root, lines, true, expected_slot, Some(preopened))
+            } else {
+                (true, root, lines, false, String::new(), None)
+            }
         });
         let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        if let Some((allowed, srv_root, lines)) = call_res {
+        if let Some((allowed, srv_root, lines, did_rollback, actual_slot, preopened)) = call_res {
             set_active_ui_world_root(&srv_root);
             if allowed {
                 if let Some((slot_name, ui_snap)) = ui_save
@@ -916,12 +968,17 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     });
                     server.post(|srv| dispatch_pending_disk_persists(srv));
                 }
-                if is_rollback {
+                if did_rollback {
                     let t_cli = std::time::Instant::now();
                     close_client_container_local(game);
                     game.screen = super::super::Screen::Playing;
-                    let slot = with_state(|st| st.current_slot.clone());
-                    apply_client_rollback_with_ui(game, &slot, true);
+                    apply_client_rollback_with_ui_preopened(
+                        game,
+                        &actual_slot,
+                        true,
+                        true,
+                        preopened,
+                    );
                     let client_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                     let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                     with_state_mut(|st| {
@@ -937,7 +994,7 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                 }
             }
             for line in lines {
-                if is_bench_telemetry {
+                if is_telemetry_output {
                     mark_telemetry_chat_text(&line);
                 }
                 if is_dev_cmd || is_bench_telemetry {
@@ -983,7 +1040,7 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
             apply_client_rollback_with_ui(game, &slot, true);
         }
         for line in lines {
-            if is_bench_telemetry {
+            if is_telemetry_output {
                 mark_telemetry_chat_text(&line);
             }
             if is_dev_cmd || is_bench_telemetry {
@@ -995,6 +1052,30 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
     }
 }
 
+fn is_bench_telemetry_command(trimmed: &str) -> bool {
+    trimmed.starts_with("rreturn bench --json")
+        || trimmed.starts_with("rreturn benchmark --json")
+        || trimmed.starts_with("rreturn bench json")
+        || trimmed.starts_with("rreturn bench run")
+        || trimmed.starts_with("rreturn benchmark run")
+}
+
+fn is_telemetry_output_command(trimmed: &str) -> bool {
+    is_bench_telemetry_command(trimmed)
+        || trimmed == "rreturn json"
+        || trimmed.starts_with("rreturn json ")
+        || trimmed == "rreturn status --json"
+        || trimmed == "rreturn status json"
+        || trimmed == "rreturn metrics"
+        || trimmed.starts_with("rreturn metrics ")
+        || trimmed == "rreturn perf json"
+        || trimmed == "rreturn perf --json"
+        || matches!(
+            trimmed,
+            "rreturn slots" | "rreturn slot" | "rreturn slots list" | "rreturn slot list"
+        )
+}
+
 pub fn intercept_owner_console_command(
     game: &mut Game<'_>,
     command: &str,
@@ -1004,8 +1085,17 @@ pub fn intercept_owner_console_command(
         return ControlFlow::Continue(());
     }
     let owner = game.serving.as_ref().map(|s| s.owner);
+    let epoch_before = get_rollback_epoch();
     let lines = execute_rreturn_command(game, owner, trimmed);
+    let epoch_after = get_rollback_epoch();
+    if epoch_after != epoch_before && game.serving() {
+        let slot = with_state(|st| st.current_slot.clone());
+        let owner_policy = resolve_local_client_policy(game, false);
+        let pre = preopen_client_ui_on_server(game, &slot, None, &owner_policy);
+        store_pending_preopened_ui(epoch_after, slot, pre);
+    }
     let is_dev_cmd = trimmed.starts_with("rreturn dev");
+    let is_telemetry_output = is_telemetry_output_command(trimmed);
     let should_send = with_state(|st| st.dev_mode) || is_dev_cmd;
     if let Some(host) = &game.lan
         && let Some(owner_uuid) = owner
@@ -1013,6 +1103,9 @@ pub fn intercept_owner_console_command(
     {
         if should_send {
             for line in &lines {
+                if is_telemetry_output {
+                    mark_telemetry_chat_text(line);
+                }
                 g.send(&C::SystemChat(play::SystemChat {
                     content: literal(line),
                     overlay: false,

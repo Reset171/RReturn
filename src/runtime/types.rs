@@ -285,6 +285,7 @@ pub struct ClientRollbackBenchmark {
     pub reset_ns: u64,
     pub lookup_ns: u64,
     pub scan_swap_ns: u64,
+    pub poll_remote_ns: u64,
     pub ui_ns: u64,
     pub chunks_total: usize,
     pub chunks_swapped: usize,

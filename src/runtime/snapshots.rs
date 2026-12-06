@@ -1307,21 +1307,25 @@ pub fn set_client_slot_snapshot(slot: &str, snap: Arc<ClientBlockSnapshot>) {
     }
 }
 
+static CLIENT_CURSOR_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 std::thread_local! {
-    static CLIENT_F6_CURSOR: RefCell<HashMap<String, (Dim, (u64, u64))>> = RefCell::new(HashMap::new());
+    static CLIENT_F6_CURSOR: RefCell<HashMap<String, (u64, Dim, ((u64, u64), u64))>> = RefCell::new(HashMap::new());
 }
 
-pub fn record_client_slot_cursor(slot: &str, dim: Dim, cursor: (u64, u64)) {
+pub fn record_client_slot_cursor(slot: &str, dim: Dim, cursor: ((u64, u64), u64)) {
+    let epoch_gen = CLIENT_CURSOR_GENERATION.load(Ordering::Acquire);
     CLIENT_F6_CURSOR.with(|c| {
-        c.borrow_mut().insert(slot.to_owned(), (dim, cursor));
+        c.borrow_mut().insert(slot.to_owned(), (epoch_gen, dim, cursor));
     });
 }
 
-pub fn get_client_slot_cursor(slot: &str, dim: Dim) -> Option<(u64, u64)> {
+pub fn get_client_slot_cursor(slot: &str, dim: Dim) -> Option<((u64, u64), u64)> {
+    let epoch_gen = CLIENT_CURSOR_GENERATION.load(Ordering::Acquire);
     CLIENT_F6_CURSOR.with(|c| {
         c.borrow()
             .get(slot)
-            .and_then(|&(d, cur)| (d == dim).then_some(cur))
+            .and_then(|&(g, d, cur)| (g == epoch_gen && d == dim).then_some(cur))
     })
 }
 
@@ -1359,6 +1363,7 @@ pub fn client_epoch_needs_sync() -> bool {
 }
 
 pub fn clear_client_snapshots() {
+    CLIENT_CURSOR_GENERATION.fetch_add(1, Ordering::Release);
     set_client_snapshot(None);
     if let Ok(mut lock) = client_slots_lock().write() {
         lock.clear();
@@ -1368,6 +1373,7 @@ pub fn clear_client_snapshots() {
 }
 
 pub fn delete_client_slot_snapshot(slot: &str) {
+    CLIENT_CURSOR_GENERATION.fetch_add(1, Ordering::Release);
     if slot == "default" {
         set_client_snapshot(None);
     } else if let Ok(mut lock) = client_slots_lock().write() {

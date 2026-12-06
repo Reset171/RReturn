@@ -7,6 +7,7 @@ use super::types::*;
 use super::ui_snapshot::*;
 use horizon_client::{
     chunk::Chunk,
+    chunk_map::ChunkMembershipDelta,
     fast_hash::{FxHashMap, FxHashSet},
     world::DirtySections,
 };
@@ -26,18 +27,37 @@ pub fn apply_client_rollback_with_ui_opts(
     restore_ui: bool,
     emit_log: bool,
 ) {
+    apply_client_rollback_with_ui_preopened(game, slot, restore_ui, emit_log, None);
+}
+
+pub fn apply_client_rollback_with_ui_preopened(
+    game: &mut Game<'_>,
+    slot: &str,
+    restore_ui: bool,
+    emit_log: bool,
+    preopened: Option<(Option<Arc<ClientUiSnapshot>>, Option<i32>)>,
+) {
     let t_total = std::time::Instant::now();
     let mut cli_bench = apply_client_level_rollback_inner(game, slot, None);
     if restore_ui && slot != "scrub" {
-        let t_ui = std::time::Instant::now();
-        let ui_root = resolve_ui_world_root(&game.world_root);
-        if let Some(ui_snap) = load_client_ui_slot(&ui_root, slot) {
-            let policy = resolve_local_client_policy(game, false);
-            restore_client_ui_on_rollback(game, &ui_snap, &policy);
-        }
-        let ui_ns = t_ui.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let policy = resolve_local_client_policy(game, false);
+        let (poll_ns, ui_apply_ns) = match preopened {
+            Some((Some(ui_snap), srv_gm)) => {
+                cache_client_ui_slot(slot, Arc::clone(&ui_snap));
+                restore_client_ui_on_rollback_preopened(game, &ui_snap, &policy, srv_gm)
+            }
+            _ => {
+                let ui_root = resolve_ui_world_root(&game.world_root);
+                if let Some(ui_snap) = load_client_ui_slot(&ui_root, slot) {
+                    restore_client_ui_on_rollback_timed(game, &ui_snap, &policy)
+                } else {
+                    (0, 0)
+                }
+            }
+        };
         if let Some(ref mut b) = cli_bench {
-            b.ui_ns = ui_ns;
+            b.poll_remote_ns = poll_ns;
+            b.ui_ns = ui_apply_ns;
             b.total_ns = t_total.elapsed().as_nanos().min(u64::MAX as u128) as u64;
             b.total_ms = b.total_ns as f64 / 1_000_000.0;
         }
@@ -78,6 +98,56 @@ fn mark_section_3x3x3(
                     dirty_sections.insert((cx + dx, s, cz + dz));
                 }
             }
+        }
+    }
+}
+
+fn mark_changed_chunk_sections(
+    dirty_sections: &mut DirtySections,
+    live_chunk: &Chunk,
+    snap_chunk: &Chunk,
+    cx: i32,
+    cz: i32,
+    num_sections: i32,
+) -> usize {
+    let mut dirtied = 0usize;
+    for (s_idx, snap_sec) in snap_chunk.sections.iter().enumerate() {
+        let changed_sec = match live_chunk.sections.get(s_idx) {
+            Some(live_sec) => {
+                !Arc::ptr_eq(live_sec, snap_sec)
+                    && (live_sec.blocks != snap_sec.blocks
+                        || live_sec.biomes != snap_sec.biomes
+                        || !live_sec.light.same_as(&snap_sec.light))
+            }
+            None => true,
+        };
+        if changed_sec {
+            mark_section_3x3x3(dirty_sections, cx, s_idx, cz, num_sections);
+            dirtied += 1;
+        }
+    }
+    dirtied
+}
+
+fn insert_missing_client_chunks(
+    game: &mut Game<'_>,
+    client_snap: &ClientBlockSnapshot,
+    keys: &[(i32, i32)],
+    num_sections: i32,
+    sections_dirtied: &mut usize,
+    lit_dirty_keys: &mut Vec<(i32, i32)>,
+    chunks_swapped: &mut usize,
+) {
+    for &(cx, cz) in keys {
+        if let Some(snap_chunk) = client_snap.chunks.get(&(cx, cz)) {
+            for s_idx in 0..snap_chunk.sections.len() {
+                mark_section_3x3x3(&mut game.world.dirty_sections, cx, s_idx, cz, num_sections);
+                *sections_dirtied += 1;
+            }
+            game.streaming
+                .insert_remote(&mut game.world, (**snap_chunk).clone());
+            lit_dirty_keys.push((cx, cz));
+            *chunks_swapped += 1;
         }
     }
 }
@@ -294,6 +364,7 @@ fn apply_client_level_rollback_inner(
                 reset_ns,
                 lookup_ns,
                 scan_swap_ns: total_ns.saturating_sub(reset_ns.saturating_add(lookup_ns)),
+                poll_remote_ns: 0,
                 ui_ns: 0,
                 chunks_total: game.world.chunks.len(),
                 chunks_swapped: diffs.len(),
@@ -324,6 +395,7 @@ fn apply_client_level_rollback_inner(
                 reset_ns,
                 lookup_ns,
                 scan_swap_ns: total_ns.saturating_sub(reset_ns.saturating_add(lookup_ns)),
+                poll_remote_ns: 0,
                 ui_ns: 0,
                 chunks_total: client_snap.chunks.len(),
                 chunks_swapped: 0,
@@ -355,6 +427,7 @@ fn apply_client_level_rollback_inner(
             reset_ns,
             lookup_ns,
             scan_swap_ns: total_ns.saturating_sub(reset_ns.saturating_add(lookup_ns)),
+            poll_remote_ns: 0,
             ui_ns: 0,
             chunks_total: client_snap.chunks.len(),
             chunks_swapped: client_snap.chunks.len(),
@@ -367,31 +440,44 @@ fn apply_client_level_rollback_inner(
         let t_scan = std::time::Instant::now();
         let chunks_total = client_snap.chunks.len();
         let num_sections = game.world.layout().sections() as i32;
+        let client_rd = game.settings.render_distance.max(2) + 2;
         let client_cursor = get_client_slot_cursor(slot, game.dim);
         let mut used_delta_cursor = false;
         let mut chunks_swapped = 0usize;
         let mut sections_dirtied = 0usize;
-        let mut swapped_keys: Vec<(i32, i32)> = Vec::new();
+        let mut lit_dirty_keys: Vec<(i32, i32)> = Vec::new();
         let mut removed_keys: Vec<(i32, i32)> = Vec::new();
         let mut new_chunks_to_insert: Vec<(i32, i32)> = Vec::new();
 
-        if let Some(cur) = client_cursor
-            && game.world.chunks.len() == client_snap.chunks.len()
-            && client_snap
-                .removed_hint
-                .as_deref()
-                .is_none_or(|r| r.is_empty())
+        if let Some((touch_cur, mem_rev)) = client_cursor
+            && let Some(srv_changed) = client_snap.changed_hint.as_deref()
+            && let Some(srv_removed) = client_snap.removed_hint.as_deref()
             && let Some(mut candidates) = game
                 .world
                 .chunks
-                .touched_since(cur)
+                .touched_since(touch_cur)
                 .map(|iter| iter.copied().collect::<Vec<_>>())
+                .or_else(|| {
+                    let deltas = game.world.chunks.deltas_since(mem_rev)?;
+                    let mut out: Vec<(i32, i32)> = Vec::new();
+                    for (_, delta) in deltas {
+                        match delta {
+                            ChunkMembershipDelta::Added(k) | ChunkMembershipDelta::Removed(k) => {
+                                out.push(k);
+                            }
+                            ChunkMembershipDelta::Reset => return None,
+                        }
+                    }
+                    out.extend(game.world.modified.iter().copied());
+                    Some(out)
+                })
         {
-            if let Some(hint) = &client_snap.changed_hint {
-                candidates.extend(hint.iter().copied());
+            candidates.extend(srv_changed.iter().copied());
+            candidates.extend(srv_removed.iter().copied());
+            if candidates.len() > 1 {
+                candidates.sort_unstable();
+                candidates.dedup();
             }
-            candidates.sort_unstable();
-            candidates.dedup();
             for (cx, cz) in candidates {
                 match (
                     game.world.chunks.get(&(cx, cz)).cloned(),
@@ -399,29 +485,19 @@ fn apply_client_level_rollback_inner(
                 ) {
                     (Some(live_chunk), Some(snap_chunk)) => {
                         if !Arc::ptr_eq(&live_chunk, snap_chunk) {
-                            for (s_idx, snap_sec) in snap_chunk.sections.iter().enumerate() {
-                                let changed_sec = match live_chunk.sections.get(s_idx) {
-                                    Some(live_sec) => {
-                                        !Arc::ptr_eq(live_sec, snap_sec)
-                                            && (live_sec.blocks != snap_sec.blocks
-                                                || live_sec.biomes != snap_sec.biomes
-                                                || !live_sec.light.same_as(&snap_sec.light))
-                                    }
-                                    None => true,
-                                };
-                                if changed_sec {
-                                    mark_section_3x3x3(
-                                        &mut game.world.dirty_sections,
-                                        cx,
-                                        s_idx,
-                                        cz,
-                                        num_sections,
-                                    );
-                                    sections_dirtied += 1;
-                                }
-                            }
+                            let sec_diff = mark_changed_chunk_sections(
+                                &mut game.world.dirty_sections,
+                                &live_chunk,
+                                snap_chunk,
+                                cx,
+                                cz,
+                                num_sections,
+                            );
+                            sections_dirtied += sec_diff;
                             game.world.chunks.insert((cx, cz), Arc::clone(snap_chunk));
-                            swapped_keys.push((cx, cz));
+                            if sec_diff > 0 {
+                                lit_dirty_keys.push((cx, cz));
+                            }
                             chunks_swapped += 1;
                         }
                     }
@@ -439,37 +515,36 @@ fn apply_client_level_rollback_inner(
                         removed_keys.push((cx, cz));
                     }
                     (None, Some(_)) => {
-                        new_chunks_to_insert.push((cx, cz));
+                        if (cx - px).abs().max((cz - pz).abs()) <= client_rd {
+                            new_chunks_to_insert.push((cx, cz));
+                        }
                     }
                     (None, None) => {}
                 }
             }
-            if game.world.chunks.len() == client_snap.chunks.len()
-                && new_chunks_to_insert.is_empty()
-                && removed_keys.is_empty()
-            {
-                used_delta_cursor = true;
-            } else {
-                for (cx, cz) in new_chunks_to_insert.drain(..) {
-                    if let Some(snap_chunk) = client_snap.chunks.get(&(cx, cz)) {
-                        for s_idx in 0..snap_chunk.sections.len() {
-                            mark_section_3x3x3(
-                                &mut game.world.dirty_sections,
-                                cx,
-                                s_idx,
-                                cz,
-                                num_sections,
-                            );
-                            sections_dirtied += 1;
-                        }
-                        game.streaming
-                            .insert_remote(&mut game.world, (**snap_chunk).clone());
-                        swapped_keys.push((cx, cz));
-                        chunks_swapped += 1;
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    let key = (px + dx, pz + dz);
+                    if !game.world.chunks.contains_key(&key)
+                        && client_snap.chunks.contains_key(&key)
+                        && !new_chunks_to_insert.contains(&key)
+                    {
+                        new_chunks_to_insert.push(key);
                     }
                 }
-                used_delta_cursor = game.world.chunks.len() == client_snap.chunks.len();
             }
+            if !new_chunks_to_insert.is_empty() {
+                insert_missing_client_chunks(
+                    game,
+                    &client_snap,
+                    &new_chunks_to_insert,
+                    num_sections,
+                    &mut sections_dirtied,
+                    &mut lit_dirty_keys,
+                    &mut chunks_swapped,
+                );
+            }
+            used_delta_cursor = true;
         }
 
         if !used_delta_cursor {
@@ -490,75 +565,67 @@ fn apply_client_level_rollback_inner(
                 }
                 game.world.chunks.remove(&(cx, cz));
             }
-            let mut to_swap: Vec<((i32, i32), Arc<Chunk>)> = Vec::new();
+            let mut to_swap: Vec<((i32, i32), Arc<Chunk>, bool)> = Vec::new();
             for (&(cx, cz), snap_chunk) in client_snap.chunks.iter() {
                 if let Some(live_chunk) = game.world.chunks.get(&(cx, cz)) {
                     if !Arc::ptr_eq(live_chunk, snap_chunk) {
-                        for (s_idx, snap_sec) in snap_chunk.sections.iter().enumerate() {
-                            let changed_sec = match live_chunk.sections.get(s_idx) {
-                                Some(live_sec) => {
-                                    !Arc::ptr_eq(live_sec, snap_sec)
-                                        && (live_sec.blocks != snap_sec.blocks
-                                            || live_sec.biomes != snap_sec.biomes
-                                            || !live_sec.light.same_as(&snap_sec.light))
-                                }
-                                None => true,
-                            };
-                            if changed_sec {
-                                mark_section_3x3x3(
-                                    &mut game.world.dirty_sections,
-                                    cx,
-                                    s_idx,
-                                    cz,
-                                    num_sections,
-                                );
-                                sections_dirtied += 1;
-                            }
-                        }
-                        to_swap.push(((cx, cz), Arc::clone(snap_chunk)));
-                    }
-                } else {
-                    new_chunks_to_insert.push((cx, cz));
-                }
-            }
-            for ((cx, cz), arc) in to_swap {
-                game.world.chunks.insert((cx, cz), arc);
-                swapped_keys.push((cx, cz));
-                chunks_swapped += 1;
-            }
-            for (cx, cz) in new_chunks_to_insert {
-                if let Some(snap_chunk) = client_snap.chunks.get(&(cx, cz)) {
-                    for s_idx in 0..snap_chunk.sections.len() {
-                        mark_section_3x3x3(
+                        let sec_diff = mark_changed_chunk_sections(
                             &mut game.world.dirty_sections,
+                            live_chunk,
+                            snap_chunk,
                             cx,
-                            s_idx,
                             cz,
                             num_sections,
                         );
-                        sections_dirtied += 1;
+                        sections_dirtied += sec_diff;
+                        to_swap.push(((cx, cz), Arc::clone(snap_chunk), sec_diff > 0));
                     }
-                    game.streaming
-                        .insert_remote(&mut game.world, (**snap_chunk).clone());
-                    swapped_keys.push((cx, cz));
-                    chunks_swapped += 1;
+                } else if (cx - px).abs().max((cz - pz).abs()) <= client_rd {
+                    new_chunks_to_insert.push((cx, cz));
                 }
+            }
+            for ((cx, cz), arc, had_sec_diff) in to_swap {
+                game.world.chunks.insert((cx, cz), arc);
+                if had_sec_diff {
+                    lit_dirty_keys.push((cx, cz));
+                }
+                chunks_swapped += 1;
+            }
+            if !new_chunks_to_insert.is_empty() {
+                insert_missing_client_chunks(
+                    game,
+                    &client_snap,
+                    &new_chunks_to_insert,
+                    num_sections,
+                    &mut sections_dirtied,
+                    &mut lit_dirty_keys,
+                    &mut chunks_swapped,
+                );
             }
         }
 
-        if chunks_swapped > 0 || !removed_keys.is_empty() {
+        if !lit_dirty_keys.is_empty() || !removed_keys.is_empty() {
             game.world.revision = game.world.revision.wrapping_add(1);
             if !removed_keys.is_empty() {
                 let gone: FxHashSet<(i32, i32)> = removed_keys.iter().copied().collect();
                 game.streaming.forget_columns(&mut game.world, &gone);
             }
-            sync_streaming_lit_for_chunks(game, &swapped_keys);
+            if !lit_dirty_keys.is_empty() {
+                sync_streaming_lit_for_chunks(game, &lit_dirty_keys);
+            }
         }
 
         game.streaming.center = (px, pz);
         sync_client_epoch();
         game.mob_index = Default::default();
-        record_client_slot_cursor(slot, game.dim, game.world.chunks.touch_cursor());
+        record_client_slot_cursor(
+            slot,
+            game.dim,
+            (
+                game.world.chunks.touch_cursor(),
+                game.world.chunks.membership_revision(),
+            ),
+        );
 
         let scan_swap_ns = t_scan.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         let total_ns = t_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
@@ -568,6 +635,7 @@ fn apply_client_level_rollback_inner(
             reset_ns,
             lookup_ns,
             scan_swap_ns,
+            poll_remote_ns: 0,
             ui_ns: 0,
             chunks_total,
             chunks_swapped,

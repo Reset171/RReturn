@@ -24,7 +24,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -169,7 +172,12 @@ struct ChatJournalState {
     entries: Vec<ChatMessageSnapshot>,
     last_received: u64,
     last_applied: Option<(Vec<ChatMessageSnapshot>, Vec<String>)>,
-    ignored_hashes: Vec<u64>,
+}
+
+static TELEMETRY_CHAT_HASHES: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
+
+fn telemetry_chat_hashes() -> &'static Mutex<Vec<u64>> {
+    TELEMETRY_CHAT_HASHES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn hash_chat_plain(text: &str) -> u64 {
@@ -183,19 +191,21 @@ fn hash_chat_plain(text: &str) -> u64 {
 
 pub fn mark_telemetry_chat_text(text: &str) {
     let h = hash_chat_plain(text);
-    CHAT_JOURNAL.with(|cell| {
-        let mut j = cell.borrow_mut();
-        if !j.ignored_hashes.contains(&h) {
-            if j.ignored_hashes.len() >= 256 {
-                j.ignored_hashes.remove(0);
-            }
-            j.ignored_hashes.push(h);
+    if let Ok(mut hashes) = telemetry_chat_hashes().lock()
+        && !hashes.contains(&h)
+    {
+        if hashes.len() >= 256 {
+            hashes.remove(0);
         }
-    });
+        hashes.push(h);
+    }
 }
 
+static CLIENT_UI_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 thread_local! {
-    static CLIENT_UI_SLOTS: RefCell<HashMap<String, Arc<ClientUiSnapshot>>> = RefCell::new(HashMap::new());
+    static CLIENT_UI_SLOTS: RefCell<(u64, HashMap<String, Arc<ClientUiSnapshot>>)> =
+        RefCell::new((0, HashMap::new()));
     static ACTIVE_WORLD_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static CHAT_JOURNAL: RefCell<ChatJournalState> = RefCell::new(ChatJournalState::default());
 }
@@ -214,6 +224,9 @@ fn infer_chat_source_and_indicator(component: &serde_json::Value) -> (u8, bool) 
 }
 
 pub fn clear_chat_journal() {
+    if let Ok(mut hashes) = telemetry_chat_hashes().lock() {
+        hashes.clear();
+    }
     CHAT_JOURNAL.with(|cell| *cell.borrow_mut() = ChatJournalState::default());
 }
 
@@ -234,15 +247,22 @@ pub fn sync_chat_journal(game: &Game<'_>) {
 
     let raw_live = game.ui.chat.recent_components(100);
     let now_ticks = game.visual_ticks();
+    let ignored_hashes: Vec<u64> = telemetry_chat_hashes()
+        .lock()
+        .map(|v| v.clone())
+        .unwrap_or_default();
     CHAT_JOURNAL.with(|cell| {
         let mut j = cell.borrow_mut();
         let live: Vec<serde_json::Value> = raw_live
             .into_iter()
             .rev()
             .filter(|comp| {
+                if ignored_hashes.is_empty() {
+                    return true;
+                }
                 let plain = Text::from(comp.clone()).plain();
                 let h = hash_chat_plain(&plain);
-                !j.ignored_hashes.contains(&h)
+                !ignored_hashes.contains(&h)
             })
             .collect();
         if live.is_empty() {
@@ -406,7 +426,40 @@ pub fn close_client_container_local(game: &mut Game<'_>) {
 }
 
 pub fn clear_client_ui_slots() {
-    CLIENT_UI_SLOTS.with(|c| c.borrow_mut().clear());
+    CLIENT_UI_GENERATION.fetch_add(1, Ordering::Release);
+    CLIENT_UI_SLOTS.with(|c| {
+        let mut cell = c.borrow_mut();
+        cell.0 = CLIENT_UI_GENERATION.load(Ordering::Acquire);
+        cell.1.clear();
+    });
+    if let Ok(mut guard) = pending_preopened_ui_lock().lock() {
+        *guard = None;
+    }
+}
+
+pub fn get_cached_client_ui_slot(slot: &str) -> Option<Arc<ClientUiSnapshot>> {
+    let epoch_gen = CLIENT_UI_GENERATION.load(Ordering::Acquire);
+    CLIENT_UI_SLOTS.with(|c| {
+        let mut cell = c.borrow_mut();
+        if cell.0 != epoch_gen {
+            cell.0 = epoch_gen;
+            cell.1.clear();
+            return None;
+        }
+        cell.1.get(slot).map(Arc::clone)
+    })
+}
+
+pub fn cache_client_ui_slot(slot: &str, snap: Arc<ClientUiSnapshot>) {
+    let epoch_gen = CLIENT_UI_GENERATION.load(Ordering::Acquire);
+    CLIENT_UI_SLOTS.with(|c| {
+        let mut cell = c.borrow_mut();
+        if cell.0 != epoch_gen {
+            cell.0 = epoch_gen;
+            cell.1.clear();
+        }
+        cell.1.insert(slot.to_owned(), snap);
+    });
 }
 
 pub fn client_screen_id(screen: Screen) -> &'static str {
@@ -556,25 +609,28 @@ pub fn save_client_ui_slot(world_root: &Path, slot: &str, snap: ClientUiSnapshot
         let disk = DiskUiSnapshot::from_live(&arc);
         enqueue_ui_disk_persist(ui_slot_file(&resolved, slot), disk);
     }
-    CLIENT_UI_SLOTS.with(|c| {
-        c.borrow_mut().insert(slot.to_owned(), arc);
-    });
+    cache_client_ui_slot(slot, arc);
 }
 
-pub fn load_client_ui_slot(world_root: &Path, slot: &str) -> Option<Arc<ClientUiSnapshot>> {
-    if let Some(cached) = CLIENT_UI_SLOTS.with(|c| c.borrow().get(slot).cloned()) {
-        return Some(cached);
-    }
-    let resolved = resolve_ui_world_root(world_root);
-    if resolved.as_os_str().is_empty() {
+pub fn load_disk_client_ui_slot_only(
+    world_root: &Path,
+    slot: &str,
+) -> Option<Arc<ClientUiSnapshot>> {
+    if world_root.as_os_str().is_empty() {
         return None;
     }
     flush_background_disk_worker_only();
-    let disk: DiskUiSnapshot = read_rrui_file(&ui_slot_file(&resolved, slot))?;
-    let parsed = Arc::new(disk.to_live());
-    CLIENT_UI_SLOTS.with(|c| {
-        c.borrow_mut().insert(slot.to_owned(), Arc::clone(&parsed));
-    });
+    let disk: DiskUiSnapshot = read_rrui_file(&ui_slot_file(world_root, slot))?;
+    Some(Arc::new(disk.to_live()))
+}
+
+pub fn load_client_ui_slot(world_root: &Path, slot: &str) -> Option<Arc<ClientUiSnapshot>> {
+    if let Some(cached) = get_cached_client_ui_slot(slot) {
+        return Some(cached);
+    }
+    let resolved = resolve_ui_world_root(world_root);
+    let parsed = load_disk_client_ui_slot_only(&resolved, slot)?;
+    cache_client_ui_slot(slot, Arc::clone(&parsed));
     Some(parsed)
 }
 
@@ -607,16 +663,33 @@ fn has_server_menu_ui(ui: &ClientUiSnapshot) -> bool {
         || (ui.screen == UiScreenKind::CommandBlock && ui.command_block.is_some())
 }
 
-fn reopen_guest_container_on_server(
+fn reopen_guest_container_on_server_opts(
     srv: &mut Game<'_>,
     ui: &ClientUiSnapshot,
     restore_items: bool,
+    after_rollback: bool,
 ) -> Option<i32> {
     let Some((gi, conn)) = ui_find_local_guest(srv) else {
         return None;
     };
     let guest_mode = srv.lan.as_ref().map(|host| host.hub.guests[gi].game_mode);
     let opening_menu = has_server_menu_ui(ui);
+
+    if after_rollback && !opening_menu {
+        if !restore_items {
+            return guest_mode;
+        }
+        let items_match = srv.lan.as_ref().is_some_and(|host| {
+            let g = &host.hub.guests[gi];
+            g.carried == ui.carried
+                && (0..4).all(|i| {
+                    g.craft_grid[i].as_ref() == ui.craft_grid.get(i).and_then(|o| o.as_ref())
+                })
+        });
+        if items_match {
+            return guest_mode;
+        }
+    }
 
     let saved_held = if opening_menu {
         srv.lan.as_mut().map(|host| {
@@ -899,7 +972,7 @@ pub fn apply_client_ui_exact(
                 game.rreturn_restore_sign_edit(Some(se));
             } else if let Some(bk) = &ui.book {
                 game.rreturn_restore_book(Some(bk));
-            } else if !is_scrub_preview {
+            } else if !is_scrub_preview && !game.rreturn_pointer_captured() {
                 game.capture(true);
             }
         }
@@ -927,7 +1000,7 @@ pub fn apply_client_ui_exact(
         _ => {
             close_client_container_local(game);
             game.set_screen(Screen::Playing);
-            if !is_scrub_preview {
+            if !is_scrub_preview && !game.rreturn_pointer_captured() {
                 game.capture(true);
             }
         }
@@ -953,12 +1026,83 @@ pub fn apply_client_ui_exact(
     }
 }
 
+type PendingPreopenedUi = (u64, String, (Option<Arc<ClientUiSnapshot>>, Option<i32>));
+
+static PENDING_PREOPENED_UI: OnceLock<Mutex<Option<PendingPreopenedUi>>> = OnceLock::new();
+
+fn pending_preopened_ui_lock() -> &'static Mutex<Option<PendingPreopenedUi>> {
+    PENDING_PREOPENED_UI.get_or_init(|| Mutex::new(None))
+}
+
+pub fn store_pending_preopened_ui(
+    epoch: u64,
+    slot: String,
+    preopened: (Option<Arc<ClientUiSnapshot>>, Option<i32>),
+) {
+    if let Ok(mut guard) = pending_preopened_ui_lock().lock() {
+        *guard = Some((epoch, slot, preopened));
+    }
+}
+
+pub fn take_pending_preopened_ui(
+    epoch: u64,
+    slot: &str,
+) -> Option<(Option<Arc<ClientUiSnapshot>>, Option<i32>)> {
+    if let Ok(mut guard) = pending_preopened_ui_lock().lock()
+        && let Some((stored_epoch, ref stored_slot, _)) = *guard
+        && stored_epoch == epoch
+        && stored_slot == slot
+    {
+        guard.take().map(|(_, _, pre)| pre)
+    } else {
+        None
+    }
+}
+
+pub fn preopen_client_ui_on_server(
+    srv: &mut Game<'_>,
+    slot: &str,
+    preloaded_ui: Option<Arc<ClientUiSnapshot>>,
+    policy: &RollbackPolicy,
+) -> (Option<Arc<ClientUiSnapshot>>, Option<i32>) {
+    let ui_arc = preloaded_ui.or_else(|| {
+        (slot != "scrub")
+            .then(|| load_disk_client_ui_slot_only(&srv.world_root, slot))
+            .flatten()
+    });
+    let srv_game_mode = if let Some(ref ui) = ui_arc
+        && (has_server_menu_ui(ui) || policy.player_inventory || policy.player_abilities)
+    {
+        reopen_guest_container_on_server_opts(srv, ui, policy.player_inventory, true)
+    } else {
+        None
+    };
+    (ui_arc, srv_game_mode)
+}
+
 pub fn restore_client_ui_on_rollback(
     game: &mut Game<'_>,
     ui: &ClientUiSnapshot,
     policy: &RollbackPolicy,
 ) {
-    restore_client_ui_on_rollback_inner(game, ui, policy, false);
+    let _ = restore_client_ui_on_rollback_inner(game, ui, policy, false, None);
+}
+
+pub fn restore_client_ui_on_rollback_timed(
+    game: &mut Game<'_>,
+    ui: &ClientUiSnapshot,
+    policy: &RollbackPolicy,
+) -> (u64, u64) {
+    restore_client_ui_on_rollback_inner(game, ui, policy, false, None)
+}
+
+pub fn restore_client_ui_on_rollback_preopened(
+    game: &mut Game<'_>,
+    ui: &ClientUiSnapshot,
+    policy: &RollbackPolicy,
+    preopened_srv_game_mode: Option<i32>,
+) -> (u64, u64) {
+    restore_client_ui_on_rollback_inner(game, ui, policy, false, Some(preopened_srv_game_mode))
 }
 
 pub fn restore_client_ui_on_scrub_commit(
@@ -966,7 +1110,7 @@ pub fn restore_client_ui_on_scrub_commit(
     ui: &ClientUiSnapshot,
     policy: &RollbackPolicy,
 ) {
-    restore_client_ui_on_rollback_inner(game, ui, policy, true);
+    let _ = restore_client_ui_on_rollback_inner(game, ui, policy, true, None);
 }
 
 fn restore_client_ui_on_rollback_inner(
@@ -974,18 +1118,17 @@ fn restore_client_ui_on_rollback_inner(
     ui: &ClientUiSnapshot,
     policy: &RollbackPolicy,
     preserve_hands: bool,
-) {
+    preopened_srv_game_mode: Option<Option<i32>>,
+) -> (u64, u64) {
     let saved_cursor = get_scrub_real_cursor(game);
     arm_ui_mode_guard(6);
-    let _ = game.poll_remote();
     let restore_items = policy.player_inventory;
     let restore_recipe_book = policy.player_recipe_book;
     let has_server_menu = has_server_menu_ui(ui);
 
+    let mut poll_remote_ns: u64 = 0;
     let mut srv_game_mode = None;
-    if let Some(server) = &game.integrated
-        && (has_server_menu || restore_items || policy.player_abilities)
-    {
+    if let Some(pre_gm) = preopened_srv_game_mode {
         let remote_target = ui
             .container
             .or(ui.ender_open)
@@ -994,12 +1137,40 @@ fn restore_client_ui_on_rollback_inner(
         if let Some(r) = game.remote.as_mut() {
             r.rreturn_set_use_target(remote_target);
         }
-        let ui_srv = ui.clone();
-        srv_game_mode = server
-            .call(move |srv| reopen_guest_container_on_server(srv, &ui_srv, restore_items))
-            .flatten();
+        let t_poll = std::time::Instant::now();
         let _ = game.poll_remote();
+        poll_remote_ns = t_poll.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        srv_game_mode = pre_gm;
+    } else {
+        let t_poll1 = std::time::Instant::now();
+        let _ = game.poll_remote();
+        poll_remote_ns =
+            poll_remote_ns.saturating_add(t_poll1.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        if let Some(server) = &game.integrated
+            && (has_server_menu || restore_items || policy.player_abilities)
+        {
+            let remote_target = ui
+                .container
+                .or(ui.ender_open)
+                .or(ui.craft_table)
+                .or(ui.station.as_ref().map(|s| s.pos));
+            if let Some(r) = game.remote.as_mut() {
+                r.rreturn_set_use_target(remote_target);
+            }
+            let ui_srv = ui.clone();
+            srv_game_mode = server
+                .call(move |srv| {
+                    reopen_guest_container_on_server_opts(srv, &ui_srv, restore_items, false)
+                })
+                .flatten();
+            let t_poll2 = std::time::Instant::now();
+            let _ = game.poll_remote();
+            poll_remote_ns = poll_remote_ns
+                .saturating_add(t_poll2.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        }
     }
+
+    let t_apply = std::time::Instant::now();
     if policy.player_abilities
         && let Some(gm) = srv_game_mode
         && gm != game.mode_id()
@@ -1016,6 +1187,8 @@ fn restore_client_ui_on_rollback_inner(
     if !game.rreturn_pointer_captured() {
         game.rreturn_set_cursor_pos(saved_cursor[0], saved_cursor[1]);
     }
+    let ui_apply_ns = t_apply.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    (poll_remote_ns, ui_apply_ns)
 }
 
 pub fn ui_state_json(game: &Game<'_>) -> serde_json::Value {

@@ -175,6 +175,7 @@ use horizon_client::{
     bossbar::BossBars,
     camera::AvatarBob,
     chat::{self, ChatSource},
+    chunk_map::ChunkMembershipDelta,
     chunk::{block_strategy, Chunk, ColumnLayout, LevelShape, Light, Section, BIOME_STRATEGY},
     command_storage::CommandStorage,
     containers::BlockEntity,

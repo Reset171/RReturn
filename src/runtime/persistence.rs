@@ -80,7 +80,7 @@ pub fn encode_chunk_ticks_bin(
     out
 }
 
-fn build_disk_core_meta(
+pub fn build_disk_core_meta(
     world_root: &Path,
     slot: &str,
     saved_at_unix: u64,
@@ -266,7 +266,7 @@ fn build_disk_core_meta(
     }
 }
 
-fn build_disk_levels_meta(snap: &TimelineSnapshot) -> DiskLevelsMeta {
+pub fn build_disk_levels_meta(snap: &TimelineSnapshot) -> DiskLevelsMeta {
     let mut levels = Vec::with_capacity(snap.levels.len());
     for (&dim, lsnap) in &snap.levels {
         let mut loaded_chunks: Vec<(i32, i32)> = lsnap.chunks.keys().copied().collect();
@@ -488,6 +488,114 @@ pub fn save_slot_to_disk(world_root: &Path, slot: &str, snap: &TimelineSnapshot)
     save_slot_to_disk_with_facts(world_root, slot, snap, None)
 }
 
+pub fn build_rreturn_globals_tag(
+    snap: &TimelineSnapshot,
+    facts: Option<&horizon_client::blocks::BlockFacts>,
+) -> Tag {
+    let guest_att_list: Vec<Tag> = snap
+        .guest_attachments
+        .iter()
+        .map(|(&u, att)| {
+            Tag::compound([
+                ("uuid", Tag::String((&format!("{:032x}", u)[..]).into())),
+                ("data", Tag::Compound(att.to_nbt())),
+            ])
+        })
+        .collect();
+    let entity_att_list: Vec<Tag> = snap
+        .entity_attachments
+        .iter()
+        .map(|(&id, att)| {
+            Tag::compound([
+                ("id", Tag::Int(id as i32)),
+                ("data", Tag::Compound(att.to_nbt())),
+            ])
+        })
+        .collect();
+    let mut globals_entries = vec![
+        ("border", snap.border.pack()),
+        ("scoreboard", snap.scoreboard.pack()),
+        ("bossbars", snap.bossbars.clone()),
+        ("sculk_tracker", snap.sculk_tracker.to_nbt()),
+        ("rand_sequences", snap.rand_sequences.to_nbt()),
+        (
+            "player_attachments",
+            Tag::Compound(snap.player_attachments.to_nbt()),
+        ),
+        ("guest_attachments", Tag::List(guest_att_list)),
+        ("entity_attachments", Tag::List(entity_att_list)),
+        (
+            "weather",
+            Tag::compound([
+                ("clear_time", Tag::Int(snap.weather.clear_time)),
+                ("rain_time", Tag::Int(snap.weather.rain_time)),
+                ("thunder_time", Tag::Int(snap.weather.thunder_time)),
+                ("raining", Tag::Byte(i8::from(snap.weather.raining))),
+                ("thundering", Tag::Byte(i8::from(snap.weather.thundering))),
+                ("rain_lvl0", Tag::Float(snap.weather.rain_level.0.to_bits())),
+                ("rain_lvl1", Tag::Float(snap.weather.rain_level.1.to_bits())),
+                ("thunder_lvl0", Tag::Float(snap.weather.thunder_level.0.to_bits())),
+                ("thunder_lvl1", Tag::Float(snap.weather.thunder_level.1.to_bits())),
+            ]),
+        ),
+    ];
+    for (dim, border_key, be_key) in [
+        (Dim::Overworld, "border_overworld", "block_entities_overworld"),
+        (Dim::Nether, "border_nether", "block_entities_nether"),
+        (Dim::End, "border_end", "block_entities_end"),
+    ] {
+        if let Some(ls) = snap.levels.get(&dim) {
+            globals_entries.push((border_key, ls.border.pack()));
+            if let Some(facts) = facts {
+                let mut be_pos: Vec<(i32, i32, i32)> =
+                    ls.block_entities.keys().copied().collect();
+                be_pos.sort_unstable();
+                let encoded: Vec<Tag> = be_pos
+                    .into_iter()
+                    .filter(|p| p.1 != horizon_gameplay::minecarts::CART_KEY_Y)
+                    .filter_map(|p| {
+                        let be = ls.block_entities.get(&p)?;
+                        let bname = ls
+                            .chunks
+                            .get(&(p.0 >> 4, p.2 >> 4))
+                            .map(|c| {
+                                facts.get(c.block(p.0 & 15, p.1, p.2 & 15)).name.as_ref()
+                            })
+                            .unwrap_or("minecraft:stone");
+                        Some(horizon_client::save::block_entity_encode::encode(
+                            p, be, bname,
+                        ))
+                    })
+                    .collect();
+                globals_entries.push((be_key, Tag::List(encoded)));
+            }
+        }
+    }
+    if let Some(ft) = &snap.fight_tag {
+        globals_entries.push(("fight_state", ft.clone()));
+    }
+    if let Some(tt) = &snap.trader_tag {
+        globals_entries.push(("trader_tag", tt.clone()));
+    }
+    if let Some(pe) = &snap.player_extra {
+        globals_entries.push(("player_extra", pe.clone()));
+    }
+    if let Some(cs) = &snap.command_storage {
+        let keys = cs.keys();
+        if !keys.is_empty() {
+            let entries: Vec<(&str, Tag)> = keys.iter().map(|k| (k.as_str(), cs.get(k))).collect();
+            globals_entries.push(("command_storage", Tag::compound(entries)));
+        }
+    }
+    if let Some(sw) = &snap.stopwatches_elapsed
+        && !sw.is_empty()
+    {
+        let entries: Vec<(&str, Tag)> = sw.iter().map(|(k, &v)| (k.as_str(), Tag::Long(v))).collect();
+        globals_entries.push(("stopwatches_elapsed", Tag::compound(entries)));
+    }
+    Tag::compound(globals_entries)
+}
+
 pub fn save_slot_to_disk_with_facts(
     world_root: &Path,
     slot: &str,
@@ -541,80 +649,9 @@ pub fn save_slot_to_disk_with_facts(
             &staging_dir.join("generated"),
         )?;
 
-        let guest_att_list: Vec<Tag> = snap
-            .guest_attachments
-            .iter()
-            .map(|(&u, att)| {
-                Tag::compound([
-                    ("uuid", Tag::String((&format!("{:032x}", u)[..]).into())),
-                    ("data", Tag::Compound(att.to_nbt())),
-                ])
-            })
-            .collect();
-        let entity_att_list: Vec<Tag> = snap
-            .entity_attachments
-            .iter()
-            .map(|(&id, att)| {
-                Tag::compound([
-                    ("id", Tag::Int(id as i32)),
-                    ("data", Tag::Compound(att.to_nbt())),
-                ])
-            })
-            .collect();
-        let mut globals_entries = vec![
-            ("border", snap.border.pack()),
-            ("scoreboard", snap.scoreboard.pack()),
-            ("bossbars", snap.bossbars.clone()),
-            ("sculk_tracker", snap.sculk_tracker.to_nbt()),
-            ("rand_sequences", snap.rand_sequences.to_nbt()),
-            (
-                "player_attachments",
-                Tag::Compound(snap.player_attachments.to_nbt()),
-            ),
-            ("guest_attachments", Tag::List(guest_att_list)),
-            ("entity_attachments", Tag::List(entity_att_list)),
-        ];
-        for (dim, border_key, be_key) in [
-            (Dim::Overworld, "border_overworld", "block_entities_overworld"),
-            (Dim::Nether, "border_nether", "block_entities_nether"),
-            (Dim::End, "border_end", "block_entities_end"),
-        ] {
-            if let Some(ls) = snap.levels.get(&dim) {
-                globals_entries.push((border_key, ls.border.pack()));
-                if let Some(facts) = facts {
-                    let mut be_pos: Vec<(i32, i32, i32)> =
-                        ls.block_entities.keys().copied().collect();
-                    be_pos.sort_unstable();
-                    let encoded: Vec<Tag> = be_pos
-                        .into_iter()
-                        .filter(|p| p.1 != horizon_gameplay::minecarts::CART_KEY_Y)
-                        .filter_map(|p| {
-                            let be = ls.block_entities.get(&p)?;
-                            let bname = ls
-                                .chunks
-                                .get(&(p.0 >> 4, p.2 >> 4))
-                                .map(|c| {
-                                    facts.get(c.block(p.0 & 15, p.1, p.2 & 15)).name.as_ref()
-                                })
-                                .unwrap_or("minecraft:stone");
-                            Some(horizon_client::save::block_entity_encode::encode(
-                                p, be, bname,
-                            ))
-                        })
-                        .collect();
-                    globals_entries.push((be_key, Tag::List(encoded)));
-                }
-            }
-        }
-        if let Some(ft) = &snap.fight_tag {
-            globals_entries.push(("fight_state", ft.clone()));
-        }
-        if let Some(pe) = &snap.player_extra {
-            globals_entries.push(("player_extra", pe.clone()));
-        }
         write_dat(
             &staging_dir.join("rreturn_globals.dat"),
-            Tag::compound(globals_entries),
+            build_rreturn_globals_tag(snap, facts),
         )
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
@@ -632,6 +669,10 @@ pub fn save_slot_to_disk_with_facts(
             &core_meta,
             &levels_meta,
         )?;
+        let existing_ui = cp_dir.join("ui.rrsn");
+        if existing_ui.is_file() && !staging_dir.join("ui.rrsn").is_file() {
+            let _ = try_copy_file_preserve_mtime(&existing_ui, &staging_dir.join("ui.rrsn"));
+        }
         Ok(())
     })();
 

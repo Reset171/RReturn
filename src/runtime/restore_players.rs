@@ -263,52 +263,52 @@ pub fn restore_players_on_rollback(
         let snap_entity_ids: HashSet<i32> = if is_scrub {
             let mut ids = HashSet::new();
             if let Some(level) = snap.levels.get(&target_dim) {
-                for m in &level.mobs {
+                for m in level.mobs.iter() {
                     ids.insert(m.id as i32);
                 }
-                for d in &level.dropped {
+                for d in level.dropped.iter() {
                     ids.insert(d.id as i32);
                 }
-                for o in &level.orbs {
+                for o in level.orbs.iter() {
                     ids.insert(o.id as i32);
                 }
-                for t in &level.tnts {
+                for t in level.tnts.iter() {
                     ids.insert(t.id as i32);
                 }
-                for f in &level.falling {
+                for f in level.falling.iter() {
                     ids.insert(f.id as i32);
                 }
-                for b in &level.boats {
+                for b in level.boats.iter() {
                     ids.insert(b.id as i32);
                 }
-                for c in &level.carts {
+                for c in level.carts.iter() {
                     ids.insert(c.id as i32);
                 }
-                for p in &level.projectiles {
+                for p in level.projectiles.iter() {
                     ids.insert(p.id as i32);
                 }
-                for tr in &level.tridents {
+                for tr in level.tridents.iter() {
                     ids.insert(tr.id as i32);
                 }
-                for r in &level.rockets {
+                for r in level.rockets.iter() {
                     ids.insert(r.id as i32);
                 }
-                for cr in &level.crystals {
+                for cr in level.crystals.iter() {
                     ids.insert(cr.id as i32);
                 }
-                for pt in &level.paintings {
+                for pt in level.paintings.iter() {
                     ids.insert(pt.id as i32);
                 }
-                for it in &level.item_frames {
+                for it in level.item_frames.iter() {
                     ids.insert(it.id as i32);
                 }
-                for a in &level.armor_stands {
+                for a in level.armor_stands.iter() {
                     ids.insert(a.id as i32);
                 }
-                for cs in &level.cushions {
+                for cs in level.cushions.iter() {
                     ids.insert(cs.id as i32);
                 }
-                for oth in &level.others {
+                for oth in level.others.iter() {
                     ids.insert(oth.id as i32);
                 }
             }
@@ -710,20 +710,20 @@ pub fn restore_players_on_rollback(
                     } else if !is_scrub
                         && let Some(active_snap_chunks) = snap.levels.get(&game.dim).map(|l| &l.chunks)
                     {
-                        let mut forgot_any = false;
-                        let forget: Vec<_> = g.sent_chunks.iter().copied().collect();
-                        for (x, z) in forget {
-                            let in_snap = active_snap_chunks.contains_key(&(x, z));
-                            if !in_snap {
+                        if g.sent_chunks.iter().any(|k| !active_snap_chunks.contains_key(k)) {
+                            let forget: Vec<_> = g
+                                .sent_chunks
+                                .iter()
+                                .copied()
+                                .filter(|k| !active_snap_chunks.contains_key(k))
+                                .collect();
+                            for (x, z) in forget {
                                 g.sent_chunks.remove(&(x, z));
                                 g.far_sent_chunks.remove(&(x, z));
                                 g.send(&C::ForgetLevelChunk(play::ForgetLevelChunk {
                                     pos: [x, z],
                                 }));
-                                forgot_any = true;
                             }
-                        }
-                        if forgot_any {
                             g.center = None;
                         }
                     }
@@ -793,18 +793,20 @@ pub fn restore_players_on_rollback(
                     }
 
                     if p_policy.player_cooldowns {
-                        let old_cds = extract_active_cooldowns(&prev_cooldowns);
-                        let new_cds = extract_active_cooldowns(&gs.cooldowns);
-                        for (old_grp, _) in &old_cds {
-                            if !new_cds.iter().any(|(new_grp, _)| new_grp == old_grp) {
-                                cd_packets.push((old_grp.to_string(), 0));
+                        if !prev_cooldowns.is_empty() || !gs.cooldowns.is_empty() {
+                            let old_cds = extract_active_cooldowns(&prev_cooldowns);
+                            let new_cds = extract_active_cooldowns(&gs.cooldowns);
+                            for (old_grp, _) in &old_cds {
+                                if !new_cds.iter().any(|(new_grp, _)| new_grp == old_grp) {
+                                    cd_packets.push((old_grp.to_string(), 0));
+                                }
                             }
-                        }
-                        for (new_grp, ticks) in new_cds {
-                            cd_packets.push((new_grp.to_string(), ticks));
+                            for (new_grp, ticks) in new_cds {
+                                cd_packets.push((new_grp.to_string(), ticks));
+                            }
+                            play_state.cooldowns = gs.cooldowns.clone();
                         }
                         play_state.shield_cooldown = gs.shield_cooldown;
-                        play_state.cooldowns = gs.cooldowns.clone();
                     } else {
                         play_state.shield_cooldown = prev_shield_cd;
                         play_state.cooldowns = prev_cooldowns;

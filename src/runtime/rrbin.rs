@@ -937,11 +937,11 @@ pub fn write_rrui_file<T: serde::Serialize>(path: &Path, val: &T) -> std::io::Re
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("rrsn.tmp");
-    let mut f = File::create(&tmp)?;
-    f.write_all(&hdr)?;
-    f.write_all(&stored)?;
-    f.sync_all()?;
-    drop(f);
+    {
+        let mut f = File::create(&tmp)?;
+        f.write_all(&hdr)?;
+        f.write_all(&stored)?;
+    }
     fs::rename(&tmp, path)?;
     Ok(())
 }

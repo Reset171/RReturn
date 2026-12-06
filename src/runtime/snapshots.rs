@@ -1124,27 +1124,28 @@ pub struct RocketSnapshot {
 
 #[derive(Clone)]
 pub struct LevelSnapshot {
-    pub chunks: FxHashMap<(i32, i32), Arc<Chunk>>,
-    pub block_entities: HashMap<(i32, i32, i32), BlockEntity>,
+    pub chunks: Arc<FxHashMap<(i32, i32), Arc<Chunk>>>,
+    pub chunks_touch_cursor: Option<(u64, u64)>,
+    pub block_entities: Arc<HashMap<(i32, i32, i32), BlockEntity>>,
     pub block_entity_ticker_order: Vec<(i32, i32, i32)>,
     pub block_entity_asleep: Vec<(i32, i32, i32)>,
-    pub block_names: FxHashMap<(i32, i32, i32), Tag>,
+    pub block_names: Arc<FxHashMap<(i32, i32, i32), Tag>>,
     pub be_attachments: Vec<((i32, i32, i32), Attachments)>,
     pub world_attachments: Attachments,
     pub chest_openers: Vec<((i32, i32, i32), (i32, f64))>,
     pub border: WorldBorder,
     pub shulker_anims: Vec<([i32; 3], horizon_client::block_entity_anim::Shulker)>,
     pub gateway_anims: Vec<([i32; 3], horizon_client::block_entity_anim::EndGateway)>,
-    pub fangs: horizon_client::join_seq::ResidentList<super::super::fangs::Fangs>,
+    pub fangs: Arc<ResidentList<super::super::fangs::Fangs>>,
     pub ominous_spawners: Vec<(u32, Tag)>,
     pub portals_entities: HashMap<u32, horizon_client::nether_portal::PortalState>,
     pub lectern_pulses: Vec<((i32, i32, i32), i32)>,
     pub lid_openers: HashMap<(i32, i32, i32), i32>,
-    pub inhabited: FxHashMap<(i32, i32), i64>,
+    pub inhabited: Arc<FxHashMap<(i32, i32), i64>>,
     pub end_clock: i64,
     pub random: LevelRandom,
     pub forced_chunks: HashSet<(i32, i32)>,
-    pub chunk_ticks: HashMap<(i32, i32), (ChunkTicks, ChunkTicks)>,
+    pub chunk_ticks: Arc<HashMap<(i32, i32), (ChunkTicks, ChunkTicks)>>,
     pub random_tick_value: i32,
     pub comparator_outputs: HashMap<BlockPos, i32>,
     pub torch_toggles: Vec<(BlockPos, i64)>,
@@ -1152,20 +1153,22 @@ pub struct LevelSnapshot {
     pub piston_pushes: Vec<(BlockPos, MovingPiston, f32)>,
     pub block_events: VecDeque<BlockEventData>,
     pub hoppers: HashMap<(i32, i32, i32), HopperState>,
-    pub mobs: horizon_client::join_seq::JoinList<Mob>,
-    pub dropped: horizon_client::join_seq::JoinList<ItemEntity>,
-    pub orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
-    pub projectiles: horizon_client::join_seq::JoinList<horizon_client::projectiles::Projectile, false>,
-    pub boats: horizon_client::join_seq::JoinList<Boat, false>,
-    pub carts: horizon_client::join_seq::JoinList<Minecart, false>,
-    pub tnts: horizon_client::join_seq::JoinList<PrimedTnt>,
-    pub falling: horizon_client::join_seq::JoinList<FallingBlock, false>,
-    pub paintings: horizon_client::join_seq::JoinList<Painting>,
-    pub item_frames: horizon_client::join_seq::JoinList<ItemFrame>,
-    pub armor_stands: horizon_client::join_seq::JoinList<ArmorStand>,
-    pub cushions: horizon_client::join_seq::JoinList<Cushion>,
-    pub others: horizon_client::join_seq::ResidentList<OtherEntity>,
-    pub crystals: horizon_client::join_seq::JoinList<Crystal>,
+    pub mobs: Arc<JoinList<Mob>>,
+    pub dropped: Arc<JoinList<ItemEntity>>,
+    pub orbs: Arc<JoinList<ExperienceOrb>>,
+    pub projectiles: Arc<JoinList<horizon_client::projectiles::Projectile, false>>,
+    pub boats: Arc<JoinList<Boat, false>>,
+    pub carts: Arc<JoinList<Minecart, false>>,
+    pub tnts: Arc<JoinList<PrimedTnt>>,
+    pub falling: Arc<JoinList<FallingBlock, false>>,
+    pub paintings: Arc<JoinList<Painting>>,
+    pub item_frames: Arc<JoinList<ItemFrame>>,
+    pub armor_stands: Arc<JoinList<ArmorStand>>,
+    pub cushions: Arc<JoinList<Cushion>>,
+    pub others: Arc<ResidentList<OtherEntity>>,
+    pub crystals: Arc<JoinList<Crystal>>,
+    pub join_stamps: [Option<ListStamp>; 13],
+    pub has_playing_jukebox: bool,
     pub dragon: Option<DragonSnapshot>,
     pub tridents: Vec<TridentSnapshot>,
     pub rockets: Vec<RocketSnapshot>,
@@ -1191,7 +1194,7 @@ pub struct TimelineSnapshot {
     pub day_time: i64,
     pub weather: Weather,
     pub health_rules: HealthRules,
-    pub rules: GameRules,
+    pub rules: Arc<GameRules>,
     pub border: WorldBorder,
     pub bossbars: Tag,
     pub sculk_tracker: WardenSpawnTracker,
@@ -1200,7 +1203,7 @@ pub struct TimelineSnapshot {
     pub fight_tag: Option<Tag>,
     pub trader_dat: Option<Vec<u8>>,
     pub trader_tag: Option<Tag>,
-    pub rand_sequences: horizon_client::random_sequences::RandomSequences,
+    pub rand_sequences: Arc<horizon_client::random_sequences::RandomSequences>,
     pub region_files: HashSet<PathBuf>,
     pub difficulty: u8,
     pub difficulty_locked: bool,
@@ -1223,7 +1226,7 @@ pub struct TimelineSnapshot {
     pub village_siege: VillageSiegeSnapshot,
     pub player_extra: Option<Tag>,
     pub shoulder_time: HashMap<[i32; 4], i64>,
-    pub fangs: horizon_client::join_seq::ResidentList<super::super::fangs::Fangs>,
+    pub fangs: Arc<ResidentList<super::super::fangs::Fangs>>,
     pub ominous_spawners: Vec<(u32, Tag)>,
     pub portals_entities: HashMap<u32, horizon_client::nether_portal::PortalState>,
     pub end_gateway_cooldowns: HashMap<u32, i32>,
@@ -1236,17 +1239,19 @@ pub struct TimelineSnapshot {
     pub player_attachments: horizon_mod_runtime::attachments::ResidentAttachments,
     pub guest_attachments: HashMap<u128, Attachments>,
     pub scheduled_events: Vec<super::super::functions::Scheduled>,
-    pub scoreboard: Scoreboard,
-    pub command_storage: Option<CommandStorage>,
+    pub scoreboard: Arc<Scoreboard>,
+    pub command_storage: Option<Arc<CommandStorage>>,
     pub stopwatches_elapsed: Option<BTreeMap<String, i64>>,
     pub sound_seed_state: Option<u64>,
     pub det_rng_uniquifier: i64,
     pub cmd_post_effects: Vec<String>,
     pub guests: HashMap<u128, GuestSnapshot>,
-    pub offline_player_data: HashMap<PathBuf, Vec<u8>>,
+    pub offline_player_data: Arc<HashMap<PathBuf, Vec<u8>>>,
     pub levels: HashMap<Dim, LevelSnapshot>,
     pub mob_players: FxHashMap<u32, u32>,
     pub disk_restored: bool,
+    pub disk_unload_epoch: u64,
+    pub disk_mutation_epoch: u64,
     pub client_using: Option<(usize, u32)>,
     pub client_use_duration: i32,
     pub client_use_ticks_set: bool,
@@ -1256,38 +1261,43 @@ pub struct TimelineSnapshot {
 #[derive(Clone)]
 pub struct ClientBlockSnapshot {
     pub dim: Dim,
-    pub chunks: FxHashMap<(i32, i32), Arc<Chunk>>,
+    pub chunks: Arc<FxHashMap<(i32, i32), Arc<Chunk>>>,
+    pub changed_hint: Option<Arc<Vec<(i32, i32)>>>,
+    pub removed_hint: Option<Arc<Vec<(i32, i32)>>>,
 }
 
-static CLIENT_SNAPSHOT: OnceLock<RwLock<Option<ClientBlockSnapshot>>> = OnceLock::new();
-static CLIENT_SLOTS: OnceLock<RwLock<FxHashMap<String, ClientBlockSnapshot>>> = OnceLock::new();
+static CLIENT_SNAPSHOT: OnceLock<RwLock<Option<Arc<ClientBlockSnapshot>>>> = OnceLock::new();
+static CLIENT_SLOTS: OnceLock<RwLock<FxHashMap<String, Arc<ClientBlockSnapshot>>>> =
+    OnceLock::new();
 
-fn client_snapshot_lock() -> &'static RwLock<Option<ClientBlockSnapshot>> {
+fn client_snapshot_lock() -> &'static RwLock<Option<Arc<ClientBlockSnapshot>>> {
     CLIENT_SNAPSHOT.get_or_init(|| RwLock::new(None))
 }
 
-fn client_slots_lock() -> &'static RwLock<FxHashMap<String, ClientBlockSnapshot>> {
+fn client_slots_lock() -> &'static RwLock<FxHashMap<String, Arc<ClientBlockSnapshot>>> {
     CLIENT_SLOTS.get_or_init(|| RwLock::new(FxHashMap::default()))
 }
 
-pub fn get_client_snapshot_clone() -> Option<ClientBlockSnapshot> {
-    client_snapshot_lock().read().ok()?.clone()
+pub fn get_client_snapshot_clone() -> Option<Arc<ClientBlockSnapshot>> {
+    let lock = client_snapshot_lock().read().ok()?;
+    lock.as_ref().map(Arc::clone)
 }
 
-pub fn set_client_snapshot(snap: Option<ClientBlockSnapshot>) {
+pub fn set_client_snapshot(snap: Option<Arc<ClientBlockSnapshot>>) {
     if let Ok(mut lock) = client_snapshot_lock().write() {
         *lock = snap;
     }
 }
 
-pub fn get_client_slot_snapshot_clone(slot: &str) -> Option<ClientBlockSnapshot> {
+pub fn get_client_slot_snapshot_clone(slot: &str) -> Option<Arc<ClientBlockSnapshot>> {
     if slot == "default" {
         return get_client_snapshot_clone();
     }
-    client_slots_lock().read().ok()?.get(slot).cloned()
+    let lock = client_slots_lock().read().ok()?;
+    lock.get(slot).map(Arc::clone)
 }
 
-pub fn set_client_slot_snapshot(slot: &str, snap: ClientBlockSnapshot) {
+pub fn set_client_slot_snapshot(slot: &str, snap: Arc<ClientBlockSnapshot>) {
     if slot == "default" {
         set_client_snapshot(Some(snap));
         return;
@@ -1295,6 +1305,24 @@ pub fn set_client_slot_snapshot(slot: &str, snap: ClientBlockSnapshot) {
     if let Ok(mut lock) = client_slots_lock().write() {
         lock.insert(slot.to_owned(), snap);
     }
+}
+
+std::thread_local! {
+    static CLIENT_F6_CURSOR: RefCell<HashMap<String, (Dim, (u64, u64))>> = RefCell::new(HashMap::new());
+}
+
+pub fn record_client_slot_cursor(slot: &str, dim: Dim, cursor: (u64, u64)) {
+    CLIENT_F6_CURSOR.with(|c| {
+        c.borrow_mut().insert(slot.to_owned(), (dim, cursor));
+    });
+}
+
+pub fn get_client_slot_cursor(slot: &str, dim: Dim) -> Option<(u64, u64)> {
+    CLIENT_F6_CURSOR.with(|c| {
+        c.borrow()
+            .get(slot)
+            .and_then(|&(d, cur)| (d == dim).then_some(cur))
+    })
 }
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1335,7 +1363,86 @@ pub fn clear_client_snapshots() {
     if let Ok(mut lock) = client_slots_lock().write() {
         lock.clear();
     }
+    CLIENT_F6_CURSOR.with(|c| c.borrow_mut().clear());
     clear_client_ui_slots();
+}
+
+pub fn delete_client_slot_snapshot(slot: &str) {
+    if slot == "default" {
+        set_client_snapshot(None);
+    } else if let Ok(mut lock) = client_slots_lock().write() {
+        lock.remove(slot);
+    }
+    CLIENT_F6_CURSOR.with(|c| c.borrow_mut().remove(slot));
+}
+
+#[derive(Default)]
+pub struct CaptureDimCowCache {
+    pub chunks: Option<Arc<FxHashMap<(i32, i32), Arc<Chunk>>>>,
+    pub chunk_cursor: Option<(u64, u64)>,
+    pub mobs: Option<(ListStamp, Arc<JoinList<Mob>>)>,
+    pub dropped: Option<(ListStamp, Arc<JoinList<ItemEntity>>)>,
+    pub orbs: Option<(ListStamp, Arc<JoinList<ExperienceOrb>>)>,
+    pub projectiles:
+        Option<(ListStamp, Arc<JoinList<horizon_client::projectiles::Projectile, false>>)>,
+    pub boats: Option<(ListStamp, Arc<JoinList<Boat, false>>)>,
+    pub carts: Option<(ListStamp, Arc<JoinList<Minecart, false>>)>,
+    pub tnts: Option<(ListStamp, Arc<JoinList<PrimedTnt>>)>,
+    pub falling: Option<(ListStamp, Arc<JoinList<FallingBlock, false>>)>,
+    pub paintings: Option<(ListStamp, Arc<JoinList<Painting>>)>,
+    pub item_frames: Option<(ListStamp, Arc<JoinList<ItemFrame>>)>,
+    pub armor_stands: Option<(ListStamp, Arc<JoinList<ArmorStand>>)>,
+    pub cushions: Option<(ListStamp, Arc<JoinList<Cushion>>)>,
+    pub crystals: Option<(ListStamp, Arc<JoinList<Crystal>>)>,
+}
+
+#[derive(Default)]
+pub struct RestoreDimCowCache {
+    pub last_snap_chunks_ptr: usize,
+    pub chunk_cursor: Option<(u64, u64)>,
+    pub join_stamps: [Option<(usize, ListStamp)>; 13],
+}
+
+std::thread_local! {
+    pub static CAPTURE_COW_CACHE: RefCell<HashMap<Dim, CaptureDimCowCache>> =
+        RefCell::new(HashMap::new());
+    pub static RESTORE_COW_CACHE: RefCell<HashMap<Dim, RestoreDimCowCache>> =
+        RefCell::new(HashMap::new());
+    static EMPTY_BES_ARC: Arc<HashMap<(i32, i32, i32), BlockEntity>> =
+        Arc::new(HashMap::new());
+    static EMPTY_BNAMES_ARC: Arc<FxHashMap<(i32, i32, i32), Tag>> =
+        Arc::new(FxHashMap::default());
+    static EMPTY_INHABITED_ARC: Arc<FxHashMap<(i32, i32), i64>> =
+        Arc::new(FxHashMap::default());
+    static EMPTY_TICKS_ARC: Arc<HashMap<(i32, i32), (ChunkTicks, ChunkTicks)>> =
+        Arc::new(HashMap::new());
+    static EMPTY_OFFLINE_FILES_ARC: Arc<HashMap<PathBuf, Vec<u8>>> =
+        Arc::new(HashMap::new());
+}
+
+pub fn empty_bes_arc() -> Arc<HashMap<(i32, i32, i32), BlockEntity>> {
+    EMPTY_BES_ARC.with(Arc::clone)
+}
+
+pub fn empty_block_names_arc() -> Arc<FxHashMap<(i32, i32, i32), Tag>> {
+    EMPTY_BNAMES_ARC.with(Arc::clone)
+}
+
+pub fn empty_inhabited_arc() -> Arc<FxHashMap<(i32, i32), i64>> {
+    EMPTY_INHABITED_ARC.with(Arc::clone)
+}
+
+pub fn empty_chunk_ticks_arc() -> Arc<HashMap<(i32, i32), (ChunkTicks, ChunkTicks)>> {
+    EMPTY_TICKS_ARC.with(Arc::clone)
+}
+
+pub fn empty_offline_files_arc() -> Arc<HashMap<PathBuf, Vec<u8>>> {
+    EMPTY_OFFLINE_FILES_ARC.with(Arc::clone)
+}
+
+pub fn clear_cow_runtime_caches() {
+    CAPTURE_COW_CACHE.with(|c| c.borrow_mut().clear());
+    RESTORE_COW_CACHE.with(|c| c.borrow_mut().clear());
 }
 
 std::thread_local! {
@@ -1358,6 +1465,7 @@ pub fn clear_snapshot() {
 pub fn clear_all_slots() {
     clear_snapshot();
     SLOTS.with(|cell| cell.borrow_mut().clear());
+    clear_cow_runtime_caches();
 }
 
 pub fn get_slot_snapshot_clone(slot: &str) -> Option<Arc<TimelineSnapshot>> {

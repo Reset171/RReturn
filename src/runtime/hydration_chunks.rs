@@ -1,5 +1,8 @@
 use super::super::{Dim, Game};
+use super::disk_persist::*;
 use super::disk_schema::*;
+use super::rrtl::rrtl_decode_tag_bytes;
+use super::scrub_disk_codec::*;
 use super::snapshots::*;
 use super::types::*;
 use horizon_client::{chunk::Chunk, containers::BlockEntity, fast_hash::FxHashMap};
@@ -80,7 +83,7 @@ pub struct HydratedChunksResult {
 
 pub fn hydrate_chunks_from_disk(
     game: &mut Game<'_>,
-    _cp_dir: &Path,
+    cp_dir: &Path,
     cp_save: &horizon_client::save::SaveDir,
     dim: Dim,
     snap: &TimelineSnapshot,
@@ -232,72 +235,157 @@ pub fn hydrate_chunks_from_disk(
     let mut inhabited = FxHashMap::default();
     let mut chunk_ticks = HashMap::new();
 
-    for &(cx, cz) in &candidate_chunks {
-        let Some(mut disk_chunk) =
-            cp_save.load(cx, cz, game.pack.assets.registry, game.res.biomes())
-        else {
-            continue;
-        };
-        for &(pos, ref be) in &disk_chunk.block_entities {
-            block_entities.insert(pos, be.clone());
-        }
-        for &(pos, ref name) in &disk_chunk.block_names {
-            block_names.insert(pos, name.clone());
-        }
-        if let Some(saved) = disk_chunk.saved.as_deref() {
-            if !has_disk_inhabited
-                && let Some(Tag::Long(t)) = saved.root.get(&"InhabitedTime".into())
-            {
-                inhabited.insert((cx, cz), *t);
+    let mut loaded_from_fast = false;
+    if has_disk_block_ticks
+        && has_disk_fluid_ticks
+        && has_disk_inhabited
+        && let Some(fast) = read_fast_chunks_file(cp_dir)
+        && let Some(fast_dim) = fast.dims.into_iter().find(|d| d.dim == dim.id())
+        && !fast_dim.chunks.is_empty()
+    {
+        let decoded_pool = decode_section_pool_parallel(&fast.section_pool);
+        let mut fast_ok = true;
+        chunks.reserve(fast_dim.chunks.len());
+        chunk_ticks.reserve(fast_dim.chunks.len());
+        for ((cx, cz), pc) in &fast_dim.chunks {
+            let Some(mut disk_chunk) = disk_to_pooled_chunk(pc, &decoded_pool) else {
+                fast_ok = false;
+                break;
+            };
+            if let Some(&val) = disk_inhabited.get(&(*cx, *cz)) {
+                inhabited.insert((*cx, *cz), val);
             }
-            be_attachments.extend(saved.block_entity_attachments.iter().cloned());
-        }
-        if has_disk_inhabited
-            && let Some(&val) = disk_inhabited.get(&(cx, cz))
-        {
-            inhabited.insert((cx, cz), val);
-        }
-        let b_ticks = if has_disk_block_ticks {
-            disk_block_ticks.remove(&(cx, cz)).unwrap_or_default()
-        } else if let Some(saved) = disk_chunk.saved.as_deref() {
-            let mut bt = ChunkTicks::from_saved(saved.block_ticks.clone());
-            bt.unpack(snap.game_time);
-            bt
-        } else {
-            ChunkTicks::default()
-        };
-        let f_ticks = if has_disk_fluid_ticks {
-            disk_fluid_ticks.remove(&(cx, cz)).unwrap_or_default()
-        } else if let Some(saved) = disk_chunk.saved.as_deref() {
-            let mut ft = ChunkTicks::from_saved(saved.fluid_ticks.clone());
-            ft.unpack(snap.game_time);
-            ft
-        } else {
-            ChunkTicks::default()
-        };
-        chunk_ticks.insert((cx, cz), (b_ticks, f_ticks));
+            let b_ticks = disk_block_ticks.remove(&(*cx, *cz)).unwrap_or_default();
+            let f_ticks = disk_fluid_ticks.remove(&(*cx, *cz)).unwrap_or_default();
+            chunk_ticks.insert((*cx, *cz), (b_ticks, f_ticks));
 
-        let live_chunk_opt = if game.dim == dim {
-            game.world.chunks.get(&(cx, cz))
-        } else {
-            game.levels
-                .parked
-                .get(&dim)
-                .and_then(|p| p.world.chunks.get(&(cx, cz)))
-        };
+            let live_chunk_opt = if game.dim == dim {
+                game.world.chunks.get(&(*cx, *cz))
+            } else {
+                game.levels
+                    .parked
+                    .get(&dim)
+                    .and_then(|p| p.world.chunks.get(&(*cx, *cz)))
+            };
 
-        if let Some(live_chunk) = live_chunk_opt {
-            for (s_idx, disk_sec) in disk_chunk.sections.iter_mut().enumerate() {
-                if let Some(live_sec) = live_chunk.sections.get(s_idx)
-                    && live_sec.blocks == disk_sec.blocks
-                    && live_sec.biomes == disk_sec.biomes
-                    && live_sec.light.same_as(&disk_sec.light)
-                {
-                    *disk_sec = Arc::clone(live_sec);
+            let mut all_live = false;
+            if let Some(live_chunk) = live_chunk_opt {
+                all_live = live_chunk.sections.len() == disk_chunk.sections.len()
+                    && live_chunk.lit == disk_chunk.lit
+                    && live_chunk.light_loaded == disk_chunk.light_loaded
+                    && live_chunk.fresh == disk_chunk.fresh
+                    && live_chunk.generated == disk_chunk.generated;
+                for (s_idx, disk_sec) in disk_chunk.sections.iter_mut().enumerate() {
+                    if let Some(live_sec) = live_chunk.sections.get(s_idx)
+                        && live_sec.blocks == disk_sec.blocks
+                        && live_sec.biomes == disk_sec.biomes
+                        && live_sec.light.same_as(&disk_sec.light)
+                    {
+                        *disk_sec = Arc::clone(live_sec);
+                    } else {
+                        all_live = false;
+                    }
                 }
             }
+            let chunk_arc = if all_live && let Some(live_chunk) = live_chunk_opt {
+                Arc::clone(live_chunk)
+            } else {
+                Arc::new(disk_chunk)
+            };
+            chunks.insert((*cx, *cz), chunk_arc);
         }
-        chunks.insert((cx, cz), Arc::new(disk_chunk));
+
+        if fast_ok {
+            for (pos, bytes) in fast_dim.block_names {
+                if let Some(tag) = rrtl_decode_tag_bytes(&bytes) {
+                    block_names.insert(pos, tag);
+                }
+            }
+            for (pos, bytes) in fast_dim.be_attachments {
+                if let Some(Tag::Compound(map)) = rrtl_decode_tag_bytes(&bytes) {
+                    be_attachments.push((pos, Attachments::from_nbt(map)));
+                }
+            }
+            loaded_from_fast = true;
+        } else {
+            chunks.clear();
+            inhabited.clear();
+            chunk_ticks.clear();
+            if let Some(lm) = level_meta {
+                disk_block_ticks = decode_chunk_ticks_bin(&lm.chunk_block_ticks);
+                disk_fluid_ticks = decode_chunk_ticks_bin(&lm.chunk_fluid_ticks);
+            }
+        }
+    }
+
+    if !loaded_from_fast {
+        for &(cx, cz) in &candidate_chunks {
+            let Some(mut disk_chunk) =
+                cp_save.load(cx, cz, game.pack.assets.registry, game.res.biomes())
+            else {
+                continue;
+            };
+            for &(pos, ref be) in &disk_chunk.block_entities {
+                block_entities.insert(pos, be.clone());
+            }
+            for &(pos, ref name) in &disk_chunk.block_names {
+                block_names.insert(pos, name.clone());
+            }
+            if let Some(saved) = disk_chunk.saved.as_deref() {
+                if !has_disk_inhabited
+                    && let Some(Tag::Long(t)) = saved.root.get(&"InhabitedTime".into())
+                {
+                    inhabited.insert((cx, cz), *t);
+                }
+                be_attachments.extend(saved.block_entity_attachments.iter().cloned());
+            }
+            if has_disk_inhabited
+                && let Some(&val) = disk_inhabited.get(&(cx, cz))
+            {
+                inhabited.insert((cx, cz), val);
+            }
+            let b_ticks = if has_disk_block_ticks {
+                disk_block_ticks.remove(&(cx, cz)).unwrap_or_default()
+            } else if let Some(saved) = disk_chunk.saved.as_deref() {
+                let mut bt = ChunkTicks::from_saved(saved.block_ticks.clone());
+                bt.unpack(snap.game_time);
+                bt
+            } else {
+                ChunkTicks::default()
+            };
+            let f_ticks = if has_disk_fluid_ticks {
+                disk_fluid_ticks.remove(&(cx, cz)).unwrap_or_default()
+            } else if let Some(saved) = disk_chunk.saved.as_deref() {
+                let mut ft = ChunkTicks::from_saved(saved.fluid_ticks.clone());
+                ft.unpack(snap.game_time);
+                ft
+            } else {
+                ChunkTicks::default()
+            };
+            chunk_ticks.insert((cx, cz), (b_ticks, f_ticks));
+
+            let live_chunk_opt = if game.dim == dim {
+                game.world.chunks.get(&(cx, cz))
+            } else {
+                game.levels
+                    .parked
+                    .get(&dim)
+                    .and_then(|p| p.world.chunks.get(&(cx, cz)))
+            };
+
+            if let Some(live_chunk) = live_chunk_opt {
+                for (s_idx, disk_sec) in disk_chunk.sections.iter_mut().enumerate() {
+                    if let Some(live_sec) = live_chunk.sections.get(s_idx)
+                        && live_sec.blocks == disk_sec.blocks
+                        && live_sec.biomes == disk_sec.biomes
+                        && live_sec.light.same_as(&disk_sec.light)
+                    {
+                        *disk_sec = Arc::clone(live_sec);
+                    }
+                }
+            }
+            chunks.insert((cx, cz), Arc::new(disk_chunk));
+        }
     }
 
     if chunks.is_empty() {

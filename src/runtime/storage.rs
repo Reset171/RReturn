@@ -34,6 +34,33 @@ pub fn has_disk_slot(world_root: &Path, slot: &str) -> bool {
     slot_dir(world_root, slot).join("checkpoint.rrsn").is_file()
 }
 
+/// Fast pre-flight writability check so unwritable slot directories fail before mutating RAM state.
+pub fn is_slot_storage_writable(world_root: &Path, slot: &str) -> bool {
+    let target = slot_dir(world_root, slot);
+    let Some(parent) = target.parent() else {
+        return false;
+    };
+    if parent.exists() {
+        let Ok(meta) = fs::metadata(parent) else {
+            return false;
+        };
+        if !meta.is_dir() || meta.permissions().readonly() {
+            return false;
+        }
+    } else if fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    if target.exists() {
+        let Ok(meta) = fs::metadata(&target) else {
+            return false;
+        };
+        if !meta.is_dir() || meta.permissions().readonly() {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> usize {
     copy_dir_recursive_opts(src, dst, false)
 }

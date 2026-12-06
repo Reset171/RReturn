@@ -195,7 +195,7 @@ pub fn mark_telemetry_chat_text(text: &str) {
 }
 
 thread_local! {
-    static CLIENT_UI_SLOTS: RefCell<HashMap<String, ClientUiSnapshot>> = RefCell::new(HashMap::new());
+    static CLIENT_UI_SLOTS: RefCell<HashMap<String, Arc<ClientUiSnapshot>>> = RefCell::new(HashMap::new());
     static ACTIVE_WORLD_ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static CHAT_JOURNAL: RefCell<ChatJournalState> = RefCell::new(ChatJournalState::default());
 }
@@ -288,16 +288,22 @@ pub fn apply_chat_history_from_snapshot(
     if !ui.has_chat_log {
         return;
     }
-    let same = if force {
-        false
-    } else {
-        CHAT_JOURNAL.with(|cell| {
-            let j = cell.borrow();
+    let same = CHAT_JOURNAL.with(|cell| {
+        let j = cell.borrow();
+        let matches_state = j.entries == ui.chat_log
+            && j.last_received == game.ui.chat.received
+            && game.ui.chat.recent == ui.chat_sent_recent
+            && j.last_applied
+                .as_ref()
+                .is_some_and(|(l, r)| l == &ui.chat_log && r == &ui.chat_sent_recent);
+        if force {
+            matches_state
+        } else {
             j.last_applied
                 .as_ref()
                 .is_some_and(|(l, r)| l == &ui.chat_log && r == &ui.chat_sent_recent)
-        })
-    };
+        }
+    });
     if same {
         return;
     }
@@ -545,16 +551,17 @@ fn ui_slot_file(world_root: &Path, slot: &str) -> PathBuf {
 
 pub fn save_client_ui_slot(world_root: &Path, slot: &str, snap: ClientUiSnapshot) {
     let resolved = resolve_ui_world_root(world_root);
+    let arc = Arc::new(snap);
     if !resolved.as_os_str().is_empty() {
-        let disk = DiskUiSnapshot::from_live(&snap);
-        let _ = write_rrui_file(&ui_slot_file(&resolved, slot), &disk);
+        let disk = DiskUiSnapshot::from_live(&arc);
+        enqueue_ui_disk_persist(ui_slot_file(&resolved, slot), disk);
     }
     CLIENT_UI_SLOTS.with(|c| {
-        c.borrow_mut().insert(slot.to_owned(), snap);
+        c.borrow_mut().insert(slot.to_owned(), arc);
     });
 }
 
-pub fn load_client_ui_slot(world_root: &Path, slot: &str) -> Option<ClientUiSnapshot> {
+pub fn load_client_ui_slot(world_root: &Path, slot: &str) -> Option<Arc<ClientUiSnapshot>> {
     if let Some(cached) = CLIENT_UI_SLOTS.with(|c| c.borrow().get(slot).cloned()) {
         return Some(cached);
     }
@@ -562,10 +569,11 @@ pub fn load_client_ui_slot(world_root: &Path, slot: &str) -> Option<ClientUiSnap
     if resolved.as_os_str().is_empty() {
         return None;
     }
+    flush_background_disk_worker_only();
     let disk: DiskUiSnapshot = read_rrui_file(&ui_slot_file(&resolved, slot))?;
-    let parsed = disk.to_live();
+    let parsed = Arc::new(disk.to_live());
     CLIENT_UI_SLOTS.with(|c| {
-        c.borrow_mut().insert(slot.to_owned(), parsed.clone());
+        c.borrow_mut().insert(slot.to_owned(), Arc::clone(&parsed));
     });
     Some(parsed)
 }

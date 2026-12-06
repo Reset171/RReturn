@@ -5,7 +5,12 @@ use super::policy::{
 };
 use super::scrub::{cancel_scrub, is_scrubbing};
 use super::scrub_audio::clear_reverse_audio_cache;
-use super::scrub_server::{clear_server_scrub, record_initial_server_tick};
+use super::scrub_disk_store::{
+    scrub_disk_close_world, scrub_disk_is_open, scrub_disk_open_world,
+};
+use super::scrub_server::{
+    clear_server_scrub, init_server_scrub_from_disk, record_initial_server_tick,
+};
 use super::scrub_timeline::with_scrub_ring_mut;
 use super::storage::{global_settings_path, world_settings_path};
 use super::types::*;
@@ -29,21 +34,42 @@ pub fn sync_scrub_runtime(game: &mut Game<'_>, enabled: bool) {
             game.audio.capture = Some(Vec::new());
         }
         game.audio.record_heard = true;
-        if !game.world.chunks.is_empty()
-            && game.native_window()
-            && is_scrub_recordable_client(game)
-        {
-            with_scrub_ring_mut(|r| r.record_initial_tick(game));
-        }
     }
     if let Some(server) = &game.integrated {
         let _ = server.call(move |srv| {
             with_state_mut(|st| st.scrub_enabled = enabled);
             if !enabled {
                 clear_server_scrub();
-            } else if !srv.world.chunks.is_empty() {
-                record_initial_server_tick(srv);
+            } else {
+                if !scrub_disk_is_open() {
+                    scrub_disk_open_world(&srv.world_root, srv.level.seed, srv.world.game_time);
+                    init_server_scrub_from_disk(srv);
+                }
+                if !srv.world.chunks.is_empty() {
+                    record_initial_server_tick(srv);
+                }
             }
+        });
+    }
+    if !enabled {
+        scrub_disk_close_world();
+    } else if !game.world.chunks.is_empty()
+        && game.native_window()
+        && is_scrub_recordable_client(game)
+    {
+        with_scrub_ring_mut(|r| {
+            r.sync_disk_client_world(game);
+            r.hydrate_pending_particles_if_needed(game);
+        });
+    }
+    if enabled
+        && !game.world.chunks.is_empty()
+        && game.native_window()
+        && is_scrub_recordable_client(game)
+    {
+        with_scrub_ring_mut(|r| {
+            r.sync_disk_client_world(game);
+            r.record_initial_tick(game);
         });
     }
 }
@@ -352,6 +378,7 @@ impl Default for AnchorSchema {
 struct ScrubSchema {
     enabled: bool,
     history_seconds: i32,
+    disk_limit_mb: i32,
     wheel_sensitivity: i32,
     reverse_audio: bool,
     show_hud: bool,
@@ -363,6 +390,7 @@ impl Default for ScrubSchema {
         Self {
             enabled: false,
             history_seconds: 1200,
+            disk_limit_mb: DEFAULT_SCRUB_DISK_LIMIT_MB,
             wheel_sensitivity: 15,
             reverse_audio: true,
             show_hud: true,
@@ -528,6 +556,7 @@ impl SettingsFileSchema {
             scrub: ScrubSchema {
                 enabled: st.scrub_enabled,
                 history_seconds: st.scrub_history_seconds,
+                disk_limit_mb: st.scrub_disk_limit_mb,
                 wheel_sensitivity: st.scrub_wheel_sensitivity,
                 reverse_audio: st.scrub_reverse_audio,
                 show_hud: st.scrub_show_hud,
@@ -571,6 +600,7 @@ impl SettingsFileSchema {
         }
         st.scrub_enabled = self.scrub_enabled.unwrap_or(self.scrub.enabled);
         st.scrub_history_seconds = self.scrub.history_seconds.clamp(30, 1200);
+        st.scrub_disk_limit_mb = self.scrub.disk_limit_mb.clamp(256, 32768);
         st.scrub_wheel_sensitivity = self.scrub.wheel_sensitivity.clamp(5, 40);
         st.scrub_reverse_audio = self.scrub.reverse_audio;
         st.scrub_show_hud = self.scrub.show_hud;
@@ -638,6 +668,7 @@ pub fn copy_configurable_settings(
     dst.dev_mode = src.dev_mode;
     dst.scrub_enabled = src.scrub_enabled;
     dst.scrub_history_seconds = src.scrub_history_seconds;
+    dst.scrub_disk_limit_mb = src.scrub_disk_limit_mb;
     dst.scrub_wheel_sensitivity = src.scrub_wheel_sensitivity;
     dst.scrub_reverse_audio = src.scrub_reverse_audio;
     dst.scrub_show_hud = src.scrub_show_hud;

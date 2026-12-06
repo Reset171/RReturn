@@ -16,7 +16,51 @@ use std::{
     path::Path,
 };
 
-fn encode_chunk_ticks_bin(
+pub fn encode_chunk_ticks_entry(
+    cx: i32,
+    cz: i32,
+    ct: &ChunkTicks,
+    game_time: i64,
+) -> Option<DiskChunkTicksEntry> {
+    if ct.count() == 0 {
+        return None;
+    }
+    let pending_len = ct.count().saturating_sub(ct.queued().len());
+    let pending: Vec<DiskSavedTick> = if pending_len > 0 {
+        ct.pack(game_time)
+            .into_iter()
+            .take(pending_len)
+            .map(|s| DiskSavedTick {
+                kind: s.kind.0,
+                pos: [s.pos.x, s.pos.y, s.pos.z],
+                delay: s.delay,
+                priority: s.priority as i8,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut ticks = ct.queued().to_vec();
+    ticks.sort_by_key(|t| (t.trigger_tick, t.priority as i8, t.sub_tick_order));
+    let queued: Vec<DiskQueuedTick> = ticks
+        .into_iter()
+        .map(|t| DiskQueuedTick {
+            kind: t.kind.0,
+            pos: [t.pos.x, t.pos.y, t.pos.z],
+            trigger_tick: t.trigger_tick,
+            priority: t.priority as i8,
+            sub_tick_order: t.sub_tick_order,
+        })
+        .collect();
+    Some(DiskChunkTicksEntry {
+        cx,
+        cz,
+        pending,
+        queued,
+    })
+}
+
+pub fn encode_chunk_ticks_bin(
     chunk_ticks: &HashMap<(i32, i32), (ChunkTicks, ChunkTicks)>,
     fluid: bool,
     game_time: i64,
@@ -29,42 +73,9 @@ fn encode_chunk_ticks_bin(
             continue;
         };
         let ct = if fluid { ft } else { bt };
-        if ct.count() == 0 {
-            continue;
+        if let Some(entry) = encode_chunk_ticks_entry(cx, cz, ct, game_time) {
+            out.push(entry);
         }
-        let pending_len = ct.count().saturating_sub(ct.queued().len());
-        let pending: Vec<DiskSavedTick> = if pending_len > 0 {
-            ct.pack(game_time)
-                .into_iter()
-                .take(pending_len)
-                .map(|s| DiskSavedTick {
-                    kind: s.kind.0,
-                    pos: [s.pos.x, s.pos.y, s.pos.z],
-                    delay: s.delay,
-                    priority: s.priority as i8,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut ticks = ct.queued().to_vec();
-        ticks.sort_by_key(|t| (t.trigger_tick, t.priority as i8, t.sub_tick_order));
-        let queued: Vec<DiskQueuedTick> = ticks
-            .into_iter()
-            .map(|t| DiskQueuedTick {
-                kind: t.kind.0,
-                pos: [t.pos.x, t.pos.y, t.pos.z],
-                trigger_tick: t.trigger_tick,
-                priority: t.priority as i8,
-                sub_tick_order: t.sub_tick_order,
-            })
-            .collect();
-        out.push(DiskChunkTicksEntry {
-            cx,
-            cz,
-            pending,
-            queued,
-        });
     }
     out
 }

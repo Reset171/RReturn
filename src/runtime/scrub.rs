@@ -8,6 +8,7 @@ use super::policy::RollbackPolicy;
 use super::restore::apply_timeline_snapshot_on_server;
 use super::restore_client::apply_client_level_rollback;
 use super::scrub_audio::{reset_scrub_audio_tape, stream_scrub_audio_frame};
+use super::scrub_disk_store::scrub_disk_truncate_after;
 use super::scrub_hud::*;
 use super::scrub_interpolate::{
     apply_block_rewind_to_game, apply_interpolated_poses_to_game, clear_preview_temp_chunks,
@@ -798,6 +799,8 @@ pub fn start_scrub(game: &mut Game<'_>) {
     }
 
     with_scrub_ring_mut(|r| {
+        r.sync_disk_client_world(game);
+        r.hydrate_pending_particles_if_needed(game);
         r.flush_pending_deltas_for_scrub_start(game);
     });
 
@@ -1042,7 +1045,7 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
                 ring.dim_snapshot_ticks
                     .get(&new_dim)
                     .copied()
-                    .or_else(|| ring.frames.iter().rfind(|f| f.dim == new_dim).map(|f| f.game_time))
+                    .or_else(|| ring.find_last_dim_tick(new_dim))
             })
             .unwrap_or(new_applied)
         } else {
@@ -1165,9 +1168,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             Option<ClientVisualFxSnapshot>,
             Option<u32>,
         ) = with_scrub_ring(|r| {
-            r.frames
-                .iter()
-                .min_by_key(|f| (f.game_time - final_tick).abs())
+            r.find_frame_clone(final_tick)
                 .map(|f| (Some((*f.ui).clone()), Some((*f.visual_fx).clone()), Some(f.flash)))
                 .unwrap_or((None, None, None))
         });
@@ -1290,7 +1291,10 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             if !apply_scrub_commit_continuity(game, final_tick, final_time, &pol, game.dim) {
                 let player_breaker = game.remote.as_ref().map(|r| r.entity_id);
                 with_scrub_ring(|ring| {
-                    if let Some(frame) = ring.frames.iter().rfind(|f| f.game_time == final_tick) {
+                    if let Some(frame) = ring
+                        .find_frame_clone(final_tick)
+                        .filter(|f| f.game_time == final_tick)
+                    {
                         if let Some(bp) = frame
                             .break_progress
                             .iter()
@@ -1327,8 +1331,11 @@ pub fn commit_scrub(game: &mut Game<'_>) {
 
         game.clock.set_frozen(restored_frozen);
 
+        scrub_disk_truncate_after(final_tick);
         with_scrub_ring_mut(|r| {
             r.frames.retain(|f| f.game_time <= final_tick);
+            r.spilled_until_tick = r.spilled_until_tick.min(final_tick);
+            r.sync_disk_segs_if_changed();
             r.unsealed_inline_frames = r
                 .frames
                 .iter()

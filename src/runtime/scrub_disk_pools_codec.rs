@@ -1,0 +1,223 @@
+use super::super::{Dim, Game, Mob};
+use super::remote_ext::ClientDimVisualState;
+use super::scrub_disk_codec::*;
+use super::scrub_disk_types::*;
+use super::scrub_timeline::ScrubHistoryRing;
+use horizon_client::{
+    chunk::{Chunk, LevelShape},
+    fast_hash::FxHashMap,
+    particles::{Particle, ParticleOptions, ParticleType},
+};
+use horizon_core::biome::BiomeZoom;
+use std::sync::Arc;
+
+pub fn client_pools_to_disk(
+    ring: &ScrubHistoryRing,
+    game: &Game<'_>,
+) -> DiskClientPools {
+    let registry = Some(game.pack.assets.registry);
+    let mob_templates = ring
+        .entity_pool
+        .mob_templates
+        .iter()
+        .map(|opt| opt.as_ref().map(|m| mob_full_to_disk(m, None, registry)))
+        .collect();
+    let particle_templates = ring
+        .particle_templates
+        .iter()
+        .map(|p| {
+            Some(DiskParticleTemplate {
+                ty_name: p.ty.name().to_owned(),
+                pos: p.position,
+                prev: p.previous,
+                vel: p.velocity,
+                on_ground: p.on_ground,
+                age: p.age,
+                lifetime: p.lifetime,
+                gravity: p.gravity,
+                size: p.size,
+                rgba: p.rgba,
+                uv: p.uv,
+            })
+        })
+        .collect();
+    let unloaded_chunks = ring
+        .unloaded_chunks
+        .iter()
+        .map(|(&(dim, cx, cz), (tick, c))| (dim.id().to_owned(), cx, cz, *tick, chunk_to_disk(c)))
+        .collect();
+    let dim_snapshots = ring
+        .dim_snapshots
+        .iter()
+        .map(|(&dim, map)| {
+            let tick = ring.dim_snapshot_ticks.get(&dim).copied().unwrap_or(0);
+            let chunks = map.values().map(|c| chunk_to_disk(c)).collect();
+            (dim.id().to_owned(), tick, chunks)
+        })
+        .collect();
+    let dim_visuals = ring
+        .dim_visuals
+        .iter()
+        .map(|(&dim, v)| DiskDimVisualEntry {
+            dim: dim.id().to_owned(),
+            shape_sky_light: v.shape.sky_light,
+            shape_has_ceiling: v.shape.has_ceiling,
+            shape_min_y: v.shape.min_y,
+            shape_height: v.shape.height,
+            shape_logical_height: v.shape.logical_height,
+            sky_light: v.sky_light,
+            nether_shading: v.nether_shading,
+        })
+        .collect();
+    DiskClientPools {
+        mob_templates,
+        mob_template_ticks: ring.entity_pool.mob_template_ticks.clone(),
+        particle_templates,
+        unloaded_chunks,
+        dim_snapshots,
+        dim_visuals,
+        checkpoint_markers: ring.checkpoint_markers.clone(),
+        dim_markers: ring
+            .dim_markers
+            .iter()
+            .map(|&(t, d)| (t, d.id().to_owned()))
+            .collect(),
+        damage_markers: ring.damage_markers.clone(),
+    }
+}
+
+pub fn apply_disk_pools_to_ring(
+    ring: &mut ScrubHistoryRing,
+    pools: &DiskClientPools,
+    game: &Game<'_>,
+    world_seed: i64,
+    pending_particles: &mut Vec<Option<DiskParticleTemplate>>,
+) {
+    ring.entity_pool.mob_templates.clear();
+    ring.entity_pool.mob_latest.clear();
+    for (idx, opt) in pools.mob_templates.iter().enumerate() {
+        if let Some(dm) = opt {
+            let decoded: Option<Mob> = disk_full_to_mob(dm, game, true);
+            if let Some(ref m) = decoded {
+                ring.entity_pool.mob_latest.insert(m.id, idx as u32);
+            }
+            ring.entity_pool.mob_templates.push(decoded);
+        } else {
+            ring.entity_pool.mob_templates.push(None);
+        }
+    }
+    ring.entity_pool.mob_template_ticks = pools.mob_template_ticks.clone();
+
+    *pending_particles = pools.particle_templates.clone();
+
+    for (dim_s, cx, cz, tick, cd) in &pools.unloaded_chunks {
+        if let Some(c) = disk_to_chunk(cd) {
+            ring.unloaded_chunks
+                .entry((Dim::from_id(dim_s), *cx, *cz))
+                .or_insert((*tick, Arc::new(c)));
+        }
+    }
+    for (dim_s, tick, chunks) in &pools.dim_snapshots {
+        let dim = Dim::from_id(dim_s);
+        if ring.dim_snapshots.contains_key(&dim) {
+            continue;
+        }
+        let mut map: FxHashMap<(i32, i32), Arc<Chunk>> = FxHashMap::default();
+        for cd in chunks {
+            if let Some(c) = disk_to_chunk(cd) {
+                map.insert((c.x, c.z), Arc::new(c));
+            }
+        }
+        ring.dim_snapshots.insert(dim, map);
+        ring.dim_snapshot_ticks.insert(dim, *tick);
+    }
+    let zoom = BiomeZoom::new(horizon_core::biome::obfuscate_seed(world_seed));
+    for dv in &pools.dim_visuals {
+        let dim = Dim::from_id(&dv.dim);
+        ring.dim_visuals.entry(dim).or_insert(ClientDimVisualState {
+            dim,
+            shape: LevelShape {
+                sky_light: dv.shape_sky_light,
+                has_ceiling: dv.shape_has_ceiling,
+                min_y: dv.shape_min_y,
+                height: dv.shape_height,
+                logical_height: dv.shape_logical_height,
+            },
+            sky_light: dv.sky_light,
+            nether_shading: dv.nether_shading,
+            biome_zoom: zoom,
+            remote: None,
+        });
+    }
+    for &t in &pools.checkpoint_markers {
+        if !ring.checkpoint_markers.contains(&t) {
+            ring.checkpoint_markers.push(t);
+        }
+    }
+    ring.checkpoint_markers.sort_unstable();
+    for (t, dim_s) in &pools.dim_markers {
+        let pair = (*t, Dim::from_id(dim_s));
+        if !ring.dim_markers.contains(&pair) {
+            ring.dim_markers.push(pair);
+        }
+    }
+    ring.dim_markers.sort_by_key(|&(t, _)| t);
+    for &t in &pools.damage_markers {
+        if !ring.damage_markers.contains(&t) {
+            ring.damage_markers.push(t);
+        }
+    }
+    ring.damage_markers.sort_unstable();
+}
+
+pub fn hydrate_pending_particle_templates(
+    game: &mut Game<'_>,
+    pending: &mut Vec<Option<DiskParticleTemplate>>,
+    ring_templates: &mut Vec<Particle>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let items = std::mem::take(pending);
+    ring_templates.clear();
+    ring_templates.reserve(items.len());
+    game.particles.clear();
+    for opt in items {
+        let Some(t) = opt else {
+            // Preserve slot alignment even for empty slots.
+            game.particles.clear();
+            game.particles
+                .add_with(&ParticleOptions::simple(ParticleType::Smoke), [0.0; 3], [0.0; 3], true, true);
+            if let Some(p) = game.particles.live().next().cloned() {
+                ring_templates.push(p);
+            }
+            continue;
+        };
+        let Some(ty) = ParticleType::from_name(&t.ty_name) else {
+            game.particles.clear();
+            game.particles
+                .add_with(&ParticleOptions::simple(ParticleType::Smoke), [0.0; 3], [0.0; 3], true, true);
+            if let Some(p) = game.particles.live().next().cloned() {
+                ring_templates.push(p);
+            }
+            continue;
+        };
+        game.particles.clear();
+        game.particles
+            .add_with(&ParticleOptions::simple(ty), t.pos, t.vel, true, true);
+        if let Some(mut p) = game.particles.live().next().cloned() {
+            p.position = t.pos;
+            p.previous = t.prev;
+            p.velocity = t.vel;
+            p.on_ground = t.on_ground;
+            p.age = t.age;
+            p.lifetime = t.lifetime;
+            p.gravity = t.gravity;
+            p.size = t.size;
+            p.rgba = t.rgba;
+            p.uv = t.uv;
+            ring_templates.push(p);
+        }
+    }
+    game.particles.clear();
+}

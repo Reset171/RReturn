@@ -3,6 +3,14 @@ use super::capture::{promote_world_block_entity_tickers, snapshot_stopwatches_el
 use super::det_rng::*;
 use super::rrtl::*;
 use super::scrub::is_scrubbing;
+use super::scrub_disk_store::{
+    SCRUB_DISK_INDEX_REV, SCRUB_DISK_SERVER_MIN_TICK, SCRUB_DISK_WORLD_GEN,
+    scrub_disk_get_server_seg, scrub_disk_is_open, scrub_disk_list_server_segs,
+    scrub_disk_load_server_unloaded, scrub_disk_save_server_unloaded,
+    scrub_disk_should_force_keyframe_per_seg, scrub_disk_spill_server_segment,
+    scrub_disk_truncate_after,
+};
+use super::scrub_disk_types::DiskServerSegMeta;
 use super::scrub_perf::*;
 use super::scrub_server_diff::*;
 use super::scrub_server_journal::*;
@@ -32,7 +40,10 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::Ordering,
+    },
 };
 
 pub struct ServerScrubJournal {
@@ -46,6 +57,10 @@ pub struct ServerScrubJournal {
     last_recorded_tick: Option<i64>,
     cow_prev: CowGlobalPrev,
     pub unloaded: UnloadedChunkJournal,
+    disk_world_gen: u64,
+    disk_index_rev: u64,
+    disk_segments: Vec<DiskServerSegMeta>,
+    spilled_seg_ids: HashSet<u64>,
 }
 
 impl Default for ServerScrubJournal {
@@ -61,11 +76,56 @@ impl Default for ServerScrubJournal {
             last_recorded_tick: None,
             cow_prev: CowGlobalPrev::default(),
             unloaded: UnloadedChunkJournal::default(),
+            disk_world_gen: 0,
+            disk_index_rev: 0,
+            disk_segments: Vec::new(),
+            spilled_seg_ids: HashSet::new(),
         }
     }
 }
 
 impl ServerScrubJournal {
+    fn sync_disk_segs_if_changed(&mut self) {
+        if !scrub_disk_is_open() {
+            self.disk_world_gen = 0;
+            self.disk_index_rev = 0;
+            self.disk_segments.clear();
+            return;
+        }
+        let wg = SCRUB_DISK_WORLD_GEN.load(Ordering::Acquire);
+        let rev = SCRUB_DISK_INDEX_REV.load(Ordering::Acquire);
+        if self.disk_world_gen == wg && self.disk_index_rev == rev {
+            return;
+        }
+        let (g, max_id, segs) = scrub_disk_list_server_segs();
+        if g == 0 {
+            self.disk_world_gen = 0;
+            self.disk_index_rev = 0;
+            self.disk_segments.clear();
+            return;
+        }
+        if self.next_seg_id <= max_id {
+            self.next_seg_id = max_id.saturating_add(1);
+        }
+        self.disk_segments = segs;
+        self.disk_world_gen = g;
+        self.disk_index_rev = rev;
+    }
+
+    fn spill_segment_to_disk(&mut self, game: &Game<'_>, seg_idx: usize, force_overwrite: bool) {
+        if !scrub_disk_is_open() {
+            return;
+        }
+        let Some(seg) = self.segments.get(seg_idx) else {
+            return;
+        };
+        if !force_overwrite && self.spilled_seg_ids.contains(&seg.seg_id) {
+            return;
+        }
+        if let Some(sid) = scrub_disk_spill_server_segment(game, seg) {
+            self.spilled_seg_ids.insert(sid);
+        }
+    }
     fn update_rrtl_stats_and_spill(&mut self) {
         let mut ram = 0usize;
         let mut disk = 0usize;
@@ -109,6 +169,7 @@ impl ServerScrubJournal {
 
     fn record_tick_inner(&mut self, game: &Game<'_>) {
         let t_start = std::time::Instant::now();
+        self.sync_disk_segs_if_changed();
         let now = game.world.game_time;
         if self.last_recorded_tick == Some(now) {
             return;
@@ -136,15 +197,26 @@ impl ServerScrubJournal {
             .sum::<usize>();
         record_mem_unloaded(now, m_unl_0, m_unl_1, unl_baselines, unl_history);
 
+        let max_limit = scrub_max_history_ticks().min(self.max_ticks);
+        let effective_seg_ticks = (max_limit / 2).clamp(100, SERVER_SEGMENT_TICKS);
+        let effective_kf_stride = if scrub_disk_should_force_keyframe_per_seg()
+            || max_limit <= 800
+        {
+            1
+        } else {
+            (max_limit / effective_seg_ticks)
+                .max(1)
+                .min(HEADER_KEYFRAME_STRIDE)
+        };
         let start_new_segment = self.force_new_keyframe_segment
             || self
                 .segments
                 .back()
-                .is_none_or(|seg| seg.ticks.len() >= SERVER_SEGMENT_TICKS);
+                .is_none_or(|seg| seg.ticks.len() >= effective_seg_ticks);
         let is_keyframe_seg = start_new_segment
             && (self.force_new_keyframe_segment
                 || self.segments.is_empty()
-                || self.segs_since_keyframe >= HEADER_KEYFRAME_STRIDE);
+                || self.segs_since_keyframe >= effective_kf_stride);
         if start_new_segment {
             self.force_new_keyframe_segment = false;
         }
@@ -587,7 +659,7 @@ impl ServerScrubJournal {
             } else {
                 self.segs_since_keyframe += 1;
             }
-            let mut ticks = Vec::with_capacity(SERVER_SEGMENT_TICKS);
+            let mut ticks = Vec::with_capacity(effective_seg_ticks);
             ticks.push(record);
             self.segments.push_back(ServerSegment {
                 seg_id,
@@ -621,20 +693,31 @@ impl ServerScrubJournal {
         }
 
         self.total_ticks += 1;
-        let max_limit = scrub_max_history_ticks().min(self.max_ticks);
+        let mut spilled_on_evict = false;
         while self.total_ticks > max_limit {
             let next_kf = (1..self.segments.len()).find(|&i| self.segments[i].is_keyframe);
             let Some(drop_count) = next_kf else {
                 break;
             };
+            if scrub_disk_is_open() {
+                for idx in 0..drop_count {
+                    self.spill_segment_to_disk(game, idx, false);
+                }
+                spilled_on_evict = true;
+            }
             for _ in 0..drop_count {
                 if let Some(evicted) = self.segments.pop_front() {
                     self.total_ticks = self.total_ticks.saturating_sub(evicted.ticks.len());
                 }
             }
+            self.sync_disk_segs_if_changed();
             if let Some(oldest) = self.segments.front() {
-                self.unloaded.evict_before(oldest.start_tick);
+                let keep_after = self.time_range().map(|(m, _)| m).unwrap_or(oldest.start_tick);
+                self.unloaded.evict_before(keep_after);
             }
+        }
+        if spilled_on_evict {
+            scrub_disk_save_server_unloaded(game, &self.unloaded);
         }
         self.last_recorded_tick = Some(now);
         let total_elapsed = t_start.elapsed();
@@ -665,8 +748,57 @@ impl ServerScrubJournal {
         while kf_idx > 0 && !self.segments[kf_idx].is_keyframe {
             kf_idx -= 1;
         }
-        let kf_seg = &self.segments[kf_idx];
-        let target_seg = &self.segments[seg_idx];
+        let chain: Vec<&ServerSegment> = (kf_idx..=seg_idx).map(|i| &self.segments[i]).collect();
+        self.materialize_from_segment_chain(&chain, target_tick)
+    }
+
+    fn materialize_tick_with_disk(
+        &self,
+        game: &Game<'_>,
+        target_tick: i64,
+    ) -> Option<Arc<TimelineSnapshot>> {
+        let in_ram = self
+            .segments
+            .front()
+            .is_some_and(|first| target_tick >= first.start_tick);
+        if in_ram || self.disk_segments.is_empty() {
+            if let Some(res) = self.materialize_tick(target_tick) {
+                return Some(res);
+            }
+            if self.disk_segments.is_empty() {
+                return None;
+            }
+        }
+        let seg_idx = match self
+            .disk_segments
+            .binary_search_by_key(&target_tick, |s| s.min_tick)
+        {
+            Ok(i) => i,
+            Err(0) => 0,
+            Err(i) => i - 1,
+        };
+        let mut kf_idx = seg_idx;
+        while kf_idx > 0 && !self.disk_segments[kf_idx].is_keyframe {
+            kf_idx -= 1;
+        }
+        let mut loaded: Vec<Arc<ServerSegment>> = Vec::with_capacity(seg_idx - kf_idx + 1);
+        for meta in &self.disk_segments[kf_idx..=seg_idx] {
+            loaded.push(scrub_disk_get_server_seg(game, meta.seg_id)?);
+        }
+        let chain: Vec<&ServerSegment> = loaded.iter().map(|a| a.as_ref()).collect();
+        self.materialize_from_segment_chain(&chain, target_tick)
+    }
+
+    fn materialize_from_segment_chain(
+        &self,
+        segs: &[&ServerSegment],
+        target_tick: i64,
+    ) -> Option<Arc<TimelineSnapshot>> {
+        let kf_seg = *segs.first()?;
+        let target_seg = *segs.last()?;
+        if target_seg.ticks.is_empty() {
+            return None;
+        }
         let tick_idx = match target_seg
             .ticks
             .binary_search_by_key(&target_tick, |r| r.game_time)
@@ -725,9 +857,8 @@ impl ServerScrubJournal {
             reconstructed_mob_order.insert(dim, order);
         }
 
-        for cur_seg_idx in kf_idx..=seg_idx {
-            let s = &self.segments[cur_seg_idx];
-            let end_ti = if cur_seg_idx == seg_idx {
+        for (rel_idx, &s) in segs.iter().enumerate() {
+            let end_ti = if rel_idx + 1 == segs.len() {
                 tick_idx
             } else {
                 s.ticks.len().saturating_sub(1)
@@ -1046,16 +1177,47 @@ impl ServerScrubJournal {
         self.segs_since_keyframe = 0;
         self.seal_known_mobs.clear();
         self.unloaded.truncate_after(max_tick);
+        scrub_disk_truncate_after(max_tick);
+        self.sync_disk_segs_if_changed();
+        let disk_segs = &self.disk_segments;
+        let ram_segs = &self.segments;
+        self.spilled_seg_ids.retain(|id| {
+            ram_segs.iter().any(|s| s.seg_id == *id)
+                || disk_segs.iter().any(|s| s.seg_id == *id)
+        });
         self.cow_prev = CowGlobalPrev::default();
-        self.last_recorded_tick = self.segments.back().map(|s| s.end_tick);
+        self.last_recorded_tick = self
+            .segments
+            .back()
+            .map(|s| s.end_tick)
+            .or_else(|| self.disk_segments.last().map(|s| s.max_tick));
         self.update_rrtl_stats_and_spill();
         horizon_threads::release_free_memory();
     }
 
-    fn time_range(&self) -> Option<(i64, i64)> {
+    fn ram_time_range(&self) -> Option<(i64, i64)> {
         let first = self.segments.front()?.start_tick;
         let last = self.segments.back()?.end_tick;
         Some((first, last))
+    }
+
+    fn disk_time_range(&self) -> Option<(i64, i64)> {
+        let atomic_min = SCRUB_DISK_SERVER_MIN_TICK.load(Ordering::Acquire);
+        if atomic_min == i64::MAX || self.disk_segments.is_empty() {
+            return None;
+        }
+        let first = self.disk_segments.first()?.min_tick.max(atomic_min);
+        let last = self.disk_segments.last()?.max_tick;
+        (first <= last).then_some((first, last))
+    }
+
+    fn time_range(&self) -> Option<(i64, i64)> {
+        match (self.disk_time_range(), self.ram_time_range()) {
+            (Some((dmin, dmax)), Some((rmin, rmax))) => Some((dmin.min(rmin), dmax.max(rmax))),
+            (Some(d), None) => Some(d),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
+        }
     }
 
     fn clear_inner(&mut self) {
@@ -1068,6 +1230,10 @@ impl ServerScrubJournal {
         self.last_recorded_tick = None;
         self.cow_prev = CowGlobalPrev::default();
         self.unloaded.clear();
+        self.disk_world_gen = 0;
+        self.disk_index_rev = 0;
+        self.disk_segments.clear();
+        self.spilled_seg_ids.clear();
         rrtl_clear_all();
         horizon_threads::release_free_memory();
     }
@@ -1278,7 +1444,8 @@ fn materialize_server_scrub_inner(
     }
     SERVER_JOURNAL.with(|cell| {
         let mut j = cell.borrow_mut();
-        let snap = j.materialize_tick(target_tick)?;
+        j.sync_disk_segs_if_changed();
+        let snap = j.materialize_tick_with_disk(game, target_tick)?;
         let (touched_unloaded, future_region_files) =
             j.unloaded.build_unloaded_restores(game, snap.game_time);
         let res = (snap, touched_unloaded, future_region_files);
@@ -1333,7 +1500,63 @@ pub fn truncate_server_scrub_after(max_tick: i64) {
 }
 
 pub fn server_scrub_time_range() -> Option<(i64, i64)> {
-    SERVER_JOURNAL.with(|cell| cell.borrow().time_range())
+    SERVER_JOURNAL.with(|cell| {
+        let mut j = cell.borrow_mut();
+        j.sync_disk_segs_if_changed();
+        j.time_range()
+    })
+}
+
+pub fn server_scrub_ram_time_range() -> Option<(i64, i64)> {
+    SERVER_JOURNAL.with(|cell| cell.borrow().ram_time_range())
+}
+
+pub fn init_server_scrub_from_disk(game: &Game<'_>) {
+    clear_cached_materialization();
+    SERVER_JOURNAL.with(|cell| {
+        let mut j = cell.borrow_mut();
+        j.sync_disk_segs_if_changed();
+        if let Some(last_disk) = j.disk_segments.last()
+            && j.last_recorded_tick.is_none_or(|t| t < last_disk.max_tick)
+        {
+            j.last_recorded_tick = Some(last_disk.max_tick);
+            j.force_new_keyframe_segment = true;
+        }
+        let max_disk_t = j.disk_segments.last().map(|s| s.max_tick);
+        let min_disk_t = j.disk_segments.first().map(|s| s.min_tick);
+        if !j.disk_segments.is_empty()
+            && let Some(mut u) = scrub_disk_load_server_unloaded(game)
+        {
+            if let Some(mx) = max_disk_t {
+                u.truncate_after(mx);
+            }
+            if let Some(mn) = min_disk_t {
+                u.evict_before(mn);
+            }
+            j.unloaded = u;
+        }
+        update_cached_server_range(j.time_range());
+    });
+}
+
+pub fn flush_server_scrub_to_disk(game: &Game<'_>) {
+    if !scrub_disk_is_open() {
+        return;
+    }
+    SERVER_JOURNAL.with(|cell| {
+        let mut j = cell.borrow_mut();
+        j.sync_disk_segs_if_changed();
+        let len = j.segments.len();
+        for idx in 0..len {
+            let is_tail = idx + 1 == len;
+            j.spill_segment_to_disk(game, idx, is_tail);
+        }
+        if !j.segments.is_empty() || !j.disk_segments.is_empty() {
+            scrub_disk_save_server_unloaded(game, &j.unloaded);
+        }
+        j.sync_disk_segs_if_changed();
+        update_cached_server_range(j.time_range());
+    });
 }
 
 pub fn reset_server_load_settle() {

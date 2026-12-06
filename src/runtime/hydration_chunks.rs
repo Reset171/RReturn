@@ -18,7 +18,7 @@ use std::{
     sync::Arc,
 };
 
-fn decode_chunk_ticks_bin(entries: &[DiskChunkTicksEntry]) -> HashMap<(i32, i32), ChunkTicks> {
+pub fn decode_chunk_ticks_bin(entries: &[DiskChunkTicksEntry]) -> HashMap<(i32, i32), ChunkTicks> {
     let mut out = HashMap::with_capacity(entries.len());
     for entry in entries {
         let mut ct = if !entry.pending.is_empty() {

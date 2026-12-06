@@ -79,13 +79,13 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
 
 - `horizon-mod.toml` & `src/hooks/hook_*.rs` — Unified manifest, mixin declarations, and thin hook helpers.
 - `src/ext/*_ext.rs` — Engine extension traits:
-  - Gameplay/world: `dragon_ext.rs`, `end_ext.rs`, `fishing_ext.rs`, `potions_ext.rs`, `stats_ext.rs`, `ordered_ext.rs`, `creatures_ext.rs`, `persist_ext.rs`, `raids_ext.rs`, `trader_ext.rs`, `trial_spawner_ext.rs`.
+  - Gameplay/world: `dragon_ext.rs`, `end_ext.rs`, `fangs_ext.rs`, `fishing_ext.rs`, `potions_ext.rs`, `stats_ext.rs`, `ordered_ext.rs`, `creatures_ext.rs`, `persist_ext.rs`, `raids_ext.rs`, `trader_ext.rs`, `trial_spawner_ext.rs`.
   - Client/UI/network: `remote_ext.rs`, `lan_menus_ext.rs`, `lan_play_ext.rs`, `hand_ext.rs`, `perspective_ext.rs`, `pointer_capture_ext.rs`, `books_ext.rs`, `command_blocks_ext.rs`, `mount_menu_ext.rs`, `recipe_book_ext.rs`, `sign_edit_ext.rs`, `stations_ext.rs`, `startup_menu_ext.rs`, `lightning_ext.rs`, `pickups_ext.rs`.
 - `src/runtime/` — Modular runtime:
   - Core & config: `types.rs`, `policy.rs`, `snapshots.rs`, `ui.rs`, `commands.rs`, `telemetry.rs`, `hooks.rs`, `adaptive.rs`, `tracker.rs`, `benchmark.rs`.
   - Persistence & hydration: `capture.rs`, `storage.rs`, `rrbin.rs`, `disk_schema.rs`, `persistence.rs`, `load_disk.rs`, `hydration.rs`, `hydration_chunks.rs`, `hydration_entities.rs`, `mob_disk_extra.rs`, `det_rng.rs`.
   - Restoration: `restore.rs`, `restore_level.rs`, `restore_players.rs`, `restore_client.rs`, `ui_snapshot.rs`.
-  - Scrubbing & RRTL: `rrtl.rs`, `scrub_server_types.rs`, `scrub_server_journal.rs`, `scrub_server_diff.rs`, `scrub_server.rs`, `scrub_audio.rs`, `scrub_continuity.rs`, `scrub_timeline.rs`, `scrub_spline.rs`, `scrub_visual_fx.rs`, `scrub_interpolate.rs`, `scrub_hud.rs`, `scrub.rs`, `scrub_perf.rs`.
+  - Scrubbing & RRTL: `rrtl.rs`, `scrub_server_types.rs`, `scrub_server_journal.rs`, `scrub_server_diff.rs`, `scrub_server.rs`, `scrub_audio.rs`, `scrub_continuity.rs`, `scrub_timeline.rs`, `scrub_spline.rs`, `scrub_visual_fx.rs`, `scrub_interpolate.rs`, `scrub_hud.rs`, `scrub.rs`, `scrub_perf.rs`, `scrub_disk_types.rs`, `scrub_disk_codec.rs`, `scrub_disk_client_codec.rs`, `scrub_disk_pools_codec.rs`, `scrub_disk_server_entities.rs`, `scrub_disk_server_level_codec.rs`, `scrub_disk_server_codec.rs`, `scrub_disk_store.rs`.
   - Custom menu UI: `settings_catalog.rs`, `settings_ui_icons.rs`, `settings_ui_draw.rs`, `settings_ui_tabs.rs`, `settings_ui_players.rs`, `settings_ui.rs`.
 - `assets/rreturn/` — Localizations (`lang/en_us.json`, `ru_ru.json`) and `64x64` UI icons (`textures/rreturn_icons/`).
 - `src/lib.rs` — Standalone unit-test crate for slot validation and atomic checkpoint I/O.

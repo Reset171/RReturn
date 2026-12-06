@@ -191,6 +191,9 @@ from tools.tests.test_scrubbing_advanced import (
     test_148_scrub_seamless_commit_prematerialize_and_speed_fov,
     test_149_scrub_preview_cache_pool_gc_and_item_merge,
     test_151_scrub_freezes_player_water_current_and_gravity,
+    test_152_scrub_ram_to_disk_spill_and_hud_tint,
+    test_153_scrub_disk_cross_restart_persistence_and_commit,
+    test_154_scrub_disk_circular_budget_eviction,
 )
 
 HEAVY_WORLD_GROUPS = {"chunks", "dimensions", "portals"}
@@ -384,6 +387,9 @@ def build_test_catalog():
         (148, "Test 148: Scrub Seamless Commit Pre-Materialization and Speed FOV", "scrubbing", test_148_scrub_seamless_commit_prematerialize_and_speed_fov),
         (149, "Test 149: Scrub Preview Cache Pool GC and Item Merge", "scrubbing", test_149_scrub_preview_cache_pool_gc_and_item_merge),
         (151, "Test 151: Scrub Freezes Player Water Current and Gravity", "scrubbing", test_151_scrub_freezes_player_water_current_and_gravity),
+        (152, "Test 152: Scrub RAM-to-Disk Spillover and HUD Tint", "scrubbing", test_152_scrub_ram_to_disk_spill_and_hud_tint),
+        (153, "Test 153: Scrub Disk Cross-Restart Persistence and Commit", "scrubbing", test_153_scrub_disk_cross_restart_persistence_and_commit),
+        (154, "Test 154: Scrub Disk Circular Budget Eviction", "scrubbing", test_154_scrub_disk_circular_budget_eviction),
     ]
 
 

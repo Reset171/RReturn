@@ -44,6 +44,7 @@ from tools.tests.test_slots import (
     test_41_disk_checkpoint_reopen_and_rollback,
     test_44_disk_checkpoint_singleplayer_uuid_fallback,
     test_124_disk_checkpoint_reopen_entity_type_client_sync,
+    test_155_fast_cow_hot_rollback_and_rrch_cold_load,
 )
 from tools.tests.test_policies import test_12_policy_selective_inventory
 from tools.tests.test_containers import (
@@ -390,6 +391,7 @@ def build_test_catalog():
         (152, "Test 152: Scrub RAM-to-Disk Spillover and HUD Tint", "scrubbing", test_152_scrub_ram_to_disk_spill_and_hud_tint),
         (153, "Test 153: Scrub Disk Cross-Restart Persistence and Commit", "scrubbing", test_153_scrub_disk_cross_restart_persistence_and_commit),
         (154, "Test 154: Scrub Disk Circular Budget Eviction", "scrubbing", test_154_scrub_disk_circular_budget_eviction),
+        (155, "Test 155: Fast CoW Hot Rollback and RRCH Cold Load", "slots", test_155_fast_cow_hot_rollback_and_rrch_cold_load),
     ]
 
 

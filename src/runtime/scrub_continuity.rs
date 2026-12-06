@@ -1,5 +1,6 @@
 use super::super::{Dim, Game, Mob};
 use super::policy::*;
+use super::scrub_timeline::with_scrub_ring;
 use horizon_client::{fast_hash::FxHashMap, particles::Particle};
 use horizon_core::geometry::Vec3;
 use std::cell::RefCell;
@@ -521,6 +522,24 @@ pub fn clear_client_continuity() {
     });
 }
 
+/// Clones captured hand/remote-mining continuity entries in `[min_tick..=max_tick]`.
+pub fn snapshot_hand_continuity_range(min_tick: i64, max_tick: i64) -> Vec<ClientContinuityTick> {
+    CLIENT_CONTINUITY.with(|cell| {
+        let ring = cell.borrow();
+        let start = ring
+            .hand_frames
+            .partition_point(|f| f.game_time < min_tick);
+        let mut out = Vec::new();
+        for f in ring.hand_frames.iter().skip(start) {
+            if f.game_time > max_tick {
+                break;
+            }
+            out.push(f.clone());
+        }
+        out
+    })
+}
+
 /// Resets the paused-frame particle render cache so the next preview frame refreshes particles.
 pub fn invalidate_preview_particle_cache() {
     CLIENT_CONTINUITY.with(|cell| {
@@ -590,13 +609,20 @@ pub fn apply_hand_continuity_to_preview(
     restore_inventory: bool,
     restore_motion: bool,
 ) -> bool {
-    let pair = CLIENT_CONTINUITY.with(|cell| {
+    let (mut left_opt, mut right_opt) = CLIENT_CONTINUITY.with(|cell| {
         let ring = cell.borrow();
-        let l = find_hand_frame(&ring.hand_frames, left_tick)?;
-        let r = find_hand_frame(&ring.hand_frames, right_tick);
-        Some((l, r))
+        (
+            find_hand_frame(&ring.hand_frames, left_tick),
+            find_hand_frame(&ring.hand_frames, right_tick),
+        )
     });
-    let Some((left, right_opt)) = pair else {
+    if left_opt.is_none() {
+        left_opt = with_scrub_ring(|sr| sr.lookup_disk_continuity(left_tick));
+    }
+    if right_opt.is_none() && right_tick != left_tick {
+        right_opt = with_scrub_ring(|sr| sr.lookup_disk_continuity(right_tick));
+    }
+    let Some(left) = left_opt else {
         return false;
     };
     let right = right_opt.as_ref().unwrap_or(&left);
@@ -1044,10 +1070,12 @@ pub fn apply_scrub_commit_continuity(
     policy: &RollbackPolicy,
     target_dim: Dim,
 ) -> bool {
-    let hand_entry = CLIENT_CONTINUITY.with(|cell| {
-        let ring = cell.borrow();
-        find_hand_frame(&ring.hand_frames, final_tick)
-    });
+    let hand_entry = CLIENT_CONTINUITY
+        .with(|cell| {
+            let ring = cell.borrow();
+            find_hand_frame(&ring.hand_frames, final_tick)
+        })
+        .or_else(|| with_scrub_ring(|sr| sr.lookup_disk_continuity(final_tick)));
 
     let had_hand = if let Some(entry) = hand_entry {
         if policy.player_inventory {

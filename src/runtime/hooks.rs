@@ -9,7 +9,9 @@ use super::hydration::hydrate_slot_from_disk_on_server;
 use super::load_disk::load_checkpoint_from_disk;
 use super::restore::rollback_checkpoint_on_server;
 use super::restore_client::{apply_client_level_rollback, apply_client_rollback_with_ui};
-use super::scrub::ensure_scrub_pointer_free;
+use super::scrub::{cancel_scrub, ensure_scrub_pointer_free};
+use super::scrub_disk_store::{scrub_disk_close_world, scrub_disk_flush_sync, scrub_disk_open_world};
+use super::scrub_server::{clear_server_scrub, flush_server_scrub_to_disk, init_server_scrub_from_disk};
 use super::scrub_hud::{
     activate_scrub_virtual_cursor_for_render, consume_scrub_hud_release, draw_scrub_hud,
     draw_virtual_cursor, get_scrub_real_cursor, handle_scrub_hud_mouse_pressed,
@@ -526,8 +528,25 @@ pub fn handle_server_started(game: &mut Game<'_>) {
         if game.audio.capture.is_none() {
             game.audio.capture = Some(Vec::new());
         }
+        let (srv_seed, srv_time) = if let Some(ref srv) = game.integrated {
+            srv.call(|s| (s.level.seed, s.world.game_time))
+                .unwrap_or((game.level.seed, game.world.game_time))
+        } else {
+            (game.level.seed, game.world.game_time)
+        };
+        scrub_disk_open_world(&game.world_root, srv_seed, srv_time);
+        with_scrub_ring_mut(|r| {
+            r.sync_disk_client_world(game);
+            r.hydrate_pending_particles_if_needed(game);
+        });
+        if let Some(ref srv) = game.integrated {
+            srv.call(|s| {
+                init_server_scrub_from_disk(s);
+            });
+        }
     } else {
         game.audio.capture = None;
+        scrub_disk_close_world();
     }
     let has_disk_cp = has_disk_checkpoint(&game.world_root);
     let mut restored_anchors = HashSet::new();
@@ -567,6 +586,12 @@ pub fn handle_lifecycle(game: &mut Game<'_>, phase: WorldPhase) {
         WorldPhase::WorldCloseFinal
         | WorldPhase::WorldCloseFailed
         | WorldPhase::WorldOpenFailed => {
+            if matches!(phase, WorldPhase::WorldCloseFinal)
+                && with_state(|st| st.scrub_enabled)
+            {
+                with_scrub_ring_mut(|r| r.flush_client_to_disk(game));
+            }
+            scrub_disk_close_world();
             mark_det_rng_server_thread(false);
             clear_active_ui_world_root();
             reset_settings_ui_state();
@@ -923,5 +948,69 @@ pub fn handle_render_gui_post(
         return;
     }
     render_hud(game, draw);
+}
+
+pub fn on_world_saved_flush_scrub(game: &mut Game<'_>) {
+    if !with_state(|st| st.scrub_enabled) {
+        return;
+    }
+    if game.integrated.is_none() {
+        flush_server_scrub_to_disk(game);
+        scrub_disk_flush_sync();
+    } else {
+        with_scrub_ring_mut(|r| r.flush_client_to_disk(game));
+        if let Some(ref srv) = game.integrated {
+            srv.call(|s| flush_server_scrub_to_disk(s));
+        }
+        scrub_disk_flush_sync();
+    }
+}
+
+pub fn on_server_stopping_flush_scrub(game: &mut Game<'_>) {
+    if !with_state(|st| st.scrub_enabled) {
+        return;
+    }
+    if game.integrated.is_none() {
+        flush_server_scrub_to_disk(game);
+        scrub_disk_flush_sync();
+    }
+}
+
+pub fn on_client_world_closing_flush_scrub(game: &mut Game<'_>) {
+    if with_state(|st| st.scrub_enabled) {
+        if is_scrubbing() {
+            cancel_scrub(game);
+        }
+        with_scrub_ring_mut(|r| r.flush_client_to_disk(game));
+        if let Some(ref srv) = game.integrated {
+            let _ = srv.call(|s| flush_server_scrub_to_disk(s));
+        }
+        scrub_disk_flush_sync();
+    }
+    with_scrub_ring_mut(|r| r.clear());
+    if let Some(ref srv) = game.integrated {
+        let _ = srv.call(|_| clear_server_scrub());
+    } else {
+        clear_server_scrub();
+    }
+    clear_reverse_audio_cache();
+    game.audio.capture = None;
+    game.audio.record_heard = false;
+    scrub_disk_close_world();
+}
+
+pub fn on_client_stopping_flush_scrub(game: &mut Game<'_>) {
+    if !with_state(|st| st.scrub_enabled) {
+        scrub_disk_close_world();
+        return;
+    }
+    if is_scrubbing() {
+        cancel_scrub(game);
+    }
+    with_scrub_ring_mut(|r| r.flush_client_to_disk(game));
+    if let Some(ref srv) = game.integrated {
+        srv.call(|s| flush_server_scrub_to_disk(s));
+    }
+    scrub_disk_close_world();
 }
 

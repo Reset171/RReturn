@@ -393,28 +393,12 @@ pub fn stream_scrub_audio_frame(
 
     let mut raw_records: Vec<((i64, usize), SoundRecord)> = Vec::new();
     with_scrub_ring(|ring| {
-        if ring.frames.is_empty() {
+        if ring.time_range().is_none() {
             return;
         }
         let lookback_start = (win_min.floor() as i64).saturating_sub(ring.max_sound_lookback_ticks);
         let max_frame_tick = win_max.ceil() as i64;
-        let start_idx = ring
-            .frames
-            .partition_point(|f| f.game_time < lookback_start);
-        for frame in ring.frames.iter().skip(start_idx) {
-            if frame.game_time > max_frame_tick {
-                break;
-            }
-            if frame.sounds.is_empty() {
-                continue;
-            }
-            for (s_idx, rec) in frame.sounds.iter().enumerate() {
-                if rec.identifier.starts_with("minecraft:music.") {
-                    continue;
-                }
-                raw_records.push(((frame.game_time, s_idx), rec.clone()));
-            }
-        }
+        ring.collect_sound_records_in_range(lookback_start, max_frame_tick, &mut raw_records);
     });
 
     let mut missing_keys: Vec<String> = Vec::new();

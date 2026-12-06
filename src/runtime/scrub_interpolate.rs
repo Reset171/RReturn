@@ -385,57 +385,58 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         prev_nb,
         next_nb,
     )) = with_scrub_ring(|ring| {
-        let (p, l, r, n, a) = ring.find_frame_window(target_time)?;
-        let lp = ring.resolve_particles(&l.particles);
-        let rp = ring.resolve_particles(&r.particles);
-        let lm = ring.resolve_mobs(&l.mobs);
-        let rm = ring.resolve_mobs(&r.mobs);
-        let sub_tick = a > 1e-4 && a < 1.0 - 1e-4 && l.game_time != r.game_time;
-        let (pnb, nnb) = if sub_tick {
-            (
-                Some(NeighborSplineData {
-                    player_pos: p.player_pos,
-                    player_yaw: p.player_yaw,
-                    player_pitch: p.player_pitch,
-                    mobs: if p.game_time == l.game_time {
-                        Vec::new()
-                    } else {
-                        ring.resolve_mobs(&p.mobs)
-                    },
-                    items: p.items.clone(),
-                    orbs: p.orbs.clone(),
-                    tnts: p.tnts.clone(),
-                    falling: p.falling.clone(),
-                    boats: p.boats.clone(),
-                    carts: p.carts.clone(),
-                    projectiles: p.projectiles.clone(),
-                    tridents: p.tridents.clone(),
-                    rockets: p.rockets.clone(),
-                }),
-                Some(NeighborSplineData {
-                    player_pos: n.player_pos,
-                    player_yaw: n.player_yaw,
-                    player_pitch: n.player_pitch,
-                    mobs: if n.game_time == r.game_time {
-                        Vec::new()
-                    } else {
-                        ring.resolve_mobs(&n.mobs)
-                    },
-                    items: n.items.clone(),
-                    orbs: n.orbs.clone(),
-                    tnts: n.tnts.clone(),
-                    falling: n.falling.clone(),
-                    boats: n.boats.clone(),
-                    carts: n.carts.clone(),
-                    projectiles: n.projectiles.clone(),
-                    tridents: n.tridents.clone(),
-                    rockets: n.rockets.clone(),
-                }),
-            )
-        } else {
-            (None, None)
-        };
-        Some((l.clone(), r.clone(), a, lp, rp, lm, rm, pnb, nnb))
+        ring.with_frame_window_resolved(target_time, |p, l, r, n, a| {
+            let lp = ring.resolve_particles(&l.particles);
+            let rp = ring.resolve_particles(&r.particles);
+            let lm = ring.resolve_mobs(&l.mobs);
+            let rm = ring.resolve_mobs(&r.mobs);
+            let sub_tick = a > 1e-4 && a < 1.0 - 1e-4 && l.game_time != r.game_time;
+            let (pnb, nnb) = if sub_tick {
+                (
+                    Some(NeighborSplineData {
+                        player_pos: p.player_pos,
+                        player_yaw: p.player_yaw,
+                        player_pitch: p.player_pitch,
+                        mobs: if p.game_time == l.game_time {
+                            Vec::new()
+                        } else {
+                            ring.resolve_mobs(&p.mobs)
+                        },
+                        items: p.items.clone(),
+                        orbs: p.orbs.clone(),
+                        tnts: p.tnts.clone(),
+                        falling: p.falling.clone(),
+                        boats: p.boats.clone(),
+                        carts: p.carts.clone(),
+                        projectiles: p.projectiles.clone(),
+                        tridents: p.tridents.clone(),
+                        rockets: p.rockets.clone(),
+                    }),
+                    Some(NeighborSplineData {
+                        player_pos: n.player_pos,
+                        player_yaw: n.player_yaw,
+                        player_pitch: n.player_pitch,
+                        mobs: if n.game_time == r.game_time {
+                            Vec::new()
+                        } else {
+                            ring.resolve_mobs(&n.mobs)
+                        },
+                        items: n.items.clone(),
+                        orbs: n.orbs.clone(),
+                        tnts: n.tnts.clone(),
+                        falling: n.falling.clone(),
+                        boats: n.boats.clone(),
+                        carts: n.carts.clone(),
+                        projectiles: n.projectiles.clone(),
+                        tridents: n.tridents.clone(),
+                        rockets: n.rockets.clone(),
+                    }),
+                )
+            } else {
+                (None, None)
+            };
+            Some((l.clone(), r.clone(), a, lp, rp, lm, rm, pnb, nnb))
+        })
     })
     else {
         return;
@@ -1671,12 +1672,12 @@ fn ensure_preview_unloaded_chunks(
         let mut chunk = (*chunk_arc).clone();
         if unload_tick > target_tick {
             with_scrub_ring(|ring| {
-                for frame in ring.frames.iter().rev() {
-                    if frame.game_time <= target_tick {
-                        break;
-                    }
-                    if frame.game_time <= unload_tick && frame.dim == dim {
-                        for swap in frame.section_swaps.iter().rev() {
+                ring.visit_deltas_backward(
+                    unload_tick,
+                    target_tick,
+                    Some(dim),
+                    |_gt, _d, bds, ssws, bms, lds| {
+                        for swap in ssws.iter().rev() {
                             if swap.cx == cx && swap.cz == cz && swap.s_idx < chunk.sections.len() {
                                 let mut values = [0u32; 4096];
                                 swap.old_section.unpack(&mut values);
@@ -1684,25 +1685,25 @@ fn ensure_preview_unloaded_chunks(
                                 chunk.sections[swap.s_idx] = Arc::clone(&swap.old_section);
                             }
                         }
-                        for b in frame.biome_deltas.iter().rev() {
+                        for b in bms.iter().rev() {
                             if b.cx == cx && b.cz == cz && b.s_idx < chunk.sections.len() {
                                 Arc::make_mut(&mut chunk.sections[b.s_idx]).biomes =
                                     b.old_section.biomes.clone();
                             }
                         }
-                        for l in frame.light_deltas.iter().rev() {
+                        for l in lds.iter().rev() {
                             if l.cx == cx && l.cz == cz && l.s_idx < chunk.sections.len() {
                                 Arc::make_mut(&mut chunk.sections[l.s_idx]).light =
                                     l.old_section.light.clone();
                             }
                         }
-                        for d in frame.block_deltas.iter().rev() {
+                        for d in bds.iter().rev() {
                             if (d.x >> 4) == cx && (d.z >> 4) == cz && d.y >= min_y {
                                 chunk.set(d.x & 15, d.y, d.z & 15, d.old_state);
                             }
                         }
-                    }
-                }
+                    },
+                );
             });
         }
         game.streaming.insert_remote(&mut game.world, chunk);
@@ -1747,59 +1748,59 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
         FxHashMap::default();
 
     with_scrub_ring(|ring| {
-        if ring.frames.is_empty() {
+        if ring.time_range().is_none() {
             return;
         }
         if is_backward {
-            for frame in ring.frames.iter().rev() {
-                if frame.game_time <= to_tick {
-                    break;
-                }
-                if frame.game_time <= from_tick && frame.dim == current_dim {
-                    for swap in frame.section_swaps.iter().rev() {
+            ring.visit_deltas_backward(
+                from_tick,
+                to_tick,
+                Some(current_dim),
+                |gt, _d, bds, ssws, bms, lds| {
+                    for swap in ssws.iter().rev() {
                         let key = (swap.cx, swap.cz, swap.s_idx);
                         section_swaps.insert(key, Arc::clone(&swap.old_section));
-                        swap_ticks.insert(key, frame.game_time);
+                        swap_ticks.insert(key, gt);
                     }
-                    for b in frame.biome_deltas.iter().rev() {
+                    for b in bms.iter().rev() {
                         biome_swaps.insert((b.cx, b.cz, b.s_idx), Arc::clone(&b.old_section));
                     }
-                    for l in frame.light_deltas.iter().rev() {
+                    for l in lds.iter().rev() {
                         light_swaps.insert((l.cx, l.cz, l.s_idx), Arc::clone(&l.old_section));
                     }
-                    for delta in frame.block_deltas.iter().rev() {
+                    for delta in bds.iter().rev() {
                         coalesced_blocks.insert(
                             (delta.x, delta.y, delta.z),
-                            (delta.old_state, frame.game_time),
+                            (delta.old_state, gt),
                         );
                     }
-                }
-            }
+                },
+            );
         } else {
-            for frame in ring.frames.iter() {
-                if frame.game_time > to_tick {
-                    break;
-                }
-                if frame.game_time > from_tick && frame.dim == current_dim {
-                    for swap in frame.section_swaps.iter() {
+            ring.visit_deltas_forward(
+                from_tick,
+                to_tick,
+                Some(current_dim),
+                |gt, _d, bds, ssws, bms, lds| {
+                    for swap in ssws.iter() {
                         let key = (swap.cx, swap.cz, swap.s_idx);
                         section_swaps.insert(key, Arc::clone(&swap.new_section));
-                        swap_ticks.insert(key, frame.game_time);
+                        swap_ticks.insert(key, gt);
                     }
-                    for b in frame.biome_deltas.iter() {
+                    for b in bms.iter() {
                         biome_swaps.insert((b.cx, b.cz, b.s_idx), Arc::clone(&b.new_section));
                     }
-                    for l in frame.light_deltas.iter() {
+                    for l in lds.iter() {
                         light_swaps.insert((l.cx, l.cz, l.s_idx), Arc::clone(&l.new_section));
                     }
-                    for delta in frame.block_deltas.iter() {
+                    for delta in bds.iter() {
                         coalesced_blocks.insert(
                             (delta.x, delta.y, delta.z),
-                            (delta.new_state, frame.game_time),
+                            (delta.new_state, gt),
                         );
                     }
-                }
-            }
+                },
+            );
         }
     });
 

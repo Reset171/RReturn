@@ -175,6 +175,12 @@ file = "crates/horizon-client/src/game/entities/pickups.rs"
 name = "rreturn_pickups"
 source = "src/ext/pickups_ext.rs"
 
+[[native.module]]
+id = "fangs_ext"
+file = "crates/horizon-client/src/game/mobs/fangs.rs"
+name = "rreturn_fangs"
+source = "src/ext/fangs_ext.rs"
+
 [[native.mixin]]
 id = "remote-spawn-entity-post"
 target = "horizon_client::game::remote::Game<'_>::spawn_entity"
@@ -1291,5 +1297,41 @@ require = 1
 helper = "src/hooks/hook_det_unique_seed.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> i64", value = "$operation" },
+]
+
+[[native.mixin]]
+id = "scrub-world-saved-flush"
+target = "horizon_client::game::native_hooks::base::Game<'_>::native_world_saved"
+kind = "HEAD"
+helper = "src/hooks/hook_native_world_saved.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+]
+
+[[native.mixin]]
+id = "scrub-server-stopping-flush"
+target = "horizon_client::game::native_hooks::base::Game<'_>::native_server_stopping"
+kind = "HEAD"
+helper = "src/hooks/hook_native_server_stopping.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+]
+
+[[native.mixin]]
+id = "scrub-close-world-flush"
+target = "horizon_client::game::world_session::Game<'_>::close_world"
+kind = "HEAD"
+helper = "src/hooks/hook_close_world_pre.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+]
+
+[[native.mixin]]
+id = "scrub-client-stopping-flush"
+target = "horizon_client::game::native_hooks::client_stopping::Game<'_>::native_client_stopping"
+kind = "HEAD"
+helper = "src/hooks/hook_native_client_stopping.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
 

@@ -49,6 +49,14 @@ const RUNTIME_FILES: &[&str] = &[
     "scrub_hud.rs",
     "scrub.rs",
     "scrub_perf.rs",
+    "scrub_disk_types.rs",
+    "scrub_disk_codec.rs",
+    "scrub_disk_client_codec.rs",
+    "scrub_disk_pools_codec.rs",
+    "scrub_disk_server_entities.rs",
+    "scrub_disk_server_level_codec.rs",
+    "scrub_disk_server_codec.rs",
+    "scrub_disk_store.rs",
     "hooks.rs",
 ];
 
@@ -96,17 +104,22 @@ fn assemble_runtime(src_dir: &Path) {
 
     let header = r#"use super::super::{
     Dim, ExperienceOrb, FallingBlock, Game, ItemEntity, Mob, Screen,
-    chat::ChatDraft,
+    chat::{ChatDraft, WorldClock},
+    combat::PlayerCredit,
     commands::OtherEntity,
+    dispenser,
     dragon::{Crystal, Dragon},
+    fangs::Fangs,
     fishing,
+    functions::Scheduled,
     game_mode::mode_from_id,
     lan::LanHost,
     machines::HopperState,
+    persist::PassengerSlot,
 };
 use horizon_gameplay::{
-    boats::Boat,
-    minecarts::Minecart,
+    boats::{Boat, Status as BoatStatus},
+    minecarts::{CartKind, Minecart, CART_KEY_Y},
     tnt::PrimedTnt,
 };
 use mod_api::{KeyAction, WorldPhase};
@@ -119,12 +132,18 @@ use crate::game::lan_menus::rreturn_lan_menus::LanMenusExt;
 use crate::game::mount_menu::rreturn_mount_menu::{MountMenuExt, MountMenuSnapshot};
 use crate::game::ordered_tick::rreturn_ordered::{OrderedExt, OrderedStateSnapshot};
 use crate::game::perspective::rreturn_perspective::PerspectiveExt;
+use crate::game::fangs::rreturn_fangs::rreturn_build_fangs;
 use crate::game::hand::rreturn_hand::{ClientHandContinuitySnapshot, HandExt};
 use crate::game::lan_actions::rreturn_lan_play::{GuestPlayContinuitySnapshot, LanPlayExt};
 use crate::game::lightning::rreturn_lightning::{BoltVisualSnapshot, LightningExt};
-use crate::game::pickups::rreturn_pickups::{PickupVisualSnapshot, PickupsExt};
+use crate::game::pickups::rreturn_pickups::{
+    PickupVisualSnapshot, PickupsExt, TakenVisualSnapshot,
+};
 use crate::game::pointer_capture::rreturn_pointer_capture::PointerCaptureExt;
-use crate::game::potions::rreturn_potions::{PotionStateExt, ThrownPotionsSnapshot};
+use crate::game::potions::rreturn_potions::{
+    DiskPotionVictim, DiskThrownPotion, PotionStateExt, ThrownPotionsSnapshot,
+    potion_victims_from_disk, potion_victims_to_disk,
+};
 use crate::game::raids::rreturn_raids::{
     RaidRuntimeSnapshot, RaidsExt, VillageSiegeSnapshot, capture_raiding_runtime,
 };
@@ -138,21 +157,33 @@ use crate::game::stations::rreturn_stations::{
 };
 use crate::game::stats::rreturn_stats::StatsExt;
 use crate::game::wandering_trader::rreturn_trader::WanderingTraderExt;
-use horizon_mod_runtime::attachments::Attachments;
+use horizon_mod_runtime::attachments::{Attachments, ResidentAttachments};
 use horizon_client::{
     advancements::Progress,
-    block_entity_anim::{BlockEntityAnims, ChestLid},
-    blocks::Fluid,
-    boss_overlay::BossOverlay,
+    arrows::ArrowState,
+    attack_strength::AttackStrength,
+    block_entity_anim::{
+        Bell, BlockEntityAnims, ChestLid, Conduit, EnchantingBook, EndGateway, PotWobble,
+        Shulker, ShulkerStatus, Skull, WobbleStyle,
+    },
+    blocks::{BlockFacts, Fluid},
+    boss_overlay::{self, BossOverlay},
     bossbar::BossBars,
+    camera::AvatarBob,
     chat::{self, ChatSource},
-    chunk::{Chunk, Section},
+    chunk::{block_strategy, Chunk, ColumnLayout, LevelShape, Light, Section, BIOME_STRATEGY},
     command_storage::CommandStorage,
     containers::BlockEntity,
     cooldowns::Cooldowns,
     effects::{EffectInstance, PlayerEffects, SavedEffect},
     entities::{ArmorStand, Cushion, Experience, ItemFrame, Painting},
+    entity_nbt::{self, mob_from_nbt_remote, mob_from_nbt_with_random},
+    falling_block::Damage as FallingDamage,
     fast_hash::FxHashMap,
+    first_person::{
+        Clicks, Destroying, Hand, HandHeights, HandSway, SwingAnimation, SwingDescription,
+        SwingState,
+    },
     game_mode_switcher::GameModeSwitcher,
     gamerules::GameRules,
     hud::{HudAtlas, HudBatch, rgba},
@@ -163,12 +194,18 @@ use horizon_client::{
     keybinds,
     lan::{abilities::PlayerAbilities, guest::SavedBody},
     lang,
-    mobs::{animal_brain, armadillo, bee, villager_brain, warden, Species},
+    mobs::{animal_brain, armadillo, bee, villager_brain, warden, Species, Who},
     mod_list::ModList,
-    particles::Particle,
+    nether_portal::{PortalState, Process as PortalProcess},
+    particles::{Particle, ParticleOptions, ParticleType},
+    projectiles::{Projectile, ProjectileKind, thrown_type},
     raid::Raids,
+    random_sequences::RandomSequences,
     recipe_book::Settings as RecipeBookSettings,
-    save::{block_entity_encode, insecure_uuid, item_from_nbt, item_to_nbt, read_dat, write_dat, Level},
+    save::{
+        block_entity_encode, decode_block_entity, decode_block_entity_for_block,
+        insecure_uuid, item_from_nbt, item_to_nbt, read_dat, write_dat, Level,
+    },
     scoreboard::Scoreboard,
     sculk::WardenSpawnTracker,
     stopwatches::Stopwatches,
@@ -178,8 +215,10 @@ use horizon_client::{
     worldborder::WorldBorder,
 };
 use horizon_core::{
+    biome::{obfuscate_seed, BiomeZoom},
     geometry::{Direction, Vec3},
     nbt::{self, Limits as NbtLimits, Tag},
+    paletted::PalettedContainer,
     position::{BlockPos, ChunkPos},
     random::{EntityRandom, LegacyRandom, LevelRandom, RandomSource},
     ticks::{ChunkTicks, SavedTick, ScheduledTick, TickPriority, TickTypeId},
@@ -187,7 +226,7 @@ use horizon_core::{
 use horizon_world::food::Difficulty;
 use horizon_protocol::{
     packets::{
-        play::{self, Clientbound as C},
+        play::{self, BossAction, BossEvent, Clientbound as C},
         recipes,
     },
     text::literal,
@@ -201,7 +240,7 @@ use horizon_world::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
     io::{Cursor, Read, Seek, SeekFrom, Write},
     ops::ControlFlow,

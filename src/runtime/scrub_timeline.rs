@@ -4,6 +4,27 @@ use super::super::{
     dragon::Crystal,
 };
 use super::scrub_audio::resolve_and_prewarm_sound;
+use super::scrub_continuity::{
+    ClientContinuityTick, capture_client_continuity_tick, clear_client_continuity,
+    snapshot_hand_continuity_range, trim_client_continuity_before,
+    truncate_client_continuity_after,
+};
+use super::scrub_disk_client_codec::{
+    client_blocks_from_frame, client_cont_to_disk, client_frame_to_disk, disk_blocks_to_live,
+};
+use super::scrub_disk_pools_codec::{
+    apply_disk_pools_to_ring, client_pools_to_disk, hydrate_pending_particle_templates,
+};
+use super::scrub_disk_store::{
+    SCRUB_DISK_CLIENT_MIN_TICK, SCRUB_DISK_INDEX_REV, SCRUB_DISK_WORLD_GEN,
+    scrub_disk_get_client_blocks, scrub_disk_get_client_decoded, scrub_disk_is_open,
+    scrub_disk_list_client_segs, scrub_disk_load_client_pools, scrub_disk_save_client_pools,
+    scrub_disk_spill_client_segment, scrub_disk_truncate_after,
+};
+use super::scrub_disk_types::{
+    DiskClientContinuityTick, DiskClientFrame, DiskClientSegBlocks, DiskClientSegFull,
+    DiskClientSegMeta, DiskClientTickBlocks, DiskParticleTemplate,
+};
 use super::scrub_visual_fx::{capture_client_visual_fx, visual_fx_eq, ClientVisualFxSnapshot};
 use super::scrub_perf::*;
 use super::snapshots::{
@@ -34,7 +55,10 @@ use horizon_world::piston_shape::MovingPistonState;
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::Ordering,
+    },
 };
 
 pub const MAX_SCRUB_TICKS: usize = 24_000;
@@ -406,6 +430,7 @@ pub struct PreviewEntityPool {
     pub tridents: FxHashMap<u32, TridentSnapshot>,
     pub rockets: FxHashMap<u32, RocketSnapshot>,
     pub thrown_potions: ThrownPotionsSnapshot,
+    pub entity_last_tick: HashMap<(u8, u32), i64>,
 }
 
 impl PreviewEntityPool {
@@ -424,6 +449,7 @@ impl PreviewEntityPool {
         self.tridents.clear();
         self.rockets.clear();
         self.thrown_potions.clear();
+        self.entity_last_tick.clear();
     }
 
     pub fn get_mob_template(&self, idx: u32) -> Option<&Mob> {
@@ -445,8 +471,14 @@ impl PreviewEntityPool {
         (mobs, ents)
     }
 
-    pub fn gc_unused(&mut self, min_tick: i64, max_tick: i64, frames: &VecDeque<TickHistoryFrame>) {
-        if frames.is_empty() {
+    pub fn gc_unused(
+        &mut self,
+        min_tick: i64,
+        max_tick: i64,
+        frames: &VecDeque<TickHistoryFrame>,
+        has_disk: bool,
+    ) {
+        if frames.is_empty() && !has_disk {
             self.clear();
             return;
         }
@@ -509,16 +541,26 @@ impl PreviewEntityPool {
                 live_rockets.insert(e.id);
             }
         }
-        self.dropped.retain(|id, _| live_items.contains(id));
-        self.orbs.retain(|id, _| live_orbs.contains(id));
-        self.tnts.retain(|id, _| live_tnts.contains(id));
-        self.falling.retain(|id, _| live_falling.contains(id));
-        self.boats.retain(|id, _| live_boats.contains(id));
-        self.carts.retain(|id, _| live_carts.contains(id));
-        self.projectiles.retain(|id, _| live_proj.contains(id));
-        self.crystals.retain(|id, _| live_crystals.contains(id));
-        self.tridents.retain(|id, _| live_tridents.contains(id));
-        self.rockets.retain(|id, _| live_rockets.contains(id));
+        let last = &self.entity_last_tick;
+        let keep = |kind: u8, id: u32, live: &HashSet<u32>| -> bool {
+            live.contains(&id)
+                || (has_disk
+                    && last
+                        .get(&(kind, id))
+                        .is_some_and(|&t| t >= min_tick && t <= max_tick))
+        };
+        self.dropped.retain(|id, _| keep(0, *id, &live_items));
+        self.orbs.retain(|id, _| keep(1, *id, &live_orbs));
+        self.tnts.retain(|id, _| keep(2, *id, &live_tnts));
+        self.falling.retain(|id, _| keep(3, *id, &live_falling));
+        self.boats.retain(|id, _| keep(4, *id, &live_boats));
+        self.carts.retain(|id, _| keep(5, *id, &live_carts));
+        self.projectiles.retain(|id, _| keep(6, *id, &live_proj));
+        self.crystals.retain(|id, _| keep(7, *id, &live_crystals));
+        self.tridents.retain(|id, _| keep(8, *id, &live_tridents));
+        self.rockets.retain(|id, _| keep(9, *id, &live_rockets));
+        self.entity_last_tick
+            .retain(|_, t| *t >= min_tick && *t <= max_tick);
     }
 
     pub fn observe_mob(&mut self, m: &Mob, now_tick: i64) -> u32 {
@@ -550,6 +592,7 @@ impl PreviewEntityPool {
             }
         }
         for d in game.dropped.iter() {
+            self.entity_last_tick.insert((0, d.id), now_tick);
             match self.dropped.get_mut(&d.id) {
                 Some(existing) => {
                     if existing.stack != d.stack {
@@ -562,6 +605,7 @@ impl PreviewEntityPool {
             }
         }
         for o in game.orbs.iter() {
+            self.entity_last_tick.insert((1, o.id), now_tick);
             match self.orbs.get_mut(&o.id) {
                 Some(existing) => {
                     if existing.value != o.value {
@@ -574,25 +618,32 @@ impl PreviewEntityPool {
             }
         }
         for t in game.tnts.iter() {
+            self.entity_last_tick.insert((2, t.id), now_tick);
             self.tnts.entry(t.id).or_insert_with(|| t.clone());
         }
         for f in game.falling.iter() {
+            self.entity_last_tick.insert((3, f.id), now_tick);
             self.falling.entry(f.id).or_insert_with(|| f.clone());
         }
         for b in game.boats.iter() {
+            self.entity_last_tick.insert((4, b.id), now_tick);
             self.boats.entry(b.id).or_insert_with(|| b.clone());
         }
         for c in game.carts.iter() {
+            self.entity_last_tick.insert((5, c.id), now_tick);
             self.carts.entry(c.id).or_insert_with(|| c.clone());
         }
         for p in game.creatures.projectiles.iter() {
+            self.entity_last_tick.insert((6, p.id), now_tick);
             self.projectiles.entry(p.id).or_insert_with(|| p.clone());
         }
         for c in game.crystals.iter() {
+            self.entity_last_tick.insert((7, c.id), now_tick);
             self.crystals.entry(c.id).or_insert_with(|| c.clone());
         }
         let registry = game.pack.assets.registry;
         for t in game.tridents.iter() {
+            self.entity_last_tick.insert((8, t.id), now_tick);
             self.tridents.entry(t.id).or_insert_with(|| {
                 let uuid = game.persist.uuids.get(&t.id).copied().unwrap_or([0; 4]);
                 let raw = game.persist.raw.get(&t.id);
@@ -609,6 +660,7 @@ impl PreviewEntityPool {
             });
         }
         for r in game.rockets.iter() {
+            self.entity_last_tick.insert((9, r.id), now_tick);
             self.rockets.entry(r.id).or_insert_with(|| {
                 let uuid = game.persist.uuids.get(&r.id).copied().unwrap_or([0; 4]);
                 let raw = game.persist.raw.get(&r.id);
@@ -654,6 +706,11 @@ pub struct ScrubHistoryRing {
     pub checkpoint_markers: Vec<i64>,
     pub dim_markers: Vec<(i64, Dim)>,
     pub damage_markers: Vec<i64>,
+    pub disk_world_gen: u64,
+    pub disk_index_rev: u64,
+    pub disk_client_segs: Vec<DiskClientSegMeta>,
+    pub pending_disk_particles: Vec<Option<DiskParticleTemplate>>,
+    pub spilled_until_tick: i64,
     last_border_tag: Option<Tag>,
     last_border: Option<Arc<WorldBorder>>,
     last_inventory: Option<Arc<Vec<Option<ItemStack>>>>,
@@ -845,6 +902,11 @@ impl ScrubHistoryRing {
             checkpoint_markers: Vec::new(),
             dim_markers: Vec::new(),
             damage_markers: Vec::new(),
+            disk_world_gen: 0,
+            disk_index_rev: 0,
+            disk_client_segs: Vec::new(),
+            pending_disk_particles: Vec::new(),
+            spilled_until_tick: i64::MIN,
             last_border_tag: None,
             last_border: None,
             last_inventory: None,
@@ -897,6 +959,11 @@ impl ScrubHistoryRing {
         self.checkpoint_markers.clear();
         self.dim_markers.clear();
         self.damage_markers.clear();
+        self.disk_world_gen = 0;
+        self.disk_index_rev = 0;
+        self.disk_client_segs.clear();
+        self.pending_disk_particles.clear();
+        self.spilled_until_tick = i64::MIN;
         self.last_border_tag = None;
         self.last_border = None;
         self.last_inventory = None;
@@ -922,16 +989,222 @@ impl ScrubHistoryRing {
         self.last_visual_fx = None;
     }
 
-    pub fn time_range(&self) -> Option<(i64, i64)> {
+    pub fn ram_time_range(&self) -> Option<(i64, i64)> {
         let first = self.frames.front()?.game_time;
         let last = self.frames.back()?.game_time;
         Some((first, last))
     }
 
+    pub fn disk_time_range(&self) -> Option<(i64, i64)> {
+        let atomic_min = SCRUB_DISK_CLIENT_MIN_TICK.load(Ordering::Acquire);
+        if atomic_min == i64::MAX || self.disk_client_segs.is_empty() {
+            return None;
+        }
+        let first = self.disk_client_segs.first()?.min_tick.max(atomic_min);
+        let last = self.disk_client_segs.last()?.max_tick;
+        (first <= last).then_some((first, last))
+    }
+
+    pub fn time_range(&self) -> Option<(i64, i64)> {
+        match (self.disk_time_range(), self.ram_time_range()) {
+            (Some((dmin, dmax)), Some((rmin, rmax))) => Some((dmin.min(rmin), dmax.max(rmax))),
+            (Some(d), None) => Some(d),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
+        }
+    }
+
+    pub fn sync_disk_segs_if_changed(&mut self) {
+        if !scrub_disk_is_open() {
+            self.disk_world_gen = 0;
+            self.disk_index_rev = 0;
+            self.disk_client_segs.clear();
+            return;
+        }
+        let wg = SCRUB_DISK_WORLD_GEN.load(Ordering::Acquire);
+        let rev = SCRUB_DISK_INDEX_REV.load(Ordering::Acquire);
+        if self.disk_world_gen == wg && self.disk_index_rev == rev {
+            return;
+        }
+        let (g, segs) = scrub_disk_list_client_segs();
+        if g == 0 {
+            self.disk_world_gen = 0;
+            self.disk_index_rev = 0;
+            self.disk_client_segs.clear();
+            return;
+        }
+        self.disk_client_segs = segs;
+        self.disk_world_gen = g;
+        self.disk_index_rev = rev;
+    }
+
+    fn seed_entity_pool_last_tick_from_disk(&mut self, dmax: i64) {
+        for &id in self.entity_pool.dropped.keys() {
+            self.entity_pool.entity_last_tick.entry((0, id)).or_insert(dmax);
+        }
+        for &id in self.entity_pool.orbs.keys() {
+            self.entity_pool.entity_last_tick.entry((1, id)).or_insert(dmax);
+        }
+        for &id in self.entity_pool.tnts.keys() {
+            self.entity_pool.entity_last_tick.entry((2, id)).or_insert(dmax);
+        }
+        for &id in self.entity_pool.falling.keys() {
+            self.entity_pool.entity_last_tick.entry((3, id)).or_insert(dmax);
+        }
+        for &id in self.entity_pool.boats.keys() {
+            self.entity_pool.entity_last_tick.entry((4, id)).or_insert(dmax);
+        }
+        for &id in self.entity_pool.carts.keys() {
+            self.entity_pool.entity_last_tick.entry((5, id)).or_insert(dmax);
+        }
+        for &id in self.entity_pool.projectiles.keys() {
+            self.entity_pool.entity_last_tick.entry((6, id)).or_insert(dmax);
+        }
+        for &id in self.entity_pool.crystals.keys() {
+            self.entity_pool.entity_last_tick.entry((7, id)).or_insert(dmax);
+        }
+        for &id in self.entity_pool.tridents.keys() {
+            self.entity_pool.entity_last_tick.entry((8, id)).or_insert(dmax);
+        }
+        for &id in self.entity_pool.rockets.keys() {
+            self.entity_pool.entity_last_tick.entry((9, id)).or_insert(dmax);
+        }
+    }
+
+    pub fn sync_disk_client_world(&mut self, game: &Game<'_>) {
+        if !scrub_disk_is_open() {
+            self.disk_world_gen = 0;
+            self.disk_index_rev = 0;
+            self.disk_client_segs.clear();
+            return;
+        }
+        let wg = SCRUB_DISK_WORLD_GEN.load(Ordering::Acquire);
+        let rev = SCRUB_DISK_INDEX_REV.load(Ordering::Acquire);
+        if self.disk_world_gen != wg {
+            let (g, segs) = scrub_disk_list_client_segs();
+            if g == 0 {
+                self.disk_world_gen = 0;
+                self.disk_index_rev = 0;
+                self.disk_client_segs.clear();
+                return;
+            }
+            if self.disk_world_gen != 0 {
+                self.clear();
+            }
+            self.disk_world_gen = g;
+            self.disk_index_rev = rev;
+            self.disk_client_segs = segs;
+            self.spilled_until_tick = self
+                .disk_client_segs
+                .last()
+                .map(|s| s.max_tick)
+                .unwrap_or(i64::MIN);
+            if self.spilled_until_tick > i64::MIN
+                && self
+                    .frames
+                    .front()
+                    .is_some_and(|f| f.game_time <= self.spilled_until_tick)
+            {
+                let cutoff = self.spilled_until_tick;
+                self.frames.retain(|f| f.game_time > cutoff);
+                self.unsealed_inline_frames = self
+                    .frames
+                    .iter()
+                    .filter(|f| matches!(f.particles, ParticleFrameRef::Inline(_)))
+                    .count();
+                self.reference_chunks.clear();
+            }
+            if !self.disk_client_segs.is_empty()
+                && let Some(pools) = scrub_disk_load_client_pools()
+            {
+                let mut pending = std::mem::take(&mut self.pending_disk_particles);
+                apply_disk_pools_to_ring(
+                    self,
+                    &pools,
+                    game,
+                    game.level.seed,
+                    &mut pending,
+                );
+                self.pending_disk_particles = pending;
+                if let Some(dmax) = self.disk_client_segs.last().map(|s| s.max_tick) {
+                    self.seed_entity_pool_last_tick_from_disk(dmax);
+                }
+            }
+        } else if self.disk_index_rev != rev {
+            self.sync_disk_segs_if_changed();
+        }
+    }
+
+    pub fn hydrate_pending_particles_if_needed(&mut self, game: &mut Game<'_>) {
+        if !self.pending_disk_particles.is_empty() {
+            hydrate_pending_particle_templates(
+                game,
+                &mut self.pending_disk_particles,
+                &mut self.particle_templates,
+            );
+        }
+    }
+
+    fn spill_frames_batch(&mut self, game: &Game<'_>, max_count: usize) -> bool {
+        if !scrub_disk_is_open() || max_count == 0 {
+            return false;
+        }
+        let mut block_ticks: Vec<DiskClientTickBlocks> = Vec::with_capacity(max_count);
+        let mut full_frames: Vec<DiskClientFrame> = Vec::with_capacity(max_count);
+        for f in self.frames.iter().filter(|f| f.game_time > self.spilled_until_tick).take(max_count) {
+            let (b, df) = client_frame_to_disk(self, game, f);
+            block_ticks.push(b);
+            full_frames.push(df);
+        }
+        if full_frames.is_empty() {
+            return false;
+        }
+        let min_t = full_frames.first().map(|f| f.game_time).unwrap_or(0);
+        let max_t = full_frames.last().map(|f| f.game_time).unwrap_or(min_t);
+        let cont: Vec<DiskClientContinuityTick> = snapshot_hand_continuity_range(min_t, max_t)
+            .iter()
+            .map(client_cont_to_disk)
+            .collect();
+        let blocks = DiskClientSegBlocks {
+            min_tick: min_t,
+            max_tick: max_t,
+            ticks: block_ticks,
+        };
+        let full = DiskClientSegFull {
+            frames: full_frames,
+            continuity: cont,
+        };
+        let pools = client_pools_to_disk(self, game);
+        if scrub_disk_spill_client_segment(min_t, max_t, blocks, full).is_some() {
+            scrub_disk_save_client_pools(pools);
+            self.spilled_until_tick = self.spilled_until_tick.max(max_t);
+            self.sync_disk_segs_if_changed();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn flush_client_to_disk(&mut self, game: &Game<'_>) {
+        if !scrub_disk_is_open() {
+            return;
+        }
+        self.sync_disk_client_world(game);
+        let mut spilled_any = false;
+        while self.spill_frames_batch(game, RRTL_SEGMENT_TICKS) {
+            spilled_any = true;
+        }
+        if !spilled_any && !self.disk_client_segs.is_empty() {
+            scrub_disk_save_client_pools(client_pools_to_disk(self, game));
+        }
+    }
+
     pub fn gc_entity_pool(&mut self) {
+        self.sync_disk_segs_if_changed();
         self.evictions_since_gc = 0;
+        let has_disk = !self.disk_client_segs.is_empty();
         if let Some((min_t, max_t)) = self.time_range() {
-            self.entity_pool.gc_unused(min_t, max_t, &self.frames);
+            self.entity_pool.gc_unused(min_t, max_t, &self.frames, has_disk);
         } else {
             self.entity_pool.clear();
         }
@@ -1099,40 +1372,37 @@ impl ScrubHistoryRing {
         let mut coalesced_blocks: FxHashMap<(Dim, i32, i32, i32), (u32, i64)> =
             FxHashMap::default();
 
-        for frame in self.frames.iter() {
-            if frame.game_time >= from_tick_inclusive {
-                for s in &frame.sounds {
-                    if self.carried_sounds.len() < 128
-                        && !self.carried_sounds.iter().any(|c| c.identifier == s.identifier)
-                    {
-                        self.carried_sounds.push(s.clone());
-                    }
-                }
+        let mut collected_sounds: Vec<((i64, usize), SoundRecord)> = Vec::new();
+        self.collect_sound_records_in_range(from_tick_inclusive, i64::MAX, &mut collected_sounds);
+        for (_, s) in collected_sounds {
+            if self.carried_sounds.len() < 128
+                && !self.carried_sounds.iter().any(|c| c.identifier == s.identifier)
+            {
+                self.carried_sounds.push(s);
             }
         }
 
-        for frame in self.frames.iter().rev() {
-            if frame.game_time < from_tick_inclusive {
-                break;
-            }
-            for swap in frame.section_swaps.iter().rev() {
-                let key = (frame.dim, swap.cx, swap.cz, swap.s_idx);
-                section_swaps.insert(key, Arc::clone(&swap.old_section));
-                swap_ticks.insert(key, frame.game_time);
-            }
-            for b in frame.biome_deltas.iter().rev() {
-                biome_swaps.insert((frame.dim, b.cx, b.cz, b.s_idx), Arc::clone(&b.old_section));
-            }
-            for l in frame.light_deltas.iter().rev() {
-                light_swaps.insert((frame.dim, l.cx, l.cz, l.s_idx), Arc::clone(&l.old_section));
-            }
-            for d in frame.block_deltas.iter().rev() {
-                coalesced_blocks.insert(
-                    (frame.dim, d.x, d.y, d.z),
-                    (d.old_state, frame.game_time),
-                );
-            }
-        }
+        self.visit_deltas_backward(
+            i64::MAX,
+            from_tick_inclusive.saturating_sub(1),
+            None,
+            |gt, dim, bds, ssws, bms, lds| {
+                for swap in ssws.iter().rev() {
+                    let key = (dim, swap.cx, swap.cz, swap.s_idx);
+                    section_swaps.insert(key, Arc::clone(&swap.old_section));
+                    swap_ticks.insert(key, gt);
+                }
+                for b in bms.iter().rev() {
+                    biome_swaps.insert((dim, b.cx, b.cz, b.s_idx), Arc::clone(&b.old_section));
+                }
+                for l in lds.iter().rev() {
+                    light_swaps.insert((dim, l.cx, l.cz, l.s_idx), Arc::clone(&l.old_section));
+                }
+                for d in bds.iter().rev() {
+                    coalesced_blocks.insert((dim, d.x, d.y, d.z), (d.old_state, gt));
+                }
+            },
+        );
 
         let mut swaps_by_dim_chunk: FxHashMap<(Dim, i32, i32), Vec<(usize, Arc<Section>)>> =
             FxHashMap::default();
@@ -1392,6 +1662,12 @@ impl ScrubHistoryRing {
         delta_frame.light_deltas = light_deltas;
         delta_frame.sounds.clear();
         let max_ticks = scrub_max_history_ticks();
+        if self.frames.len() >= max_ticks
+            && self.frames.front().is_some_and(|f| f.game_time > self.spilled_until_tick)
+        {
+            let batch = RRTL_SEGMENT_TICKS.min((max_ticks / 2).max(60));
+            let _ = self.spill_frames_batch(game, batch);
+        }
         let mut evicted_any = false;
         while self.frames.len() >= max_ticks {
             if let Some(evicted) = self.frames.pop_front() {
@@ -1412,31 +1688,27 @@ impl ScrubHistoryRing {
         self.frames.push_back(delta_frame);
         if let Some(first_t) = self.frames.front().map(|f| f.game_time) {
             trim_client_continuity_before(first_t);
-            self.unloaded_chunks.retain(|_, (t, _)| *t >= first_t);
+            let keep_after = self.time_range().map(|(dmin, _)| dmin).unwrap_or(first_t);
+            self.unloaded_chunks.retain(|_, (t, _)| *t >= keep_after);
         }
         capture_client_continuity_tick(game, pushed_t);
         self.maybe_seal_client_segment();
     }
 
     pub fn prune_dim_snapshots_to_frames(&mut self, active_dim: Dim) {
-        self.dim_snapshot_ticks.retain(|dim, tick| {
-            if *dim == active_dim {
-                return false;
+        let dims: Vec<Dim> = self.dim_snapshot_ticks.keys().copied().collect();
+        for dim in dims {
+            if dim == active_dim {
+                self.dim_snapshot_ticks.remove(&dim);
+                continue;
             }
-            if let Some(last_t) = self
-                .frames
-                .iter()
-                .rev()
-                .find(|f| f.dim == *dim)
-                .map(|f| f.game_time)
-            {
-                *tick = last_t;
-                true
+            if let Some(last_t) = self.find_last_dim_tick(dim) {
+                self.dim_snapshot_ticks.insert(dim, last_t);
             } else {
-                self.dim_snapshots.remove(dim);
-                false
+                self.dim_snapshot_ticks.remove(&dim);
+                self.dim_snapshots.remove(&dim);
             }
-        });
+        }
     }
 
     pub fn record_tick(&mut self, game: &mut Game<'_>) {
@@ -1453,6 +1725,7 @@ impl ScrubHistoryRing {
         if !with_state(|st| st.scrub_enabled) {
             return;
         }
+        self.sync_disk_client_world(game);
         if !force_frozen && !game.clock.runs_normally() {
             return;
         }
@@ -1498,6 +1771,9 @@ impl ScrubHistoryRing {
                         .filter(|f| matches!(f.particles, ParticleFrameRef::Inline(_)))
                         .count();
                     rrtl_truncate_client_after(now - 1);
+                    scrub_disk_truncate_after(now - 1);
+                    self.spilled_until_tick = self.spilled_until_tick.min(now - 1);
+                    self.sync_disk_segs_if_changed();
                     self.checkpoint_markers.retain(|&t| t < now);
                     self.dim_markers.retain(|&(t, _)| t < now);
                     self.damage_markers.retain(|&t| t < now);
@@ -1517,6 +1793,9 @@ impl ScrubHistoryRing {
                         .filter(|f| matches!(f.particles, ParticleFrameRef::Inline(_)))
                         .count();
                     rrtl_truncate_client_after(now - 1);
+                    scrub_disk_truncate_after(now - 1);
+                    self.spilled_until_tick = self.spilled_until_tick.min(now - 1);
+                    self.sync_disk_segs_if_changed();
                     self.checkpoint_markers.retain(|&t| t < now);
                     self.dim_markers.retain(|&(t, _)| t < now);
                     self.damage_markers.retain(|&t| t < now);
@@ -2157,6 +2436,12 @@ impl ScrubHistoryRing {
         }
 
         let max_ticks = scrub_max_history_ticks();
+        if self.frames.len() >= max_ticks
+            && self.frames.front().is_some_and(|f| f.game_time > self.spilled_until_tick)
+        {
+            let batch = RRTL_SEGMENT_TICKS.min((max_ticks / 2).max(60));
+            let _ = self.spill_frames_batch(game, batch);
+        }
         let mut evicted_any = false;
         while self.frames.len() >= max_ticks {
             if let Some(evicted) = self.frames.pop_front() {
@@ -2284,7 +2569,8 @@ impl ScrubHistoryRing {
         });
         if let Some(first_t) = self.frames.front().map(|f| f.game_time) {
             trim_client_continuity_before(first_t);
-            self.unloaded_chunks.retain(|_, (t, _)| *t >= first_t);
+            let keep_after = self.time_range().map(|(dmin, _)| dmin).unwrap_or(first_t);
+            self.unloaded_chunks.retain(|_, (t, _)| *t >= keep_after);
         }
         capture_client_continuity_tick(game, now);
         self.unsealed_inline_frames += 1;
@@ -2438,6 +2724,486 @@ impl ScrubHistoryRing {
         };
 
         Some((prev, left, right, next, alpha))
+    }
+
+    pub fn lookup_disk_continuity(&self, tick: i64) -> Option<ClientContinuityTick> {
+        let seg = self
+            .disk_client_segs
+            .iter()
+            .find(|s| s.min_tick <= tick && tick <= s.max_tick)?;
+        let decoded = scrub_disk_get_client_decoded(seg.seg_id)?;
+        let idx = decoded
+            .continuity
+            .binary_search_by_key(&tick, |c| c.game_time)
+            .ok()?;
+        Some(decoded.continuity[idx].clone())
+    }
+
+    pub fn find_frame_clone(&self, target_tick: i64) -> Option<TickHistoryFrame> {
+        let ram_first = self.frames.front().map(|f| f.game_time);
+        if let Some(rf) = ram_first
+            && target_tick >= rf
+            && !self.frames.is_empty()
+        {
+            return self
+                .frames
+                .iter()
+                .min_by_key(|f| (f.game_time - target_tick).abs())
+                .cloned();
+        }
+        if !self.disk_client_segs.is_empty() {
+            let seg = self
+                .disk_client_segs
+                .iter()
+                .find(|s| s.min_tick <= target_tick && target_tick <= s.max_tick)
+                .or_else(|| {
+                    self.disk_client_segs.iter().min_by_key(|s| {
+                        if target_tick < s.min_tick {
+                            s.min_tick - target_tick
+                        } else {
+                            target_tick - s.max_tick
+                        }
+                    })
+                });
+            if let Some(s) = seg
+                && let Some(decoded) = scrub_disk_get_client_decoded(s.seg_id)
+                && let Some(found) = decoded
+                    .frames
+                    .iter()
+                    .min_by_key(|f| (f.game_time - target_tick).abs())
+            {
+                return Some(found.clone());
+            }
+        }
+        self.frames
+            .iter()
+            .min_by_key(|f| (f.game_time - target_tick).abs())
+            .cloned()
+    }
+
+    pub fn find_last_dim_tick(&self, target_dim: Dim) -> Option<i64> {
+        if let Some(t) = self
+            .frames
+            .iter()
+            .rev()
+            .find(|f| f.dim == target_dim)
+            .map(|f| f.game_time)
+        {
+            return Some(t);
+        }
+        for s in self.disk_client_segs.iter().rev() {
+            if let Some(decoded) = scrub_disk_get_client_decoded(s.seg_id)
+                && let Some(t) = decoded
+                    .frames
+                    .iter()
+                    .rev()
+                    .find(|f| f.dim == target_dim)
+                    .map(|f| f.game_time)
+            {
+                return Some(t);
+            }
+        }
+        None
+    }
+
+    pub fn visit_deltas_backward(
+        &self,
+        from_tick_inclusive: i64,
+        to_tick_exclusive: i64,
+        dim_filter: Option<Dim>,
+        mut f: impl FnMut(
+            i64,
+            Dim,
+            &[BlockDeltaRecord],
+            &[SectionSwapDelta],
+            &[BiomeDeltaRecord],
+            &[LightDeltaRecord],
+        ),
+    ) {
+        let ram_first = self.frames.front().map(|fr| fr.game_time).unwrap_or(i64::MAX);
+        for frame in self.frames.iter().rev() {
+            if frame.game_time <= to_tick_exclusive {
+                break;
+            }
+            if frame.game_time <= from_tick_inclusive
+                && dim_filter.is_none_or(|d| d == frame.dim)
+                && (!frame.block_deltas.is_empty()
+                    || !frame.section_swaps.is_empty()
+                    || !frame.biome_deltas.is_empty()
+                    || !frame.light_deltas.is_empty())
+            {
+                f(
+                    frame.game_time,
+                    frame.dim,
+                    &frame.block_deltas,
+                    &frame.section_swaps,
+                    &frame.biome_deltas,
+                    &frame.light_deltas,
+                );
+            }
+        }
+        let disk_max_allowed = from_tick_inclusive.min(ram_first.saturating_sub(1));
+        if to_tick_exclusive < disk_max_allowed {
+            for seg in self.disk_client_segs.iter().rev() {
+                if !seg.has_world_deltas {
+                    continue;
+                }
+                if seg.max_tick <= to_tick_exclusive || seg.min_tick > disk_max_allowed {
+                    continue;
+                }
+                if let Some(blocks) = scrub_disk_get_client_blocks(seg.seg_id) {
+                    for tb in blocks.ticks.iter().rev() {
+                        if tb.game_time <= to_tick_exclusive {
+                            break;
+                        }
+                        if tb.game_time > disk_max_allowed {
+                            continue;
+                        }
+                        if tb.block_deltas.is_empty()
+                            && tb.section_swaps.is_empty()
+                            && tb.biome_deltas.is_empty()
+                            && tb.light_deltas.is_empty()
+                        {
+                            continue;
+                        }
+                        let d = Dim::from_id(&tb.dim);
+                        if dim_filter.is_some_and(|want| want != d) {
+                            continue;
+                        }
+                        let (bd, ss, bm, ld) = disk_blocks_to_live(tb);
+                        f(tb.game_time, d, &bd, &ss, &bm, &ld);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn visit_deltas_forward(
+        &self,
+        from_tick_exclusive: i64,
+        to_tick_inclusive: i64,
+        dim_filter: Option<Dim>,
+        mut f: impl FnMut(
+            i64,
+            Dim,
+            &[BlockDeltaRecord],
+            &[SectionSwapDelta],
+            &[BiomeDeltaRecord],
+            &[LightDeltaRecord],
+        ),
+    ) {
+        let ram_first = self.frames.front().map(|fr| fr.game_time).unwrap_or(i64::MAX);
+        if from_tick_exclusive < ram_first.saturating_sub(1) {
+            let disk_max_allowed = to_tick_inclusive.min(ram_first.saturating_sub(1));
+            for seg in &self.disk_client_segs {
+                if !seg.has_world_deltas {
+                    continue;
+                }
+                if seg.max_tick <= from_tick_exclusive || seg.min_tick > disk_max_allowed {
+                    continue;
+                }
+                if let Some(blocks) = scrub_disk_get_client_blocks(seg.seg_id) {
+                    for tb in &blocks.ticks {
+                        if tb.game_time > disk_max_allowed {
+                            break;
+                        }
+                        if tb.game_time <= from_tick_exclusive {
+                            continue;
+                        }
+                        if tb.block_deltas.is_empty()
+                            && tb.section_swaps.is_empty()
+                            && tb.biome_deltas.is_empty()
+                            && tb.light_deltas.is_empty()
+                        {
+                            continue;
+                        }
+                        let d = Dim::from_id(&tb.dim);
+                        if dim_filter.is_some_and(|want| want != d) {
+                            continue;
+                        }
+                        let (bd, ss, bm, ld) = disk_blocks_to_live(tb);
+                        f(tb.game_time, d, &bd, &ss, &bm, &ld);
+                    }
+                }
+            }
+        }
+        for frame in &self.frames {
+            if frame.game_time > to_tick_inclusive {
+                break;
+            }
+            if frame.game_time > from_tick_exclusive
+                && dim_filter.is_none_or(|d| d == frame.dim)
+                && (!frame.block_deltas.is_empty()
+                    || !frame.section_swaps.is_empty()
+                    || !frame.biome_deltas.is_empty()
+                    || !frame.light_deltas.is_empty())
+            {
+                f(
+                    frame.game_time,
+                    frame.dim,
+                    &frame.block_deltas,
+                    &frame.section_swaps,
+                    &frame.biome_deltas,
+                    &frame.light_deltas,
+                );
+            }
+        }
+    }
+
+    pub fn collect_sound_records_in_range(
+        &self,
+        min_tick: i64,
+        max_tick: i64,
+        out: &mut Vec<((i64, usize), SoundRecord)>,
+    ) {
+        let ram_first = self.frames.front().map(|fr| fr.game_time).unwrap_or(i64::MAX);
+        if min_tick < ram_first {
+            let disk_max = max_tick.min(ram_first.saturating_sub(1));
+            for seg in &self.disk_client_segs {
+                if !seg.has_sounds || seg.max_tick < min_tick || seg.min_tick > disk_max {
+                    continue;
+                }
+                if let Some(decoded) = scrub_disk_get_client_decoded(seg.seg_id) {
+                    let start = decoded
+                        .frames
+                        .partition_point(|f| f.game_time < min_tick);
+                    for frame in decoded.frames.iter().skip(start) {
+                        if frame.game_time > disk_max {
+                            break;
+                        }
+                        if frame.sounds.is_empty() {
+                            continue;
+                        }
+                        for (s_idx, rec) in frame.sounds.iter().enumerate() {
+                            if !rec.identifier.starts_with("minecraft:music.") {
+                                out.push(((frame.game_time, s_idx), rec.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let start_idx = self.frames.partition_point(|f| f.game_time < min_tick);
+        for frame in self.frames.iter().skip(start_idx) {
+            if frame.game_time > max_tick {
+                break;
+            }
+            if frame.sounds.is_empty() {
+                continue;
+            }
+            for (s_idx, rec) in frame.sounds.iter().enumerate() {
+                if !rec.identifier.starts_with("minecraft:music.") {
+                    out.push(((frame.game_time, s_idx), rec.clone()));
+                }
+            }
+        }
+    }
+
+    pub fn with_frame_window_resolved<R>(
+        &self,
+        target_time: f64,
+        f: impl FnOnce(
+            &TickHistoryFrame,
+            &TickHistoryFrame,
+            &TickHistoryFrame,
+            &TickHistoryFrame,
+            f32,
+        ) -> Option<R>,
+    ) -> Option<R> {
+        let ram_first = self.frames.front().map(|fr| fr.game_time);
+        let disk_limit = ram_first.unwrap_or(i64::MAX);
+        let disk_segs: Vec<&DiskClientSegMeta> = self
+            .disk_client_segs
+            .iter()
+            .filter(|s| s.min_tick < disk_limit)
+            .collect();
+
+        if disk_segs.is_empty() {
+            let (p, l, r, n, a) = self.find_frame_window(target_time)?;
+            return f(p, l, r, n, a);
+        }
+
+        let target_tick = target_time.floor() as i64;
+        if let Some(rf) = ram_first
+            && target_tick >= rf
+            && !self.frames.is_empty()
+        {
+            if self.frames.len() == 1 {
+                let single = &self.frames[0];
+                let prev_seg = disk_segs
+                    .last()
+                    .and_then(|s| scrub_disk_get_client_decoded(s.seg_id));
+                let prev = prev_seg
+                    .as_ref()
+                    .and_then(|seg| seg.frames.iter().rev().find(|fr| fr.game_time < rf))
+                    .filter(|cand| cand.dim == single.dim && single.game_time - cand.game_time <= 2)
+                    .unwrap_or(single);
+                return f(prev, single, single, single, 0.0);
+            }
+            let last_tick = self.frames.back()?.game_time;
+            if target_tick >= last_tick {
+                let l = self.frames.back()?;
+                let prev = self
+                    .frames
+                    .get(self.frames.len().saturating_sub(2))
+                    .filter(|cand| cand.dim == l.dim && l.game_time - cand.game_time <= 2)
+                    .unwrap_or(l);
+                return f(prev, l, l, l, 1.0);
+            }
+            let idx = match self
+                .frames
+                .binary_search_by_key(&target_tick, |fr| fr.game_time)
+            {
+                Ok(i) => i,
+                Err(i) => i.saturating_sub(1),
+            };
+            let next_idx = (idx + 1).min(self.frames.len() - 1);
+            let left = &self.frames[idx];
+            let right = &self.frames[next_idx];
+            let prev_seg = if idx == 0 {
+                disk_segs
+                    .last()
+                    .and_then(|s| scrub_disk_get_client_decoded(s.seg_id))
+            } else {
+                None
+            };
+            let prev = if idx > 0 {
+                let cand = &self.frames[idx - 1];
+                if cand.dim == left.dim && left.game_time - cand.game_time <= 2 {
+                    cand
+                } else {
+                    left
+                }
+            } else if let Some(cand) = prev_seg
+                .as_ref()
+                .and_then(|seg| seg.frames.iter().rev().find(|fr| fr.game_time < rf))
+            {
+                if cand.dim == left.dim && left.game_time - cand.game_time <= 2 {
+                    cand
+                } else {
+                    left
+                }
+            } else {
+                left
+            };
+            let next = if next_idx + 1 < self.frames.len() {
+                let cand = &self.frames[next_idx + 1];
+                if cand.dim == right.dim && cand.game_time - right.game_time <= 2 {
+                    cand
+                } else {
+                    right
+                }
+            } else {
+                right
+            };
+            let tick_delta = right.game_time - left.game_time;
+            let alpha = if tick_delta <= 0 {
+                0.0
+            } else {
+                ((target_time - left.game_time as f64) / tick_delta as f64) as f32
+            }
+            .clamp(0.0, 1.0);
+            return f(prev, left, right, next, alpha);
+        }
+
+        let seg_pos = disk_segs
+            .iter()
+            .rposition(|s| s.min_tick <= target_tick)
+            .unwrap_or(0);
+        let Some(cur_seg) = scrub_disk_get_client_decoded(disk_segs[seg_pos].seg_id) else {
+            let (p, l, r, n, a) = self.find_frame_window(target_time)?;
+            return f(p, l, r, n, a);
+        };
+        let valid_len = cur_seg
+            .frames
+            .partition_point(|fr| fr.game_time < disk_limit);
+        let slice = &cur_seg.frames[..valid_len];
+        if slice.is_empty() {
+            let (p, l, r, n, a) = self.find_frame_window(target_time)?;
+            return f(p, l, r, n, a);
+        }
+        if target_tick <= slice[0].game_time && seg_pos == 0 {
+            let fr = &slice[0];
+            return f(fr, fr, fr, fr, 0.0);
+        }
+        let idx = match slice.binary_search_by_key(&target_tick, |fr| fr.game_time) {
+            Ok(i) => i,
+            Err(i) => i.saturating_sub(1),
+        };
+        let left = &slice[idx];
+        let prev_seg_arc = if idx == 0 && seg_pos > 0 {
+            scrub_disk_get_client_decoded(disk_segs[seg_pos - 1].seg_id)
+        } else {
+            None
+        };
+        let prev = if idx > 0 {
+            let cand = &slice[idx - 1];
+            if cand.dim == left.dim && left.game_time - cand.game_time <= 2 {
+                cand
+            } else {
+                left
+            }
+        } else if let Some(cand) = prev_seg_arc
+            .as_ref()
+            .and_then(|s| s.frames.iter().rev().find(|fr| fr.game_time < left.game_time))
+        {
+            if cand.dim == left.dim && left.game_time - cand.game_time <= 2 {
+                cand
+            } else {
+                left
+            }
+        } else {
+            left
+        };
+
+        let next_seg_arc = if idx + 2 >= slice.len() && seg_pos + 1 < disk_segs.len() {
+            scrub_disk_get_client_decoded(disk_segs[seg_pos + 1].seg_id)
+        } else {
+            None
+        };
+        let next_seg_slice: &[TickHistoryFrame] = match next_seg_arc.as_ref() {
+            Some(ns) => {
+                let nl = ns.frames.partition_point(|fr| fr.game_time < disk_limit);
+                &ns.frames[..nl]
+            }
+            None => &[],
+        };
+        let get_after = |delta: usize| -> Option<&TickHistoryFrame> {
+            let off = idx + delta;
+            if off < slice.len() {
+                Some(&slice[off])
+            } else {
+                let rem = off - slice.len();
+                if rem < next_seg_slice.len() {
+                    Some(&next_seg_slice[rem])
+                } else {
+                    self.frames.get(rem - next_seg_slice.len())
+                }
+            }
+        };
+        let right_opt = get_after(1);
+        let right = right_opt.unwrap_or(left);
+        let next = get_after(2)
+            .filter(|cand| cand.dim == right.dim && cand.game_time - right.game_time <= 2)
+            .unwrap_or(right);
+
+        let tick_delta = right.game_time - left.game_time;
+        let alpha = if right_opt.is_none() {
+            if seg_pos + 1 == disk_segs.len()
+                && self.frames.is_empty()
+                && target_tick >= left.game_time
+            {
+                1.0
+            } else {
+                0.0
+            }
+        } else if tick_delta <= 0 {
+            0.0
+        } else {
+            ((target_time - left.game_time as f64) / tick_delta as f64) as f32
+        }
+        .clamp(0.0, 1.0);
+        f(prev, left, right, next, alpha)
     }
 }
 

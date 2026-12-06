@@ -19,6 +19,11 @@ pub enum ScrubHudAction {
 struct ScrubHudState {
     capsule_rect: [f32; 4],
     track_rect: [f32; 4],
+    disk_track_rect: [f32; 4],
+    ram_track_rect: [f32; 4],
+    disk_split_x: f32,
+    disk_min_tick: i64,
+    ram_min_tick: i64,
     apply_rect: [f32; 4],
     cancel_rect: [f32; 4],
     rev_rect: [f32; 4],
@@ -66,6 +71,11 @@ pub fn scrub_hud_bounds_json() -> String {
         serde_json::json!({
             "capsule": st.capsule_rect,
             "track": st.track_rect,
+            "disk_track_rect": st.disk_track_rect,
+            "ram_track_rect": st.ram_track_rect,
+            "disk_split_x": st.disk_split_x,
+            "disk_min_tick": st.disk_min_tick,
+            "ram_min_tick": st.ram_min_tick,
             "apply_rect": st.apply_rect,
             "cancel_rect": st.cancel_rect,
             "rev_rect": st.rev_rect,
@@ -340,18 +350,15 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
 
         let target_tick = curr.round() as i64;
         let frame_ctx = with_scrub_ring(|ring| {
-            ring.frames
-                .iter()
-                .min_by_key(|f| (f.game_time - target_tick).abs())
-                .and_then(|f| {
-                    hud_context_label(
-                        f.ui.screen,
-                        f.ui.container.is_some()
-                            || f.ui.ender_open.is_some()
-                            || f.ui.craft_table.is_some(),
-                        f.ui.station.is_some(),
-                    )
-                })
+            ring.find_frame_clone(target_tick).and_then(|f| {
+                hud_context_label(
+                    f.ui.screen,
+                    f.ui.container.is_some()
+                        || f.ui.ender_open.is_some()
+                        || f.ui.craft_table.is_some(),
+                    f.ui.station.is_some(),
+                )
+            })
         });
         let avail_all = (cancel_rect[0] - 8.0) - cursor_x;
         if avail_all >= transport_w + 4.0 {
@@ -457,13 +464,86 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
     let track_rect = [track_x, track_y, track_w, track_h];
     draw_rounded_rect(game, draw, track_rect, 3.0, UI_TRACK_BG);
 
+    let (has_disk_archive, ram_min_opt) = with_scrub_ring(|r| {
+        (
+            r.disk_time_range().is_some(),
+            r.ram_time_range().map(|(a, _)| a),
+        )
+    });
     let total_range = (max_t - min_t).max(1) as f64;
+    let split_tick = if has_disk_archive {
+        ram_min_opt.map(|rt| rt.clamp(min_t, max_t)).unwrap_or(max_t)
+    } else {
+        min_t
+    };
+    let split_frac = ((split_tick - min_t) as f64 / total_range).clamp(0.0, 1.0) as f32;
+    let split_x = track_x + track_w * split_frac;
+    let has_disk_span = split_tick > min_t && (split_x - track_x) >= 2.0;
+    let disk_w = if has_disk_span {
+        (split_x - track_x).min(track_w)
+    } else {
+        0.0
+    };
+    if has_disk_span {
+        draw_rounded_rect(
+            game,
+            draw,
+            [track_x, track_y, disk_w, track_h],
+            3.0,
+            0xFF26_535E,
+        );
+    }
+
     let progress = ((curr - min_t as f64) / total_range).clamp(0.0, 1.0) as f32;
     let thumb_cx = track_x + track_w * progress;
-    let fill_w = (track_x + track_w - thumb_cx).max(0.0);
+    let track_end = track_x + track_w;
+    let fill_w = (track_end - thumb_cx).max(0.0);
     if fill_w > 1.0 {
-        draw_rounded_rect(game, draw, [thumb_cx, track_y, fill_w, track_h], 3.0, 0xAA3E_8AFF);
+        if has_disk_span && thumb_cx < split_x {
+            let disk_fill_w = (split_x - thumb_cx).min(fill_w);
+            if disk_fill_w > 1.0 {
+                draw_rounded_rect(
+                    game,
+                    draw,
+                    [thumb_cx, track_y, disk_fill_w, track_h],
+                    3.0,
+                    0x992D_9BA8,
+                );
+            }
+            let ram_fill_w = (track_end - split_x).max(0.0);
+            if ram_fill_w > 1.0 {
+                draw_rounded_rect(
+                    game,
+                    draw,
+                    [split_x, track_y, ram_fill_w, track_h],
+                    3.0,
+                    0xAA3E_8AFF,
+                );
+            }
+        } else {
+            draw_rounded_rect(game, draw, [thumb_cx, track_y, fill_w, track_h], 3.0, 0xAA3E_8AFF);
+        }
     }
+    if has_disk_span {
+        let div_x = (split_x.round() - 0.5).clamp(track_x, track_end - 1.5);
+        draw_rounded_rect(
+            game,
+            draw,
+            [div_x, track_y - 1.0, 1.5, track_h + 2.0],
+            0.5,
+            0x88A8_E6F0,
+        );
+    }
+    let disk_track_rect = if has_disk_span {
+        [track_x, track_y, disk_w, track_h]
+    } else {
+        [0.0; 4]
+    };
+    let ram_track_rect = if has_disk_span {
+        [split_x, track_y, (track_end - split_x).max(0.0), track_h]
+    } else {
+        track_rect
+    };
 
     with_scrub_ring(|ring| {
         for &cp_t in &ring.checkpoint_markers {
@@ -531,6 +611,11 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
         let mut st = c.borrow_mut();
         st.capsule_rect = capsule;
         st.track_rect = track_rect;
+        st.disk_track_rect = disk_track_rect;
+        st.ram_track_rect = ram_track_rect;
+        st.disk_split_x = if has_disk_span { split_x } else { track_x };
+        st.disk_min_tick = if has_disk_span { min_t } else { -1 };
+        st.ram_min_tick = split_tick;
         st.apply_rect = apply_rect;
         st.cancel_rect = cancel_rect;
         st.rev_rect = rev_rect;

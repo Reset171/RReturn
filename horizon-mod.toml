@@ -770,6 +770,17 @@ bindings = [
 ]
 
 [[native.mixin]]
+id = "det-rng-tnt-window-post"
+target = "horizon_client::game::tnt::Game<'_>::add_primed_tnt"
+kind = "RETURN"
+helper = "src/hooks/det/hook_det_tnt_window.rs"
+bindings = [
+  { name = "_val", ty = "()", value = "$value" },
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+  { name = "pos", ty = "horizon_core::position::BlockPos", value = "pos" },
+]
+
+[[native.mixin]]
 id = "det-rng-load-item-transferred"
 target = "horizon_client::game::persist::object_memory::Game<'_>::load_item_transferred"
 kind = "WRAP_OPERATION"

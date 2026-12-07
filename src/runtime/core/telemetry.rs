@@ -518,6 +518,10 @@ pub fn report_status_json(game: &Game<'_>) -> String {
             "bg_disk_persist_in_flight".to_owned(),
             serde_json::Value::from(bg_disk_persist_in_flight() as u64),
         );
+        map.insert(
+            "tnt_rng_window_sec".to_owned(),
+            serde_json::Value::from(with_state(|st| st.tnt_rng_window_sec)),
+        );
     }
     serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_owned())
 }

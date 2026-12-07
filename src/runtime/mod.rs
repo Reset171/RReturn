@@ -4,6 +4,8 @@ pub mod types;
 pub mod policy;
 #[path = "persistence/det_rng.rs"]
 pub mod det_rng;
+#[path = "persistence/det_tnt_rng.rs"]
+pub mod det_tnt_rng;
 #[path = "persistence/mob_disk_extra.rs"]
 pub mod mob_disk_extra;
 #[path = "persistence/mob_disk_brains.rs"]

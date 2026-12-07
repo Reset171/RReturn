@@ -35,6 +35,7 @@ impl UiTab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UiGroup {
     RbAuto,
+    RbDet,
     RbWorld,
     RbEntities,
     RbPlayer,
@@ -51,6 +52,7 @@ impl UiGroup {
     pub fn jump_id(self) -> &'static str {
         match self {
             Self::RbAuto => "rb_auto",
+            Self::RbDet => "rb_det",
             Self::RbWorld => "rb_world",
             Self::RbEntities => "rb_entities",
             Self::RbPlayer => "rb_player",
@@ -67,6 +69,7 @@ impl UiGroup {
     pub fn title_key(self) -> &'static str {
         match self {
             Self::RbAuto => "rreturn.ui.group.rb_auto",
+            Self::RbDet => "rreturn.ui.group.rb_det",
             Self::RbWorld => "rreturn.ui.group.rb_world",
             Self::RbEntities => "rreturn.ui.group.rb_entities",
             Self::RbPlayer => "rreturn.ui.group.rb_player",
@@ -97,6 +100,7 @@ impl UiGroup {
 
 pub const ROLLBACK_GROUPS: &[UiGroup] = &[
     UiGroup::RbAuto,
+    UiGroup::RbDet,
     UiGroup::RbWorld,
     UiGroup::RbEntities,
     UiGroup::RbPlayer,
@@ -114,6 +118,7 @@ pub const SCRUB_GROUPS: &[UiGroup] = &[
 #[derive(Clone, Copy)]
 pub enum SliderUnit {
     Sec,
+    SecOrOff,
     Pct,
     TenthsX,
     SizeMB,
@@ -220,6 +225,7 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_s("min_save_gap_sec", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.min_save_gap_sec", "rreturn.ui.opt.min_save_gap_sec.desc", 5, 120, 5, SliderUnit::Sec),
     opt_s("relax_time_sec", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.relax_time_sec", "rreturn.ui.opt.relax_time_sec.desc", 1, 30, 1, SliderUnit::Sec),
     opt_s("post_combat_save_pct", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.post_combat_save_pct", "rreturn.ui.opt.post_combat_save_pct.desc", 0, 100, 5, SliderUnit::Pct),
+    opt_s("tnt_rng_window_sec", UiTab::Rollback, UiGroup::RbDet, "rreturn.ui.opt.tnt_rng_window_sec", "rreturn.ui.opt.tnt_rng_window_sec.desc", 0, 10, 1, SliderUnit::SecOrOff),
     opt_s("rollback_cooldown_sec", UiTab::Players, UiGroup::RbAuto, "rreturn.ui.opt.rollback_cooldown_sec", "rreturn.ui.opt.rollback_cooldown_sec.desc", 0, 60, 1, SliderUnit::Sec),
     opt_b("blocks", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[0].1, POLICY_SPECS[0].2),
     opt_b("biomes", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[1].1, POLICY_SPECS[1].2),
@@ -400,6 +406,7 @@ pub fn read_slider_setting(st: &RReturnState, id: &str) -> i32 {
         "post_combat_save_pct" => st.post_combat_save_pct,
         "anchor_rotation_sec" => st.anchor.rotation_seconds,
         "rollback_cooldown_sec" => st.anchor.rollback_cooldown_seconds,
+        "tnt_rng_window_sec" => st.tnt_rng_window_sec,
         "scrub_history_seconds" => st.scrub_history_seconds,
         "scrub_disk_limit_mb" => st.scrub_disk_limit_mb,
         "scrub_wheel_sensitivity" => st.scrub_wheel_sensitivity,
@@ -429,6 +436,7 @@ pub fn write_slider_setting(st: &mut RReturnState, id: &str, val: i32) {
             st.anchor.rollback_cooldown_seconds = val.clamp(0, 60);
             st.last_rollback_tick = None;
         }
+        "tnt_rng_window_sec" => st.tnt_rng_window_sec = val.clamp(0, 10),
         "scrub_history_seconds" => st.scrub_history_seconds = val.clamp(30, 1200),
         "scrub_disk_limit_mb" => {
             clear_scrub_disk_limit_kb_override();
@@ -443,6 +451,13 @@ pub fn write_slider_setting(st: &mut RReturnState, id: &str, val: i32) {
 pub fn format_slider_value(val: i32, unit: SliderUnit) -> String {
     match unit {
         SliderUnit::Sec => format!("{} {}", val, tr("rreturn.ui.sec_unit")),
+        SliderUnit::SecOrOff => {
+            if val <= 0 {
+                tr("ui.rreturn.off")
+            } else {
+                format!("{} {}", val, tr("rreturn.ui.sec_unit"))
+            }
+        }
         SliderUnit::Pct => format!("{}{}", val, tr("rreturn.ui.pct_unit")),
         SliderUnit::TenthsX => format!("{:.1}x", val as f32 / 10.0),
         SliderUnit::SizeMB => {

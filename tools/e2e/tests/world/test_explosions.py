@@ -1,5 +1,6 @@
-"""Tests 2 & 3: Massive TNT explosions and future ignition chain isolation."""
+"""Tests 2, 3, 130, 156: Massive TNT explosions, future ignition isolation & TNT RNG window."""
 
+import re
 from .. import setup_clean_env
 
 
@@ -294,4 +295,115 @@ def test_130_mass_tnt_fill_11x11_chain_determinism(h):
         h.command("fill -14 65 -14 24 85 24 minecraft:air")
         h.command("gamerule spawn_mobs true")
         h.command("gamemode survival")
+        h.wait(2)
+
+
+def _parse_motion_vec3(raw):
+    tail = raw.split(":")[-1] if ":" in raw else raw
+    nums = re.findall(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", tail)
+    if len(nums) != 3:
+        return None
+    return [float(x) for x in nums]
+
+
+def _advance_frozen_ticks(h, n, label):
+    gt0 = h.rreturn("status --json")["game_time"]
+    h.command(f"tick step {int(n)}")
+    return _step_until(h, gt0 + int(n), label)
+
+
+def _prime_tnt_at_spot(h, x, y, z):
+    h.command("kill @e[type=tnt]")
+    h.command(f"setblock {x} {y} {z + 1} minecraft:air")
+    h.command(f"setblock {x} {y} {z} minecraft:tnt")
+    h.command(f"setblock {x} {y} {z + 1} minecraft:redstone_block")
+    for _ in range(10):
+        if h.has_entity("@e[type=tnt]"):
+            break
+        _advance_frozen_ticks(h, 1, "prime_tnt_wait")
+    assert h.has_entity("@e[type=tnt]"), f"TNT at ({x}, {y}, {z}) did not prime"
+    raw = h.data_get_entity("@e[type=tnt,limit=1,sort=nearest]", "Motion")
+    vec = _parse_motion_vec3(raw)
+    assert vec is not None, f"Could not parse TNT Motion from: {raw!r}"
+    h.command("kill @e[type=tnt]")
+    h.command(f"setblock {x} {y} {z + 1} minecraft:air")
+    h.command(f"setblock {x} {y} {z} minecraft:air")
+    return vec
+
+
+def test_156_tnt_rng_window_determinism(h):
+    setup_clean_env(h)
+    try:
+        st_init = h.rreturn("status --json")
+        assert st_init.get("tnt_rng_window_sec") == 0, (
+            f"Expected tnt_rng_window_sec to default to 0 (OFF): {st_init}"
+        )
+
+        h.tp(360.5, 70.0, 360.5)
+        h.command("fill 358 69 358 364 69 364 minecraft:bedrock")
+        h.command("fill 358 70 358 364 74 364 minecraft:air")
+        h.command("kill @e[type=!player]")
+        for dx in (2.5, 3.0, 3.5):
+            h.command(f"summon minecraft:chicken {360 + dx} 70.0 363.5 {{Tags:['t156_chicken'],NoAI:0b}}")
+        h.command("tick freeze")
+        h.wait(2)
+
+        h.rreturn("save tnt156_base")
+        h.wait(2)
+
+        # Default OFF: different tick delay shifts vanilla world.random so TNT Motion differs.
+        _advance_frozen_ticks(h, 2, "off_a")
+        v_off_a = _prime_tnt_at_spot(h, 360, 70, 360)
+
+        h.rreturn("load tnt156_base")
+        h.wait(2)
+        _advance_frozen_ticks(h, 20, "off_b")
+        v_off_b = _prime_tnt_at_spot(h, 360, 70, 360)
+        off_delta = abs(v_off_a[0] - v_off_b[0]) + abs(v_off_a[2] - v_off_b[2])
+        assert off_delta > 1e-6, (
+            f"Expected vanilla OFF TNT Motion to vary across delays (a={v_off_a}, b={v_off_b})"
+        )
+
+        # Enable 2-second (40 ticks) TNT impulse window.
+        h.rreturn("load tnt156_base")
+        h.wait(2)
+        h.rreturn("tnt_window 2")
+        st_win = h.rreturn("status --json")
+        assert st_win.get("tnt_rng_window_sec") == 2, f"Expected tnt_rng_window_sec=2: {st_win}"
+
+        h.rreturn("save tnt156_win")
+        h.wait(2)
+
+        _advance_frozen_ticks(h, 4, "win_a")
+        v_win_a1 = _prime_tnt_at_spot(h, 360, 70, 360)
+        v_win_a2 = _prime_tnt_at_spot(h, 360, 70, 360)
+        seq_delta = abs(v_win_a1[0] - v_win_a2[0]) + abs(v_win_a1[2] - v_win_a2[2])
+        assert seq_delta > 1e-6, (
+            f"Second TNT at same pos in same window must use distinct seq angle: a1={v_win_a1}, a2={v_win_a2}"
+        )
+
+        # Rollback and ignite later (+24 ticks, well inside 40-tick window): must match identically.
+        h.rreturn("load tnt156_win")
+        h.wait(2)
+        _advance_frozen_ticks(h, 24, "win_b")
+        v_win_b1 = _prime_tnt_at_spot(h, 360, 70, 360)
+        match_delta = max(abs(v_win_a1[i] - v_win_b1[i]) for i in range(3))
+        assert match_delta < 1e-9, (
+            f"Delayed TNT ignition within 2s window diverged! run1={v_win_a1} run2={v_win_b1}"
+        )
+
+        # Rollback and ignite past window (+55 ticks > 40 ticks): must expire back to vanilla.
+        h.rreturn("load tnt156_win")
+        h.wait(2)
+        _advance_frozen_ticks(h, 55, "win_exp")
+        v_win_exp = _prime_tnt_at_spot(h, 360, 70, 360)
+        exp_delta = abs(v_win_a1[0] - v_win_exp[0]) + abs(v_win_a1[2] - v_win_exp[2])
+        assert exp_delta > 1e-6, (
+            f"TNT ignition beyond 2s window unexpectedly matched windowed angle! win={v_win_a1} exp={v_win_exp}"
+        )
+    finally:
+        h.rreturn("tnt_window 0")
+        h.command("tick unfreeze")
+        h.command("kill @e[type=!player]")
+        h.command("fill 358 69 358 364 74 364 minecraft:air")
         h.wait(2)

@@ -2,6 +2,7 @@ use super::super::{Dim, Game};
 use super::benchmark::*;
 use super::capture::capture_level_snapshot;
 use super::det_rng::*;
+use super::det_tnt_rng::set_tnt_window_anchor;
 use super::disk_persist::*;
 use super::hydration::hydrate_slot_from_disk_on_server;
 use super::restore_level::{
@@ -86,6 +87,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
     let t_start = std::time::Instant::now();
     mark_det_rng_server_thread(true);
     clear_det_rng_transient_caches();
+    set_tnt_window_anchor(snap.game_time);
     let is_scrub = matches!(origin, RollbackOrigin::ScrubSnapshot { .. });
     let prev_dim = game.dim;
     bench_begin_fast(true, snap.game_time);

@@ -107,6 +107,7 @@
   "rreturn.ui.jump.reset": "Reset",
 
   "rreturn.ui.group.rb_auto": "ROLLBACK & AUTOSAVE",
+  "rreturn.ui.group.rb_det": "DETERMINISM",
   "rreturn.ui.group.rb_world": "WORLD & BLOCKS",
   "rreturn.ui.group.rb_entities": "ENTITIES & DROPS",
   "rreturn.ui.group.rb_player": "PLAYER STATE (GLOBAL)",
@@ -250,6 +251,8 @@
   "rreturn.ui.opt.post_combat_save_pct.desc": "Chance to lock a checkpoint after combat",
   "rreturn.ui.opt.save_on_boss_defeat": "Save on Boss Defeat",
   "rreturn.ui.opt.save_on_boss_defeat.desc": "Immediate checkpoint after killing a boss",
+  "rreturn.ui.opt.tnt_rng_window_sec": "TNT Impulse Window",
+  "rreturn.ui.opt.tnt_rng_window_sec.desc": "Time window keeping player-lit TNT trajectory identical after rollback",
 
   "rreturn.ui.opt.anchor_mode": "Key Player Mode",
   "rreturn.ui.opt.anchor_mode.desc": "Determines which deaths rewind the timeline",

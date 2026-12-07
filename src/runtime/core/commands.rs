@@ -144,6 +144,7 @@ pub fn execute_rreturn_command(
             }
         }
         "autosave" => handle_autosave_subcommand(game, &words[2..]),
+        "tnt_window" | "tnt_rng_window" => handle_tnt_window_subcommand(game, &words[2..]),
         "bench" | "benchmark" => handle_bench_subcommand(game, &words[2..], requester),
         "hitboxes" | "f3" => {
             let mode = words.get(2).copied();
@@ -202,7 +203,7 @@ pub fn execute_rreturn_command(
                 }
             }
         }
-        _ => "[RReturn] Usage: /rreturn <set|load|json|status|slot|policy|metrics|anchor|death|autosave|scrub|settings|bench|f3|dev>".to_owned(),
+        _ => "[RReturn] Usage: /rreturn <set|load|json|status|slot|policy|metrics|anchor|death|autosave|tnt_window|scrub|settings|bench|f3|dev>".to_owned(),
     };
     vec![reply]
 }

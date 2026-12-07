@@ -477,6 +477,7 @@ impl PlayerOverrideEntrySchema {
 #[serde(default)]
 struct SettingsFileSchema {
     death_rollback: bool,
+    tnt_rng_window_sec: i32,
     #[serde(rename = "checkpointPolicy")]
     checkpoint_policy: CheckpointPolicySchema,
     autosave: AutosaveSchema,
@@ -494,6 +495,7 @@ impl Default for SettingsFileSchema {
     fn default() -> Self {
         Self {
             death_rollback: true,
+            tnt_rng_window_sec: 0,
             checkpoint_policy: CheckpointPolicySchema::default(),
             autosave: AutosaveSchema::default(),
             adaptive: AdaptiveSchema::default(),
@@ -529,6 +531,7 @@ impl SettingsFileSchema {
         });
         Self {
             death_rollback: st.death_rollback,
+            tnt_rng_window_sec: st.tnt_rng_window_sec.clamp(0, 10),
             checkpoint_policy: CheckpointPolicySchema {
                 rollback: NestedPolicySchema::from_policy(&st.policy),
             },
@@ -574,6 +577,7 @@ impl SettingsFileSchema {
 
     fn apply_to_state(&self, st: &mut RReturnState, include_world_player_state: bool) {
         st.death_rollback = self.death_rollback;
+        st.tnt_rng_window_sec = self.tnt_rng_window_sec.clamp(0, 10);
         st.policy = self.checkpoint_policy.rollback.to_policy();
         st.auto_save = self.autosave.auto_save;
         st.adaptive_mode = self.autosave.adaptive_mode;
@@ -651,6 +655,7 @@ pub fn copy_configurable_settings(
     include_world_player_state: bool,
 ) {
     dst.death_rollback = src.death_rollback;
+    dst.tnt_rng_window_sec = src.tnt_rng_window_sec.clamp(0, 10);
     dst.auto_save = src.auto_save;
     dst.adaptive_mode = src.adaptive_mode;
     dst.use_random_interval = src.use_random_interval;

@@ -10,6 +10,7 @@ use super::scrub_hud::{
     clamp_virtual_cursor_to_gui, get_scrub_real_cursor, get_scrub_virtual_cursor,
 };
 use super::storage::slot_dir;
+use super::disk_persist::flush_ui_disk_persist_for_path;
 use super::types::*;
 use horizon_client::{
     chat::{self, ChatSource},
@@ -360,8 +361,9 @@ pub fn load_disk_client_ui_slot_only(
     if world_root.as_os_str().is_empty() {
         return None;
     }
-    flush_background_disk_worker_only();
-    let disk: DiskUiSnapshot = read_rrui_file(&ui_slot_file(world_root, slot))?;
+    let path = ui_slot_file(world_root, slot);
+    flush_ui_disk_persist_for_path(&path);
+    let disk: DiskUiSnapshot = read_rrui_file(&path)?;
     Some(Arc::new(disk.to_live()))
 }
 

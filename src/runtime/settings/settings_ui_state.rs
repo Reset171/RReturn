@@ -11,6 +11,7 @@ use super::settings_catalog::{
 use super::settings_ui_draw::*;
 use super::settings_ui_icons::{draw_ui_icon, draw_ui_icon_sized, UiIcon};
 use super::settings_ui_players::{collect_listed_uuids, draw_players_tab};
+use super::settings_ui_slots::{flush_slot_ui_ops, refresh_slots_from_server};
 use super::settings_ui_tabs::{draw_grouped_tab, draw_search_tab, draw_system_tab};
 use super::types::*;
 use super::ui::{load_global_settings, save_current_settings, save_global_settings, sync_scrub_runtime};
@@ -54,11 +55,15 @@ pub fn open_global_settings_modal() {
         let mut ui = cell.borrow_mut();
         ui.mode = SettingsUiMode::Global;
         ui.global_modal_open = true;
-        if ui.active_tab == UiTab::Players {
+        if matches!(ui.active_tab, UiTab::Players | UiTab::Slots) {
             ui.active_tab = UiTab::Rollback;
         }
         ui.search_query.clear();
         ui.search_focused = false;
+        ui.slot_input_focused = false;
+        ui.slot_confirm_delete = None;
+        ui.slot_feedback = None;
+        ui.pending_slot_op = None;
         ui.scroll_y = 0.0;
         ui.target_scroll_y = 0.0;
         ui.dragging_slider = None;
@@ -78,6 +83,9 @@ pub fn close_global_settings_modal() {
         ui.mode = SettingsUiMode::World;
         ui.search_query.clear();
         ui.search_focused = false;
+        ui.slot_input_focused = false;
+        ui.slot_confirm_delete = None;
+        ui.pending_slot_op = None;
         ui.dragging_slider = None;
         ui.dragging_scroll = None;
         ui.pending_jump_section = None;
@@ -117,12 +125,18 @@ pub fn request_open_settings_tab(game: &mut Game<'_>, tab: Option<UiTab>) {
         ui.scroll_y = 0.0;
         ui.target_scroll_y = 0.0;
         ui.search_focused = false;
+        ui.slot_input_focused = false;
+        ui.slot_confirm_delete = None;
+        ui.slot_feedback = None;
+        ui.slots_loaded = false;
+        ui.pending_slot_op = None;
         ui.dragging_slider = None;
         ui.dragging_scroll = None;
         ui.pending_jump_section = None;
         ui.pending_close = false;
         ui.pending_open = true;
     });
+    refresh_slots_from_server(game);
     if game.mod_screen_open(MOD_ID) {
         UI_STATE.with(|cell| cell.borrow_mut().pending_open = false);
     }
@@ -140,6 +154,7 @@ pub fn settings_ui_bounds_json() -> String {
         let tab_name = match ui.active_tab {
             UiTab::Rollback => "rollback",
             UiTab::Scrub => "scrub",
+            UiTab::Slots => "slots",
             UiTab::Players => "players",
             UiTab::System => "system",
         };
@@ -147,6 +162,20 @@ pub fn settings_ui_bounds_json() -> String {
             SettingsUiMode::World => "world",
             SettingsUiMode::Global => "global",
         };
+        let slots_json: Vec<serde_json::Value> = ui
+            .slots
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "name": s.name,
+                    "exists": s.exists,
+                    "is_active": s.is_active,
+                    "game_time": s.game_time,
+                    "saved_at_unix": s.saved_at_unix,
+                    "guests_count": s.guests_count,
+                })
+            })
+            .collect();
         serde_json::json!({
             "mode": mode_name,
             "global_open": ui.global_modal_open,
@@ -160,6 +189,11 @@ pub fn settings_ui_bounds_json() -> String {
             "player_scope_scrub": ui.player_scope_scrub,
             "player_heads": snapshot_player_head_skins(),
             "hotkeys": ui.bound_hotkeys,
+            "slot_input": ui.slot_input,
+            "slot_input_focused": ui.slot_input_focused,
+            "slots_can_admin": ui.slots_can_admin,
+            "slots_can_save": ui.slots_can_save,
+            "slots": slots_json,
             "controls": controls,
         })
         .to_string()
@@ -197,6 +231,8 @@ pub fn flush_settings_ui_actions(game: &mut Game<'_>) {
         }
         return;
     }
+
+    flush_slot_ui_ops(game);
 
     if open_req && game.mod_screen_open(MOD_ID) {
         UI_STATE.with(|cell| cell.borrow_mut().pending_open = false);

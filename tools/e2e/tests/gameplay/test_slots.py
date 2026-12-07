@@ -2,7 +2,9 @@
 
 import os
 import shutil
+import tempfile
 import time
+from pathlib import Path
 from tools.e2e.rreturn_harness import default_saves_dir
 from .. import setup_clean_env
 
@@ -448,4 +450,202 @@ def test_155_fast_cow_hot_rollback_and_rrch_cold_load(h):
     h.command("kill @e[type=!player,distance=..64]")
     h.command("fill 1796 64 1796 1804 70 1804 minecraft:air")
     h.wait(2)
+
+
+def test_157_slots_ui_management_and_screenshots(h):
+    """Test 157: World-mode Slots tab UI create/save/select/load/delete CRUD and EN/RU screenshots."""
+    setup_clean_env(h)
+    scratch_dir = Path(tempfile.gettempdir()) / "rreturn_e2e_screenshots"
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    orig_lang = None
+    try:
+        lang_res = h.raw_send("options-get lang")
+        if isinstance(lang_res, dict) and lang_res.get("value"):
+            orig_lang = lang_res.get("value")
+    except Exception:
+        orig_lang = None
+
+    def ui_bounds():
+        res = h.rreturn("ui bounds")
+        assert isinstance(res, dict) and "controls" in res, f"Expected UI bounds dict: {res}"
+        return res
+
+    def ui_pt(tag):
+        b = ui_bounds()
+        controls = b["controls"]
+        if tag not in controls:
+            win = b.get("window", [40, 20, 400, 220])
+            sx = int(round(win[0] + win[2] * 0.65))
+            sy = int(round(win[1] + win[3] * 0.65))
+            for _ in range(12):
+                h.raw_send(f"scroll-at {sx} {sy} -2")
+                time.sleep(0.1)
+                controls = ui_bounds()["controls"]
+                if tag in controls:
+                    return controls[tag]
+        assert tag in controls, f"Missing UI control '{tag}' in {sorted(controls.keys())}"
+        return controls[tag]
+
+    try:
+        h.tp(10.5, 70.0, 10.5)
+        h.command("fill 8 69 8 12 69 12 minecraft:stone")
+        h.command("fill 8 70 8 12 73 12 minecraft:air")
+        h.command("setblock 10 70 12 minecraft:diamond_block")
+        h.command("clear @s")
+        h.command("give @s minecraft:emerald 5")
+        h.wait(4)
+
+        # Open K -> navigate to Slots tab.
+        h.raw_send("key k tap")
+        time.sleep(0.2)
+        assert h.screen().get("screen") == "mod", f"Expected mod screen on K: {h.screen()}"
+        sx, sy = ui_pt("tab.slots")
+        h.raw_send(f"click-at {sx} {sy}")
+        time.sleep(0.2)
+        b0 = ui_bounds()
+        assert b0["active_tab"] == "slots", b0
+        assert "slot.input" in b0["controls"] and "slot.create" in b0["controls"], b0["controls"]
+        assert "slot.save.default" in b0["controls"], b0["controls"]
+        assert "slot.delete.default" not in b0["controls"], "default slot must never have delete button"
+
+        # Invalid slot name validation & clear button.
+        ix, iy = ui_pt("slot.input")
+        h.raw_send(f"click-at {ix} {iy}")
+        time.sleep(0.1)
+        h.raw_send("type bad slot!")
+        time.sleep(0.15)
+        b_inv = ui_bounds()
+        assert b_inv.get("slot_input") == "bad slot!", b_inv
+        assert "slot.input_clear" in b_inv["controls"], b_inv["controls"]
+        cx, cy = ui_pt("slot.input_clear")
+        h.raw_send(f"click-at {cx} {cy}")
+        time.sleep(0.15)
+        assert ui_bounds().get("slot_input") == "", "Expected slot input cleared"
+
+        # Create named slot 'speedrun_1' from UI.
+        h.raw_send("type speedrun_1")
+        time.sleep(0.15)
+        crx, cry = ui_pt("slot.create")
+        h.raw_send(f"click-at {crx} {cry}")
+        h.wait(4)
+        b1 = ui_bounds()
+        assert b1.get("slot_input") == "", f"Slot input did not reset after create: {b1}"
+        slot_names_1 = [s["name"] for s in b1.get("slots", [])]
+        assert "speedrun_1" in slot_names_1, f"speedrun_1 missing in UI slots: {b1}"
+        sr1 = next(s for s in b1["slots"] if s["name"] == "speedrun_1")
+        assert sr1["is_active"] is True and sr1["exists"] is True, sr1
+        assert h.rreturn("status --json").get("current_slot") == "speedrun_1"
+
+        # Modify world & items, create 'speedrun_2' via UI.
+        h.raw_send("key esc tap")
+        time.sleep(0.15)
+        assert h.screen().get("screen") == "playing", h.screen()
+        h.command("setblock 10 70 12 minecraft:cobblestone")
+        h.command("clear @s")
+        h.wait(3)
+
+        h.raw_send("key k tap")
+        time.sleep(0.2)
+        b2 = ui_bounds()
+        if b2["active_tab"] != "slots":
+            sx, sy = ui_pt("tab.slots")
+            h.raw_send(f"click-at {sx} {sy}")
+            time.sleep(0.2)
+        ix, iy = ui_pt("slot.input")
+        h.raw_send(f"click-at {ix} {iy}")
+        time.sleep(0.1)
+        h.raw_send("type speedrun_2")
+        time.sleep(0.15)
+        crx, cry = ui_pt("slot.create")
+        h.raw_send(f"click-at {crx} {cry}")
+        h.wait(4)
+
+        b_both = ui_bounds()
+        both_names = [s["name"] for s in b_both.get("slots", [])]
+        assert "speedrun_1" in both_names and "speedrun_2" in both_names, b_both
+        h.raw_send(f"screenshot {scratch_dir / 'slots_ui_en.png'}")
+        time.sleep(0.15)
+
+        # Verify Russian locale rendering at 1280x720 too.
+        try:
+            h.raw_send("options-set lang ru_ru")
+            time.sleep(0.3)
+            h.raw_send(f"screenshot {scratch_dir / 'slots_ui_ru.png'}")
+            time.sleep(0.15)
+        finally:
+            if orig_lang:
+                try:
+                    h.raw_send(f"options-set lang {orig_lang}")
+                    time.sleep(0.2)
+                except Exception:
+                    pass
+
+        # Load 'speedrun_1' from UI -> settings must close & world/inventory must rewind.
+        lx, ly = ui_pt("slot.load.speedrun_1")
+        h.raw_send(f"click-at {lx} {ly}")
+        h.wait(6)
+        assert h.screen().get("screen") == "playing", (
+            f"Expected UI to close cleanly on slot load, got: {h.screen()}"
+        )
+        assert "diamond_block" in h.block(10, 70, 12).get("block", ""), (
+            f"Block did not rewind to diamond_block via UI load: {h.block(10, 70, 12)}"
+        )
+        assert h.inventory().get("counts", {}).get("minecraft:emerald") == 5, (
+            f"Inventory emeralds did not rewind via UI load: {h.inventory()}"
+        )
+        assert h.rreturn("status --json").get("current_slot") == "speedrun_1"
+
+        # Reopen UI: select 'default' active, double-click delete 'speedrun_2' & 'speedrun_1'.
+        h.raw_send("key k tap")
+        time.sleep(0.2)
+        if ui_bounds()["active_tab"] != "slots":
+            sx, sy = ui_pt("tab.slots")
+            h.raw_send(f"click-at {sx} {sy}")
+            time.sleep(0.2)
+
+        sel_x, sel_y = ui_pt("slot.select.default")
+        h.raw_send(f"click-at {sel_x} {sel_y}")
+        h.wait(3)
+        assert h.rreturn("status --json").get("current_slot") == "default"
+
+        for target in ("speedrun_2", "speedrun_1"):
+            dx, dy = ui_pt(f"slot.delete.{target}")
+            h.raw_send(f"click-at {dx} {dy}")
+            time.sleep(0.15)
+            # First click arms confirmation; slot still exists.
+            assert any(s["name"] == target for s in ui_bounds().get("slots", [])), (
+                f"Single click deleted {target} without confirmation!"
+            )
+            dx2, dy2 = ui_pt(f"slot.delete.{target}")
+            h.raw_send(f"click-at {dx2} {dy2}")
+            h.wait(4)
+            assert not any(s["name"] == target for s in ui_bounds().get("slots", [])), (
+                f"{target} still present in UI after confirm delete"
+            )
+            slot_dir = default_saves_dir(h.instance) / h.world / "rreturn" / "slots" / target
+            assert not slot_dir.exists(), f"{target} directory still exists on disk: {slot_dir}"
+
+        h.raw_send("key esc tap")
+        time.sleep(0.15)
+    finally:
+        for _ in range(3):
+            try:
+                if h.screen().get("screen") == "mod":
+                    h.raw_send("key esc tap")
+                    time.sleep(0.15)
+                else:
+                    break
+            except Exception:
+                break
+        if orig_lang:
+            try:
+                h.raw_send(f"options-set lang {orig_lang}")
+            except Exception:
+                pass
+        h.rreturn("slot select default")
+        h.rreturn("slot delete speedrun_1")
+        h.rreturn("slot delete speedrun_2")
+        h.command("clear @s")
+        h.command("fill 8 69 8 12 73 12 minecraft:air")
+        h.wait(2)
 

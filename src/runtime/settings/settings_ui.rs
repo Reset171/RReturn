@@ -11,6 +11,7 @@ use super::settings_catalog::{
 use super::settings_ui_draw::*;
 use super::settings_ui_icons::{draw_ui_icon, draw_ui_icon_sized, UiIcon};
 use super::settings_ui_players::{collect_listed_uuids, draw_players_tab};
+use super::settings_ui_slots::draw_slots_tab;
 use super::settings_ui_tabs::{draw_grouped_tab, draw_search_tab, draw_system_tab};
 use super::types::*;
 use super::ui::{load_global_settings, save_current_settings, save_global_settings, sync_scrub_runtime};
@@ -75,6 +76,7 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
         mode,
         rb_counts,
         sc_counts,
+        slots_cnt,
         player_cnt,
         active_tab,
         search_q,
@@ -82,7 +84,7 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
         scroll_y,
     ) = with_ui_state_cell(|cell| {
         let mut ui = cell.borrow_mut();
-        if ui.mode == SettingsUiMode::Global && ui.active_tab == UiTab::Players {
+        if ui.mode == SettingsUiMode::Global && matches!(ui.active_tab, UiTab::Players | UiTab::Slots) {
             ui.active_tab = UiTab::Rollback;
         }
         let m = ui.mode;
@@ -93,10 +95,12 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
                 st.online_players.len().max(st.player_overrides.len()),
             )
         });
+        let sl_c = ui.slots.iter().filter(|s| s.exists).count();
         (
             m,
             rb_c,
             sc_c,
+            sl_c,
             pl_c,
             ui.active_tab,
             ui.search_query.clone(),
@@ -164,6 +168,7 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
         let icon = match tab {
             UiTab::Rollback => UiIcon::Rollback,
             UiTab::Scrub => UiIcon::Scrub,
+            UiTab::Slots => UiIcon::Slots,
             UiTab::Players => UiIcon::Players,
             UiTab::System => UiIcon::System,
         };
@@ -180,6 +185,7 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
         let badge = match tab {
             UiTab::Rollback => format!("{}/{}", rb_counts.0, rb_counts.1),
             UiTab::Scrub => format!("{}/{}", sc_counts.0, sc_counts.1),
+            UiTab::Slots => format!("{}", slots_cnt),
             UiTab::Players => format!("{}", player_cnt),
             UiTab::System => String::new(),
         };
@@ -199,6 +205,7 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
         let tab_tag = match tab {
             UiTab::Rollback => "tab.rollback",
             UiTab::Scrub => "tab.scrub",
+            UiTab::Slots => "tab.slots",
             UiTab::Players => "tab.players",
             UiTab::System => "tab.system",
         };
@@ -269,6 +276,9 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
             match active_tab {
                 UiTab::Rollback | UiTab::Scrub => {
                     draw_grouped_tab(canvas, draw, &mut ui, active_tab, list_bounds, scroll_y, [mx, my], &mut list_regions)
+                }
+                UiTab::Slots => {
+                    draw_slots_tab(canvas, draw, &mut ui, list_bounds, scroll_y, [mx, my], &mut list_regions)
                 }
                 UiTab::Players => {
                     draw_players_tab(canvas, draw, &mut ui, game_time, list_bounds, scroll_y, [mx, my], &mut list_regions)

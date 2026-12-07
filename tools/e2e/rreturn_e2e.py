@@ -46,6 +46,7 @@ from tools.e2e.tests.gameplay.test_slots import (
     test_44_disk_checkpoint_singleplayer_uuid_fallback,
     test_124_disk_checkpoint_reopen_entity_type_client_sync,
     test_155_fast_cow_hot_rollback_and_rrch_cold_load,
+    test_157_slots_ui_management_and_screenshots,
 )
 from tools.e2e.tests.gameplay.test_policies import test_12_policy_selective_inventory
 from tools.e2e.tests.gameplay.test_containers import (
@@ -410,6 +411,7 @@ def build_test_catalog():
         (154, "Test 154: Scrub Disk Circular Budget Eviction", "scrubbing", test_154_scrub_disk_circular_budget_eviction),
         (155, "Test 155: Fast CoW Hot Rollback and RRCH Cold Load", "slots", test_155_fast_cow_hot_rollback_and_rrch_cold_load),
         (156, "Test 156: TNT Impulse Determinism Window", "explosions", test_156_tnt_rng_window_determinism),
+        (157, "Test 157: Slots Tab UI Management and Screenshots", "slots", test_157_slots_ui_management_and_screenshots),
     ]
 
 

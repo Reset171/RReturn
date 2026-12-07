@@ -6,6 +6,7 @@ pub enum UiIcon {
     RReturnLogo,
     Rollback,
     Scrub,
+    Slots,
     Players,
     System,
     Clock,
@@ -23,6 +24,7 @@ impl UiIcon {
             Self::RReturnLogo => "rreturn:rreturn_icons/rreturn_logo",
             Self::Rollback => "rreturn:rreturn_icons/rollback",
             Self::Scrub => "rreturn:rreturn_icons/scrub",
+            Self::Slots => "rreturn:rreturn_icons/slots",
             Self::Players => "rreturn:rreturn_icons/players",
             Self::System => "rreturn:rreturn_icons/system",
             Self::Clock => "rreturn:rreturn_icons/clock",
@@ -175,6 +177,20 @@ fn draw_vector_fallback<C: UiCanvas>(vc: &mut VecCtx<'_, C>, icon: UiIcon) {
             ] {
                 vc.stroke([x, y0], [x, y1], 2.2);
             }
+        }
+        UiIcon::Slots => {
+            vc.poly(&[[5.0, 6.0], [19.0, 6.0]], 2.1);
+            vc.poly(&[[4.0, 10.0], [20.0, 10.0]], 2.1);
+            vc.poly(
+                &[
+                    [3.5, 13.5],
+                    [20.5, 13.5],
+                    [20.5, 20.5],
+                    [3.5, 20.5],
+                    [3.5, 13.5],
+                ],
+                2.1,
+            );
         }
         UiIcon::Players => {
             vc.circle([9.0, 7.5], 3.5, 12, 2.1);

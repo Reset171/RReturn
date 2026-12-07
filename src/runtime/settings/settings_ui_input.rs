@@ -12,6 +12,7 @@ use super::settings_catalog::{
 use super::settings_ui_draw::*;
 use super::settings_ui_icons::{draw_ui_icon, draw_ui_icon_sized, UiIcon};
 use super::settings_ui_players::{collect_listed_uuids, draw_players_tab};
+use super::settings_ui_slots::queue_create_slot_from_input;
 use super::settings_ui_tabs::{draw_grouped_tab, draw_search_tab, draw_system_tab};
 use super::types::*;
 use super::ui::{load_global_settings, save_current_settings, save_global_settings, sync_scrub_runtime};
@@ -30,7 +31,11 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
     let (mode, action_opt, win_rect) = with_ui_state_cell(|cell| {
         let mut ui = cell.borrow_mut();
         ui.search_focused = false;
+        ui.slot_input_focused = false;
         let found = ui.hit_regions.iter().rev().find(|r| hit_in_rect(mx, my, r.rect)).map(|r| r.action.clone());
+        if !matches!(found, Some(HitAction::DeleteSlot(_))) {
+            ui.slot_confirm_delete = None;
+        }
         (ui.mode, found, ui.window_bounds)
     });
     let close_now = || {
@@ -72,19 +77,24 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
         }),
         HitAction::SelectTab(tab) => with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
-            if ui.mode == SettingsUiMode::Global && tab == UiTab::Players {
+            if ui.mode == SettingsUiMode::Global && matches!(tab, UiTab::Players | UiTab::Slots) {
                 return;
             }
             ui.active_tab = tab;
             ui.search_query.clear();
             ui.search_focused = false;
+            ui.slot_input_focused = false;
+            ui.slot_confirm_delete = None;
             ui.scroll_y = 0.0;
             ui.target_scroll_y = 0.0;
             ui.pending_jump_section = None;
+            if tab == UiTab::Slots && ui.mode == SettingsUiMode::World {
+                ui.pending_slot_op = Some(PendingSlotOp::Refresh);
+            }
         }),
         HitAction::JumpToSection(tab, sec_id, scope_opt) => with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
-            if ui.mode == SettingsUiMode::Global && tab == UiTab::Players {
+            if ui.mode == SettingsUiMode::Global && matches!(tab, UiTab::Players | UiTab::Slots) {
                 return;
             }
             let same_tab = ui.active_tab == tab && ui.search_query.trim().is_empty();
@@ -103,6 +113,57 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                 ui.scroll_y = 0.0;
                 ui.target_scroll_y = 0.0;
                 ui.pending_jump_section = Some(sec_id);
+            }
+        }),
+        HitAction::RefreshSlots => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.slot_feedback = None;
+            ui.pending_slot_op = Some(PendingSlotOp::Refresh);
+        }),
+        HitAction::FocusSlotInput => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.slot_input_focused = true;
+            ui.search_focused = false;
+        }),
+        HitAction::ClearSlotInput => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.slot_input.clear();
+            ui.slot_input_focused = true;
+            ui.slot_feedback = None;
+        }),
+        HitAction::CreateSlotFromInput => with_ui_state_cell(|cell| {
+            queue_create_slot_from_input(&mut cell.borrow_mut());
+        }),
+        HitAction::SaveSlot(name) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            if !ui.slots_can_save {
+                ui.slot_feedback = Some((tr("command.rreturn.no_permission"), true));
+            } else {
+                ui.pending_slot_op = Some(PendingSlotOp::Save(name));
+            }
+        }),
+        HitAction::LoadSlot(name) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            if !ui.slots_can_admin {
+                ui.slot_feedback = Some((tr("command.rreturn.no_permission"), true));
+            } else {
+                ui.pending_slot_op = Some(PendingSlotOp::Load(name));
+            }
+        }),
+        HitAction::SelectSlot(name) => with_ui_state_cell(|cell| {
+            cell.borrow_mut().pending_slot_op = Some(PendingSlotOp::Select(name));
+        }),
+        HitAction::DeleteSlot(name) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            if name == "default" {
+                ui.slot_feedback = Some((tr("rreturn.ui.slots.cannot_delete_default"), true));
+            } else if !ui.slots_can_admin {
+                ui.slot_feedback = Some((tr("command.rreturn.no_permission"), true));
+            } else if ui.slot_confirm_delete.as_deref() == Some(name.as_str()) {
+                ui.slot_confirm_delete = None;
+                ui.pending_slot_op = Some(PendingSlotOp::Delete(name));
+            } else {
+                ui.slot_confirm_delete = Some(name);
             }
         }),
         HitAction::SetAutoSaveMode(sched_mode) => {
@@ -310,7 +371,14 @@ pub fn handle_settings_key_core(
     if key == "key.keyboard.escape" {
         let cleared = with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
-            if ui.search_focused && !ui.search_query.is_empty() {
+            ui.slot_confirm_delete = None;
+            if ui.slot_input_focused && !ui.slot_input.is_empty() {
+                ui.slot_input.clear();
+                true
+            } else if ui.slot_input_focused {
+                ui.slot_input_focused = false;
+                true
+            } else if ui.search_focused && !ui.search_query.is_empty() {
                 ui.search_query.clear();
                 ui.scroll_y = 0.0;
                 ui.target_scroll_y = 0.0;
@@ -331,7 +399,23 @@ pub fn handle_settings_key_core(
     }
 
     if (modifiers & 2) != 0 && key == "key.keyboard.f" {
-        with_ui_state_cell(|cell| cell.borrow_mut().search_focused = true);
+        with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.slot_input_focused = false;
+            ui.search_focused = true;
+        });
+        return true;
+    }
+    if with_ui_state_cell(|cell| cell.borrow().slot_input_focused) {
+        if key == "key.keyboard.backspace" {
+            with_ui_state_cell(|cell| {
+                let mut ui = cell.borrow_mut();
+                ui.slot_input.pop();
+                ui.slot_feedback = None;
+            });
+        } else if key == "key.keyboard.enter" || key == "key.keyboard.keypad_enter" {
+            with_ui_state_cell(|cell| queue_create_slot_from_input(&mut cell.borrow_mut()));
+        }
         return true;
     }
     if with_ui_state_cell(|cell| cell.borrow().search_focused) {
@@ -388,6 +472,13 @@ pub fn handle_settings_char_core(ch: char, modifiers: u32) {
     }
     with_ui_state_cell(|cell| {
         let mut ui = cell.borrow_mut();
+        if ui.slot_input_focused {
+            if ui.slot_input.chars().count() < 32 {
+                ui.slot_input.push(ch);
+                ui.slot_feedback = None;
+            }
+            return;
+        }
         if !ui.search_focused {
             return;
         }

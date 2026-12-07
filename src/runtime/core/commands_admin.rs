@@ -36,7 +36,7 @@ pub fn delete_slot_on_server(game: &mut Game<'_>, slot: &str) -> bool {
     if name.is_empty() || name == "default" || !is_valid_slot_name(name) {
         return false;
     }
-    flush_and_wait_disk_persists(game);
+    discard_or_wait_slot_disk_persist(name);
     clear_slot_disk_region_files(name);
     delete_slot_snapshot(name);
     delete_client_slot_snapshot(name);
@@ -52,9 +52,19 @@ pub fn delete_slot_on_server(game: &mut Game<'_>, slot: &str) -> bool {
 }
 
 pub fn collect_server_slot_snapshot(game: &mut Game<'_>) -> (Vec<SlotUiEntry>, bool, bool) {
-    flush_and_wait_disk_persists(game);
     let active = with_state(|st| st.current_slot.clone());
-    let entries = collect_slot_ui_entries(&game.world_root, &active);
+    let mut entries = collect_slot_ui_entries(&game.world_root, &active);
+    overlay_pending_slot_ui_entries(&mut entries, &active);
+    let mut prewarmed = 0usize;
+    for e in &entries {
+        if prewarmed >= 2 {
+            break;
+        }
+        if e.exists && get_slot_snapshot_clone(&e.name).is_none() {
+            prewarm_fast_chunks_async(slot_dir(&game.world_root, &e.name));
+            prewarmed += 1;
+        }
+    }
     let can_admin = has_level_4_permission(game, None);
     let can_save = has_cheat_permission(game, None);
     (entries, can_admin, can_save)

@@ -106,6 +106,7 @@ pub fn execute_rreturn_command(
         }
         "purge_memory" => {
             flush_and_wait_disk_persists(game);
+            clear_prewarmed_fast_chunks();
             clear_all_slots();
             clear_client_snapshots();
             "[RReturn] In-memory snapshots cleared.".to_owned()

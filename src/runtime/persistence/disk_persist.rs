@@ -53,6 +53,11 @@ static BG_DISK_PERSIST_LAST_NS: AtomicU64 = AtomicU64::new(0);
 static BG_DISK_PERSIST_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static BG_DISK_COPY_LOCK: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
 static SLOT_DISK_REGION_FILES: OnceLock<Mutex<HashMap<String, HashSet<PathBuf>>>> = OnceLock::new();
+static IN_FLIGHT_PERSIST_SLOTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+static IN_FLIGHT_UI_PATHS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+static RAM_SLOT_UI_METAS: OnceLock<Mutex<HashMap<String, (i64, u64, u32)>>> = OnceLock::new();
+static PREWARMED_FAST_CHUNKS: OnceLock<Mutex<VecDeque<(PathBuf, DiskFastChunksFile)>>> = OnceLock::new();
+static PREWARM_FAST_TX: OnceLock<mpsc::Sender<PathBuf>> = OnceLock::new();
 
 pub fn bump_chunk_unload_epoch() {
     CHUNK_UNLOAD_EPOCH.fetch_add(1, Ordering::Release);
@@ -192,6 +197,22 @@ fn encode_fast_chunks_payload(
 }
 
 pub fn read_fast_chunks_file(cp_dir: &Path) -> Option<DiskFastChunksFile> {
+    if let Some(cached) = PREWARMED_FAST_CHUNKS
+        .get_or_init(|| Mutex::new(VecDeque::new()))
+        .lock()
+        .ok()
+        .and_then(|mut q| {
+            q.iter()
+                .position(|(p, _)| p == cp_dir)
+                .and_then(|i| q.remove(i).map(|(_, f)| f))
+        })
+    {
+        return Some(cached);
+    }
+    read_fast_chunks_file_from_disk(cp_dir)
+}
+
+fn read_fast_chunks_file_from_disk(cp_dir: &Path) -> Option<DiskFastChunksFile> {
     let mut f = fs::File::open(cp_dir.join("chunks_fast.rrch")).ok()?;
     let mut hdr = [0u8; RRCH_HEADER_LEN];
     f.read_exact(&mut hdr).ok()?;
@@ -256,6 +277,10 @@ pub struct DiskSlotPersistJob {
 
 enum BgDiskJob {
     PersistSlot(Box<DiskSlotPersistJob>),
+    FlushBarrier(mpsc::SyncSender<()>),
+}
+
+enum UiDiskJob {
     PersistUi {
         path: PathBuf,
         ui: DiskUiSnapshot,
@@ -264,6 +289,141 @@ enum BgDiskJob {
 }
 
 static DISK_PERSIST_TX: OnceLock<mpsc::Sender<BgDiskJob>> = OnceLock::new();
+static UI_PERSIST_TX: OnceLock<mpsc::Sender<UiDiskJob>> = OnceLock::new();
+
+fn in_flight_slots_lock() -> &'static Mutex<HashMap<String, usize>> {
+    IN_FLIGHT_PERSIST_SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn in_flight_ui_lock() -> &'static Mutex<HashMap<PathBuf, usize>> {
+    IN_FLIGHT_UI_PATHS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn ram_slot_ui_metas_lock() -> &'static Mutex<HashMap<String, (i64, u64, u32)>> {
+    RAM_SLOT_UI_METAS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn bump_in_flight_slot(slot: &str, delta: isize) {
+    if let Ok(mut map) = in_flight_slots_lock().lock() {
+        let cur = map.get(slot).copied().unwrap_or(0);
+        let next = if delta >= 0 {
+            cur.saturating_add(delta as usize)
+        } else {
+            cur.saturating_sub((-delta) as usize)
+        };
+        if next == 0 {
+            map.remove(slot);
+        } else {
+            map.insert(slot.to_owned(), next);
+        }
+    }
+}
+
+pub fn is_slot_persist_in_flight(slot: &str) -> bool {
+    let clean = slot.trim();
+    in_flight_slots_lock()
+        .lock()
+        .is_ok_and(|m| m.get(clean).copied().unwrap_or(0) > 0)
+}
+
+pub fn record_ram_slot_ui_meta(slot: &str, game_time: i64, guests_count: u32) {
+    let clean = slot.trim();
+    if !is_valid_slot_name(clean) {
+        return;
+    }
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut map) = ram_slot_ui_metas_lock().lock() {
+        map.insert(clean.to_owned(), (game_time, now_unix, guests_count));
+    }
+}
+
+fn clear_ram_slot_ui_meta_if_tick(slot: &str, game_time: i64) {
+    let clean = slot.trim();
+    if let Ok(mut map) = ram_slot_ui_metas_lock().lock()
+        && map.get(clean).is_some_and(|&(gt, _, _)| gt == game_time)
+    {
+        map.remove(clean);
+    }
+}
+
+pub fn clear_ram_slot_ui_meta(slot: &str) {
+    let clean = slot.trim();
+    if let Ok(mut map) = ram_slot_ui_metas_lock().lock() {
+        map.remove(clean);
+    }
+}
+
+pub fn overlay_pending_slot_ui_entries(entries: &mut Vec<SlotUiEntry>, active_slot: &str) {
+    let metas: Vec<(String, (i64, u64, u32))> = ram_slot_ui_metas_lock()
+        .lock()
+        .map(|m| m.iter().map(|(k, &v)| (k.clone(), v)).collect())
+        .unwrap_or_default();
+    if metas.is_empty() {
+        return;
+    }
+    for (slot, (game_time, saved_at_unix, guests_count)) in metas {
+        if let Some(existing) = entries.iter_mut().find(|e| e.name == slot) {
+            if !existing.exists || saved_at_unix >= existing.saved_at_unix {
+                existing.exists = true;
+                existing.game_time = game_time;
+                existing.saved_at_unix = saved_at_unix;
+                existing.guests_count = guests_count;
+            }
+            existing.is_active = existing.name == active_slot;
+        } else if slot != "default" {
+            entries.push(SlotUiEntry {
+                is_active: slot == active_slot,
+                name: slot,
+                exists: true,
+                game_time,
+                saved_at_unix,
+                guests_count,
+            });
+        }
+    }
+    let default_entry = entries.iter().position(|e| e.name == "default").map(|i| entries.remove(i));
+    entries.sort_by(|a, b| {
+        b.saved_at_unix
+            .cmp(&a.saved_at_unix)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    if let Some(def) = default_entry {
+        entries.insert(0, def);
+    }
+}
+
+fn ui_persist_tx() -> &'static mpsc::Sender<UiDiskJob> {
+    UI_PERSIST_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<UiDiskJob>();
+        let _ = std::thread::Builder::new()
+            .name("rreturn-ui-persist".to_owned())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        UiDiskJob::PersistUi { path, ui } => {
+                            let _ = write_rrui_file(&path, &ui);
+                            if let Ok(mut map) = in_flight_ui_lock().lock() {
+                                let cur = map.get(&path).copied().unwrap_or(0);
+                                if cur <= 1 {
+                                    map.remove(&path);
+                                } else {
+                                    map.insert(path, cur - 1);
+                                }
+                            }
+                            BG_DISK_PERSIST_IN_FLIGHT.fetch_sub(1, Ordering::Release);
+                        }
+                        UiDiskJob::FlushBarrier(reply) => {
+                            let _ = reply.send(());
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
 
 fn disk_persist_tx() -> &'static mpsc::Sender<BgDiskJob> {
     DISK_PERSIST_TX.get_or_init(|| {
@@ -274,16 +434,14 @@ fn disk_persist_tx() -> &'static mpsc::Sender<BgDiskJob> {
                 while let Ok(job) = rx.recv() {
                     match job {
                         BgDiskJob::PersistSlot(slot_job) => {
+                            let slot_key = slot_job.slot.trim().to_owned();
                             let t0 = Instant::now();
                             worker_process_persist_slot(*slot_job);
                             BG_DISK_PERSIST_LAST_NS.store(
                                 t0.elapsed().as_nanos().min(u64::MAX as u128) as u64,
                                 Ordering::Relaxed,
                             );
-                            BG_DISK_PERSIST_IN_FLIGHT.fetch_sub(1, Ordering::Release);
-                        }
-                        BgDiskJob::PersistUi { path, ui } => {
-                            let _ = write_rrui_file(&path, &ui);
+                            bump_in_flight_slot(&slot_key, -1);
                             BG_DISK_PERSIST_IN_FLIGHT.fetch_sub(1, Ordering::Release);
                         }
                         BgDiskJob::FlushBarrier(reply) => {
@@ -331,6 +489,7 @@ fn worker_process_persist_slot(mut job: DiskSlotPersistJob) {
         return;
     }
     let cp_dir = slot_dir(&job.world_root, &clean);
+    invalidate_prewarmed_fast_chunks(&cp_dir);
     let Some(parent_dir) = cp_dir.parent() else {
         return;
     };
@@ -468,6 +627,8 @@ fn worker_process_persist_slot(mut job: DiskSlotPersistJob) {
     if had_existing {
         let _ = fs::remove_dir_all(&backup_dir);
     }
+    invalidate_prewarmed_fast_chunks(&cp_dir);
+    clear_ram_slot_ui_meta_if_tick(&clean, job.game_time);
 }
 
 pub fn enqueue_pending_disk_persist(world_root: &Path, slot: &str, snap: Arc<TimelineSnapshot>) {
@@ -475,7 +636,9 @@ pub fn enqueue_pending_disk_persist(world_root: &Path, slot: &str, snap: Arc<Tim
     if !is_valid_slot_name(&clean) {
         return;
     }
+    invalidate_prewarmed_fast_chunks(&slot_dir(world_root, &clean));
     let wr = world_root.to_path_buf();
+    record_ram_slot_ui_meta(&clean, snap.game_time, snap.guests.len() as u32);
     PENDING_DISK_PERSISTS.with(|q| {
         let mut q = q.borrow_mut();
         q.retain(|p| p.slot != clean);
@@ -625,11 +788,14 @@ fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersi
         save_tables: game.save.tables.get().cloned(),
     };
 
+    let clean_slot = job.slot.clone();
+    bump_in_flight_slot(&clean_slot, 1);
     BG_DISK_PERSIST_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
     if disk_persist_tx()
         .send(BgDiskJob::PersistSlot(Box::new(job)))
         .is_err()
     {
+        bump_in_flight_slot(&clean_slot, -1);
         BG_DISK_PERSIST_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -641,7 +807,7 @@ pub fn dispatch_pending_disk_persists(game: &mut Game<'_>) {
     }
 }
 
-pub fn flush_and_wait_disk_persists(game: &mut Game<'_>) {
+pub fn dispatch_all_pending_disk_persists(game: &mut Game<'_>) {
     loop {
         let next = PENDING_DISK_PERSISTS.with(|q| q.borrow_mut().pop_front());
         match next {
@@ -649,6 +815,30 @@ pub fn flush_and_wait_disk_persists(game: &mut Game<'_>) {
             None => break,
         }
     }
+}
+
+pub fn prepare_disk_for_slot_rollback(game: &mut Game<'_>, slot: &str, need_disk: bool) {
+    dispatch_all_pending_disk_persists(game);
+    if !need_disk {
+        return;
+    }
+    wait_if_bg_disk_copying_world();
+    if is_slot_persist_in_flight(slot) {
+        flush_background_disk_worker_only();
+    }
+}
+
+pub fn discard_or_wait_slot_disk_persist(slot: &str) {
+    let clean = slot.trim();
+    clear_ram_slot_ui_meta(clean);
+    PENDING_DISK_PERSISTS.with(|q| q.borrow_mut().retain(|p| p.slot != clean));
+    if is_slot_persist_in_flight(clean) {
+        flush_background_disk_worker_only();
+    }
+}
+
+pub fn flush_and_wait_disk_persists(game: &mut Game<'_>) {
+    dispatch_all_pending_disk_persists(game);
     flush_background_disk_worker_only();
 }
 
@@ -657,19 +847,103 @@ pub fn flush_background_disk_worker_only() {
     if disk_persist_tx().send(BgDiskJob::FlushBarrier(tx)).is_ok() {
         let _ = rx.recv();
     }
+    if let Some(ui_tx) = UI_PERSIST_TX.get() {
+        let (utx, urx) = mpsc::sync_channel(1);
+        if ui_tx.send(UiDiskJob::FlushBarrier(utx)).is_ok() {
+            let _ = urx.recv();
+        }
+    }
+}
+
+pub fn flush_ui_disk_persist_for_path(path: &Path) {
+    let pending = in_flight_ui_lock()
+        .lock()
+        .is_ok_and(|m| m.get(path).copied().unwrap_or(0) > 0);
+    if !pending {
+        return;
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    if ui_persist_tx().send(UiDiskJob::FlushBarrier(tx)).is_ok() {
+        let _ = rx.recv();
+    }
 }
 
 pub fn enqueue_ui_disk_persist(path: PathBuf, ui: DiskUiSnapshot) {
+    if let Ok(mut map) = in_flight_ui_lock().lock() {
+        *map.entry(path.clone()).or_insert(0) += 1;
+    }
     BG_DISK_PERSIST_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
-    if disk_persist_tx()
-        .send(BgDiskJob::PersistUi { path, ui })
+    if ui_persist_tx()
+        .send(UiDiskJob::PersistUi { path: path.clone(), ui })
         .is_err()
     {
+        if let Ok(mut map) = in_flight_ui_lock().lock() {
+            let cur = map.get(&path).copied().unwrap_or(0);
+            if cur <= 1 {
+                map.remove(&path);
+            } else {
+                map.insert(path, cur - 1);
+            }
+        }
         BG_DISK_PERSIST_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
+pub fn invalidate_prewarmed_fast_chunks(cp_dir: &Path) {
+    if let Ok(mut q) = PREWARMED_FAST_CHUNKS
+        .get_or_init(|| Mutex::new(VecDeque::new()))
+        .lock()
+    {
+        q.retain(|(p, _)| p != cp_dir);
+    }
+}
+
+pub fn clear_prewarmed_fast_chunks() {
+    if let Ok(mut q) = PREWARMED_FAST_CHUNKS
+        .get_or_init(|| Mutex::new(VecDeque::new()))
+        .lock()
+    {
+        q.clear();
+    }
+}
+
+pub fn prewarm_fast_chunks_async(cp_dir: PathBuf) {
+    let already = PREWARMED_FAST_CHUNKS
+        .get_or_init(|| Mutex::new(VecDeque::new()))
+        .lock()
+        .is_ok_and(|q| q.iter().any(|(p, _)| p == &cp_dir));
+    if already || !cp_dir.join("chunks_fast.rrch").is_file() {
+        return;
+    }
+    let tx = PREWARM_FAST_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let _ = std::thread::Builder::new()
+            .name("rreturn-slot-prewarm".to_owned())
+            .spawn(move || {
+                while let Ok(dir) = rx.recv() {
+                    if let Some(parsed) = read_fast_chunks_file_from_disk(&dir)
+                        && let Ok(mut q) = PREWARMED_FAST_CHUNKS
+                            .get_or_init(|| Mutex::new(VecDeque::new()))
+                            .lock()
+                    {
+                        q.retain(|(p, _)| p != &dir);
+                        while q.len() >= 2 {
+                            q.pop_front();
+                        }
+                        q.push_back((dir, parsed));
+                    }
+                }
+            });
+        tx
+    });
+    let _ = tx.send(cp_dir);
+}
+
 pub fn clear_pending_disk_persists() {
     PENDING_DISK_PERSISTS.with(|q| q.borrow_mut().clear());
+    if let Ok(mut map) = ram_slot_ui_metas_lock().lock() {
+        map.clear();
+    }
+    clear_prewarmed_fast_chunks();
     clear_all_slot_disk_region_files();
 }

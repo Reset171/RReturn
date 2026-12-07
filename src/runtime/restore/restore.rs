@@ -47,7 +47,7 @@ pub fn rollback_slot_checkpoint_on_server_opts(
     let mut snap = match get_slot_snapshot_clone(slot) {
         Some(s) => s,
         None => {
-            flush_and_wait_disk_persists(game);
+            prepare_disk_for_slot_rollback(game, slot, true);
             match hydrate_slot_from_disk_on_server(game, slot) {
                 Some(s) => s,
                 None => return false,
@@ -59,7 +59,7 @@ pub fn rollback_slot_checkpoint_on_server_opts(
     let target_dim = resolve_rollback_target_dim(game, &snap, &live_policy, false);
 
     if !snap.levels.contains_key(&target_dim) {
-        flush_and_wait_disk_persists(game);
+        prepare_disk_for_slot_rollback(game, slot, true);
         if let Some(hydrated) = hydrate_slot_from_disk_on_server(game, slot) {
             snap = hydrated;
         }
@@ -100,10 +100,10 @@ pub fn apply_timeline_snapshot_on_server_opts(
     };
 
     let t_flush = std::time::Instant::now();
+    if let RollbackOrigin::DiskSlot(slot) = origin {
+        prepare_disk_for_slot_rollback(game, slot, need_disk_restore);
+    }
     if need_disk_restore {
-        if matches!(origin, RollbackOrigin::DiskSlot(_)) {
-            flush_and_wait_disk_persists(game);
-        }
         let _ = game.save.flush();
         for parked in game.levels.parked.values() {
             let _ = parked.save.flush();

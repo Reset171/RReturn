@@ -526,8 +526,18 @@ def test_157_slots_ui_management_and_screenshots(h):
         h.raw_send("type speedrun_1")
         h.wait(2)
         crx, cry = ui_pt("slot.create")
+        t_ui_save_0 = time.perf_counter()
         h.raw_send(f"click-at {crx} {cry}")
         h.wait(4)
+        ui_save_elapsed_ms = (time.perf_counter() - t_ui_save_0) * 1000.0
+        st_after_ui_save = h.rreturn("status --json")
+        save_bench = st_after_ui_save.get("last_save_benchmark") or {}
+        assert save_bench.get("total_ms", 9999.0) < 250.0, (
+            f"Slots UI save blocked too long on server: {save_bench}"
+        )
+        assert ui_save_elapsed_ms < 2500.0, (
+            f"Slots UI save stalled wall clock: {ui_save_elapsed_ms:.1f} ms"
+        )
         b1 = ui_bounds()
         assert b1.get("slot_input") == "", f"Slot input did not reset after create: {b1}"
         slot_names_1 = [s["name"] for s in b1.get("slots", [])]
@@ -582,10 +592,19 @@ def test_157_slots_ui_management_and_screenshots(h):
 
         # Load 'speedrun_1' from UI -> settings must close & world/inventory must rewind.
         lx, ly = ui_pt("slot.load.speedrun_1")
+        t_ui_load_0 = time.perf_counter()
         h.raw_send(f"click-at {lx} {ly}")
         h.wait(6)
+        ui_load_elapsed_ms = (time.perf_counter() - t_ui_load_0) * 1000.0
         assert h.screen().get("screen") == "playing", (
             f"Expected UI to close cleanly on slot load, got: {h.screen()}"
+        )
+        load_bench = h.rreturn("status --json").get("last_benchmark") or {}
+        assert load_bench.get("flush_save_ns", 999_999_999) < 100_000_000, (
+            f"Slots UI load stalled waiting for unrelated disk flush: {load_bench}"
+        )
+        assert ui_load_elapsed_ms < 2500.0, (
+            f"Slots UI load stalled wall clock: {ui_load_elapsed_ms:.1f} ms"
         )
         assert "diamond_block" in h.block(10, 70, 12).get("block", ""), (
             f"Block did not rewind to diamond_block via UI load: {h.block(10, 70, 12)}"

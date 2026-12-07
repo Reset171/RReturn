@@ -379,6 +379,7 @@ pub struct RReturnState {
     pub f3_loop_hitboxes: bool,
     pub dev_mode: bool,
     pub scrub_enabled: bool,
+    pub tnt_rng_window_sec: i32,
 }
 
 impl Default for RReturnState {
@@ -428,6 +429,7 @@ impl Default for RReturnState {
             last_load_e2e_benchmark: None,
             f3_loop_hitboxes: true,
             dev_mode: std::env::var_os("RRETURN_DEV").is_some_and(|v| v == "1" || v == "true"),
+            tnt_rng_window_sec: 0,
         }
     }
 }
@@ -438,6 +440,7 @@ static SCRUB_REVERSE_AUDIO_ATOMIC: AtomicBool = AtomicBool::new(true);
 static SCRUB_SHOW_HUD_ATOMIC: AtomicBool = AtomicBool::new(true);
 static SCRUB_DISK_KB_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static DIAG_LOGS_ATOMIC: AtomicBool = AtomicBool::new(false);
+static TNT_RNG_WINDOW_SEC_ATOMIC: AtomicI32 = AtomicI32::new(0);
 
 pub fn set_scrub_disk_limit_kb_override(kb: u64) {
     SCRUB_DISK_KB_OVERRIDE.store(true, Ordering::Relaxed);
@@ -459,6 +462,11 @@ pub fn sync_scrub_atomics_from_state(st: &RReturnState) {
         set_scrub_disk_limit_bytes(mb * 1024 * 1024);
     }
     DIAG_LOGS_ATOMIC.store(st.logs, Ordering::Relaxed);
+    TNT_RNG_WINDOW_SEC_ATOMIC.store(st.tnt_rng_window_sec.clamp(0, 10), Ordering::Relaxed);
+}
+
+pub fn tnt_rng_window_ticks() -> i64 {
+    i64::from(TNT_RNG_WINDOW_SEC_ATOMIC.load(Ordering::Relaxed).clamp(0, 10)) * 20
 }
 
 pub fn scrub_max_history_ticks() -> usize {

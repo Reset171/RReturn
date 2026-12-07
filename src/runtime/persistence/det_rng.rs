@@ -1,4 +1,5 @@
 use super::super::{Game, Mob};
+use super::det_tnt_rng::reset_tnt_window_all;
 use super::VillageSiegeSnapshot;
 use horizon_client::{
     mobs::{animal_brain, armadillo, bee, warden, Species},
@@ -83,6 +84,7 @@ pub fn reset_det_rng_for_world(seed: i64) {
     DET_RNG_ACTIVE.with(|c| c.set(true));
     DET_RNG_UNIQUIFIER.with(|c| c.set(init_nonzero_uniquifier(seed)));
     clear_det_rng_transient_caches();
+    reset_tnt_window_all();
     DET_TRADER_TICK_DELAY.with(|c| c.set(1200));
     DET_VILLAGE_SIEGE.with(|c| c.set(VillageSiegeSnapshot::default()));
 }

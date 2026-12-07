@@ -2,6 +2,7 @@ use super::super::{
     Dim, Game,
 };
 use super::det_rng::*;
+use super::det_tnt_rng::set_tnt_window_anchor;
 use super::persistence::{save_checkpoint_to_disk, save_slot_to_disk_with_facts};
 use super::scrub_perf::*;
 use super::snapshots::*;
@@ -543,6 +544,7 @@ pub fn create_slot_checkpoint_on_server_opts(
     if let Ok(mut tr) = loop_tracker().write() {
         tr.on_checkpoint(game.world.game_time);
     }
+    set_tnt_window_anchor(now);
     record_scrub_checkpoint_marker(game.world.game_time);
 
     let t_queue = std::time::Instant::now();

@@ -107,6 +107,7 @@
   "rreturn.ui.jump.reset": "Сброс",
 
   "rreturn.ui.group.rb_auto": "ОТКАТ И АВТОСОХРАНЕНИЕ",
+  "rreturn.ui.group.rb_det": "ДЕТЕРМИНИЗМ",
   "rreturn.ui.group.rb_world": "БЛОКИ И МИР",
   "rreturn.ui.group.rb_entities": "СУЩНОСТИ И ЛУТ",
   "rreturn.ui.group.rb_player": "ИГРОК (ГЛОБАЛЬНО)",
@@ -250,6 +251,8 @@
   "rreturn.ui.opt.post_combat_save_pct.desc": "Вероятность точки после завершения боя",
   "rreturn.ui.opt.save_on_boss_defeat": "Сохранение после босса",
   "rreturn.ui.opt.save_on_boss_defeat.desc": "Фиксировать прогресс после победы над боссом",
+  "rreturn.ui.opt.tnt_rng_window_sec": "Окно импульса TNT",
+  "rreturn.ui.opt.tnt_rng_window_sec.desc": "Окно времени с одинаковой траекторией ручного поджига после отката",
 
   "rreturn.ui.opt.anchor_mode": "Режим ключевого игрока",
   "rreturn.ui.opt.anchor_mode.desc": "Чья гибель запускает откат временной шкалы",

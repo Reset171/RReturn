@@ -7,6 +7,7 @@ const RUNTIME_FILES: &[&str] = &[
     "core/types.rs",
     "core/policy.rs",
     "persistence/det_rng.rs",
+    "persistence/det_tnt_rng.rs",
     "persistence/mob_disk_extra.rs",
     "persistence/mob_disk_brains.rs",
     "persistence/mob_disk_codec.rs",

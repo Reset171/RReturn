@@ -1,5 +1,6 @@
 use super::super::{Game, LanHost};
 use super::capture::*;
+use super::det_tnt_rng::set_tnt_window_anchor;
 use super::disk_persist::*;
 use super::policy::*;
 use super::restore::*;
@@ -566,4 +567,29 @@ pub fn handle_autosave_subcommand(game: &mut Game<'_>, args: &[&str]) -> String 
             )
         }),
     }
+}
+
+pub fn handle_tnt_window_subcommand(game: &mut Game<'_>, args: &[&str]) -> String {
+    let Some(arg) = args.first().copied() else {
+        let sec = with_state(|st| st.tnt_rng_window_sec);
+        return format!("[RReturn] TNT RNG window: {}s", sec);
+    };
+    let next_sec = match arg {
+        "off" | "disable" | "false" | "0" => Some(0),
+        "status" => {
+            let sec = with_state(|st| st.tnt_rng_window_sec);
+            return format!("[RReturn] TNT RNG window: {}s", sec);
+        }
+        raw => raw.parse::<i32>().ok().map(|v| v.clamp(0, 10)),
+    };
+    let Some(sec) = next_sec else {
+        return "[RReturn] Usage: /rreturn tnt_window <0..10|off|status>".to_owned();
+    };
+    with_state_mut(|st| {
+        st.tnt_rng_window_sec = sec;
+        sync_scrub_atomics_from_state(st);
+    });
+    set_tnt_window_anchor(game.world.game_time);
+    save_current_settings(game);
+    format!("[RReturn] TNT RNG window set to {}s.", sec)
 }

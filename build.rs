@@ -119,7 +119,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/hooks");
     println!("cargo:rerun-if-changed=assets/rreturn/lang/en_us.json");
     println!("cargo:rerun-if-changed=assets/rreturn/lang/ru_ru.json");
-    println!("cargo:rerun-if-changed=tools/package.py");
+    println!("cargo:rerun-if-changed=tools/build/package.py");
     for file_name in RUNTIME_FILES {
         println!("cargo:rerun-if-changed=src/runtime/{file_name}");
     }
@@ -475,7 +475,7 @@ fn resolve_target_dir() -> PathBuf {
 }
 
 fn run_packager(target_dir: &Path) {
-    let script = Path::new("tools").join("package.py");
+    let script = Path::new("tools").join("build").join("package.py");
     let mut last_err = None;
     for bin in ["python3", "python"] {
         match Command::new(bin)

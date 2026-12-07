@@ -511,20 +511,20 @@ def test_157_slots_ui_management_and_screenshots(h):
         # Invalid slot name validation & clear button.
         ix, iy = ui_pt("slot.input")
         h.raw_send(f"click-at {ix} {iy}")
-        time.sleep(0.1)
+        h.wait(2)
         h.raw_send("type bad slot!")
-        time.sleep(0.15)
+        h.wait(2)
         b_inv = ui_bounds()
         assert b_inv.get("slot_input") == "bad slot!", b_inv
         assert "slot.input_clear" in b_inv["controls"], b_inv["controls"]
         cx, cy = ui_pt("slot.input_clear")
         h.raw_send(f"click-at {cx} {cy}")
-        time.sleep(0.15)
+        h.wait(2)
         assert ui_bounds().get("slot_input") == "", "Expected slot input cleared"
 
         # Create named slot 'speedrun_1' from UI.
         h.raw_send("type speedrun_1")
-        time.sleep(0.15)
+        h.wait(2)
         crx, cry = ui_pt("slot.create")
         h.raw_send(f"click-at {crx} {cry}")
         h.wait(4)
@@ -553,9 +553,9 @@ def test_157_slots_ui_management_and_screenshots(h):
             time.sleep(0.2)
         ix, iy = ui_pt("slot.input")
         h.raw_send(f"click-at {ix} {iy}")
-        time.sleep(0.1)
+        h.wait(2)
         h.raw_send("type speedrun_2")
-        time.sleep(0.15)
+        h.wait(2)
         crx, cry = ui_pt("slot.create")
         h.raw_send(f"click-at {crx} {cry}")
         h.wait(4)

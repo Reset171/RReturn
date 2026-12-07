@@ -23,175 +23,175 @@ source = "src/runtime.rs"
 id = "dragon_ext"
 file = "crates/horizon-client/src/game/mobs/dragon.rs"
 name = "rreturn_dragon"
-source = "src/ext/dragon_ext.rs"
+source = "src/ext/world/dragon_ext.rs"
 
 [[native.module]]
 id = "remote_ext"
 file = "crates/horizon-client/src/game/network/remote/mod.rs"
 name = "rreturn_remote"
-source = "src/ext/remote_ext.rs"
+source = "src/ext/client/remote_ext.rs"
 
 [[native.module]]
 id = "stats_ext"
 file = "crates/horizon-client/src/game/interface/stats.rs"
 name = "rreturn_stats"
-source = "src/ext/stats_ext.rs"
+source = "src/ext/client/stats_ext.rs"
 
 [[native.module]]
 id = "end_ext"
 file = "crates/horizon-client/src/game/world/end.rs"
 name = "rreturn_end"
-source = "src/ext/end_ext.rs"
+source = "src/ext/world/end_ext.rs"
 
 [[native.module]]
 id = "fishing_ext"
 file = "crates/horizon-client/src/game/items/fishing.rs"
 name = "rreturn_fishing"
-source = "src/ext/fishing_ext.rs"
+source = "src/ext/world/fishing_ext.rs"
 
 [[native.module]]
 id = "potions_ext"
 file = "crates/horizon-client/src/game/items/potions.rs"
 name = "rreturn_potions"
-source = "src/ext/potions_ext.rs"
+source = "src/ext/world/potions_ext.rs"
 
 [[native.module]]
 id = "sign_edit_ext"
 file = "crates/horizon-client/src/game/interface/sign_edit.rs"
 name = "rreturn_sign_edit"
-source = "src/ext/sign_edit_ext.rs"
+source = "src/ext/client/sign_edit_ext.rs"
 
 [[native.module]]
 id = "books_ext"
 file = "crates/horizon-client/src/game/interface/books.rs"
 name = "rreturn_books"
-source = "src/ext/books_ext.rs"
+source = "src/ext/client/books_ext.rs"
 
 [[native.module]]
 id = "command_blocks_ext"
 file = "crates/horizon-client/src/game/administration/command_blocks.rs"
 name = "rreturn_command_blocks"
-source = "src/ext/command_blocks_ext.rs"
+source = "src/ext/client/command_blocks_ext.rs"
 
 [[native.module]]
 id = "stations_ext"
 file = "crates/horizon-client/src/game/blocks/stations.rs"
 name = "rreturn_stations"
-source = "src/ext/stations_ext.rs"
+source = "src/ext/client/stations_ext.rs"
 
 [[native.module]]
 id = "recipe_book_ext"
 file = "crates/horizon-client/src/game/items/recipe_book.rs"
 name = "rreturn_recipe_book"
-source = "src/ext/recipe_book_ext.rs"
+source = "src/ext/client/recipe_book_ext.rs"
 
 [[native.module]]
 id = "mount_menu_ext"
 file = "crates/horizon-client/src/game/interface/mount_menu.rs"
 name = "rreturn_mount_menu"
-source = "src/ext/mount_menu_ext.rs"
+source = "src/ext/client/mount_menu_ext.rs"
 
 [[native.module]]
 id = "startup_menu_ext"
 file = "crates/horizon-client/src/game/interface/startup_menu.rs"
 name = "rreturn_startup_menu"
-source = "src/ext/startup_menu_ext.rs"
+source = "src/ext/client/startup_menu_ext.rs"
 
 [[native.module]]
 id = "lan_menus_ext"
 file = "crates/horizon-client/src/game/network/lan_menus.rs"
 name = "rreturn_lan_menus"
-source = "src/ext/lan_menus_ext.rs"
+source = "src/ext/client/lan_menus_ext.rs"
 
 [[native.module]]
 id = "pointer_capture_ext"
 file = "crates/horizon-client/src/game/interface/pointer_capture.rs"
 name = "rreturn_pointer_capture"
-source = "src/ext/pointer_capture_ext.rs"
+source = "src/ext/client/pointer_capture_ext.rs"
 
 [[native.module]]
 id = "perspective_ext"
 file = "crates/horizon-client/src/game/interface/perspective.rs"
 name = "rreturn_perspective"
-source = "src/ext/perspective_ext.rs"
+source = "src/ext/client/perspective_ext.rs"
 
 [[native.module]]
 id = "hand_ext"
 file = "crates/horizon-client/src/game/items/hand.rs"
 name = "rreturn_hand"
-source = "src/ext/hand_ext.rs"
+source = "src/ext/client/hand_ext.rs"
 
 [[native.module]]
 id = "ordered_ext"
 file = "crates/horizon-client/src/game/world/ordered_tick.rs"
 name = "rreturn_ordered"
-source = "src/ext/ordered_ext.rs"
+source = "src/ext/world/ordered_ext.rs"
 
 [[native.module]]
 id = "raids_ext"
 file = "crates/horizon-client/src/game/mobs/raids/mod.rs"
 name = "rreturn_raids"
-source = "src/ext/raids_ext.rs"
+source = "src/ext/world/raids_ext.rs"
 
 [[native.module]]
 id = "trader_ext"
 file = "crates/horizon-client/src/game/mobs/wandering_trader.rs"
 name = "rreturn_trader"
-source = "src/ext/trader_ext.rs"
+source = "src/ext/world/trader_ext.rs"
 
 [[native.module]]
 id = "persist_ext"
 file = "crates/horizon-client/src/game/world/persist.rs"
 name = "rreturn_persist"
-source = "src/ext/persist_ext.rs"
+source = "src/ext/world/persist_ext.rs"
 
 [[native.module]]
 id = "trial_spawner_ext"
 file = "crates/horizon-client/src/game/mobs/trial_spawner.rs"
 name = "rreturn_trial_spawner"
-source = "src/ext/trial_spawner_ext.rs"
+source = "src/ext/world/trial_spawner_ext.rs"
 
 [[native.module]]
 id = "creatures_ext"
 file = "crates/horizon-client/src/game/mobs/creatures/mod.rs"
 name = "rreturn_creatures"
-source = "src/ext/creatures_ext.rs"
+source = "src/ext/world/creatures_ext.rs"
 
 [[native.module]]
 id = "lan_play_ext"
 file = "crates/horizon-client/src/game/network/lan_actions/shared.rs"
 name = "rreturn_lan_play"
-source = "src/ext/lan_play_ext.rs"
+source = "src/ext/client/lan_play_ext.rs"
 
 [[native.module]]
 id = "lightning_ext"
 file = "crates/horizon-client/src/game/entities/lightning.rs"
 name = "rreturn_lightning"
-source = "src/ext/lightning_ext.rs"
+source = "src/ext/world/lightning_ext.rs"
 
 [[native.module]]
 id = "pickups_ext"
 file = "crates/horizon-client/src/game/entities/pickups.rs"
 name = "rreturn_pickups"
-source = "src/ext/pickups_ext.rs"
+source = "src/ext/world/pickups_ext.rs"
 
 [[native.module]]
 id = "fangs_ext"
 file = "crates/horizon-client/src/game/mobs/fangs.rs"
 name = "rreturn_fangs"
-source = "src/ext/fangs_ext.rs"
+source = "src/ext/world/fangs_ext.rs"
 
 [[native.module]]
 id = "sculk_ext"
 file = "crates/horizon-client/src/game/blocks/sculk.rs"
 name = "rreturn_sculk"
-source = "src/ext/sculk_ext.rs"
+source = "src/ext/world/sculk_ext.rs"
 
 [[native.mixin]]
 id = "remote-spawn-entity-post"
 target = "horizon_client::game::remote::Game<'_>::spawn_entity"
 kind = "RETURN"
-helper = "src/hooks/hook_remote_spawn_entity_post.rs"
+helper = "src/hooks/network/hook_remote_spawn_entity_post.rs"
 bindings = [
   { name = "_val", ty = "()", value = "$value" },
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
@@ -203,7 +203,7 @@ id = "remote-poll-pre"
 target = "horizon_client::game::remote::Game<'_>::poll_remote"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_poll_remote_pre.rs"
+helper = "src/hooks/network/hook_poll_remote_pre.rs"
 bindings = []
 
 [[native.mixin]]
@@ -211,7 +211,7 @@ id = "remote-tick-local-player-pre"
 target = "horizon_client::game::remote::Game<'_>::tick_local_player"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_tick_local_player_pre.rs"
+helper = "src/hooks/tick/hook_tick_local_player_pre.rs"
 bindings = []
 
 [[native.mixin]]
@@ -219,7 +219,7 @@ id = "fov-tick-pre"
 target = "horizon_client::game::fov::Game<'_>::tick_fov"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_tick_fov_pre.rs"
+helper = "src/hooks/tick/hook_tick_fov_pre.rs"
 bindings = []
 
 [[native.mixin]]
@@ -227,7 +227,7 @@ id = "potions-tick-client-effects-pre"
 target = "horizon_client::game::potions::Game<'_>::tick_client_effects"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_tick_client_effects_pre.rs"
+helper = "src/hooks/tick/hook_tick_client_effects_pre.rs"
 bindings = []
 
 [[native.mixin]]
@@ -235,7 +235,7 @@ id = "client-ambient-tick-pre"
 target = "horizon_client::game::client_ambient::Game<'_>::tick_client_ambient"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_tick_client_ambient_pre.rs"
+helper = "src/hooks/tick/hook_tick_client_ambient_pre.rs"
 bindings = []
 
 [[native.mixin]]
@@ -243,7 +243,7 @@ id = "hand-tick-pre"
 target = "horizon_client::game::hand::Game<'_>::tick_hand"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_tick_hand_pre.rs"
+helper = "src/hooks/tick/hook_tick_hand_pre.rs"
 bindings = []
 
 [[native.mixin]]
@@ -251,7 +251,7 @@ id = "hand-tick-local-pre"
 target = "horizon_client::game::hand::Game<'_>::tick_local_hand"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_tick_local_hand_pre.rs"
+helper = "src/hooks/tick/hook_tick_local_hand_pre.rs"
 bindings = []
 
 [[native.mixin]]
@@ -259,14 +259,14 @@ id = "remote-handle-input-pre"
 target = "horizon_client::game::remote::Game<'_>::remote_handle_input"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_remote_handle_input_pre.rs"
+helper = "src/hooks/network/hook_remote_handle_input_pre.rs"
 bindings = []
 
 [[native.mixin]]
 id = "remote-open-screen-pre"
 target = "horizon_client::game::remote::Game<'_>::remote_open_screen"
 kind = "HEAD"
-helper = "src/hooks/hook_remote_open_screen.rs"
+helper = "src/hooks/network/hook_remote_open_screen.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "p", ty = "&horizon_protocol::packets::play::OpenScreen", value = "&p" },
@@ -276,7 +276,7 @@ bindings = [
 id = "native-key"
 target = "horizon_client::game::native_hooks::input_key::Game<'_>::native_input_key"
 kind = "HEAD"
-helper = "src/hooks/hook_key.rs"
+helper = "src/hooks/input/hook_key.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "key", ty = "&str", value = "key" },
@@ -287,7 +287,7 @@ bindings = [
 id = "native-command"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_command"
 kind = "HEAD"
-helper = "src/hooks/hook_command.rs"
+helper = "src/hooks/network/hook_command.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "command", ty = "&str", value = "command" },
@@ -298,7 +298,7 @@ bindings = [
 id = "native-tick"
 target = "horizon_client::game::native_hooks::client_tick_post::Game<'_>::native_client_tick_post"
 kind = "HEAD"
-helper = "src/hooks/hook_tick.rs"
+helper = "src/hooks/tick/hook_tick.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
@@ -307,7 +307,7 @@ bindings = [
 id = "native-server-tick"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_server_tick"
 kind = "HEAD"
-helper = "src/hooks/hook_server_tick.rs"
+helper = "src/hooks/tick/hook_server_tick.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "phase", ty = "mod_api::ServerTickPhase", value = "phase" },
@@ -317,7 +317,7 @@ bindings = [
 id = "native-lifecycle"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_world_lifecycle"
 kind = "HEAD"
-helper = "src/hooks/hook_lifecycle.rs"
+helper = "src/hooks/lifecycle/hook_lifecycle.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "phase", ty = "mod_api::WorldPhase", value = "phase" },
@@ -327,7 +327,7 @@ bindings = [
 id = "server-started"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_server_started"
 kind = "HEAD"
-helper = "src/hooks/hook_server_started.rs"
+helper = "src/hooks/lifecycle/hook_server_started.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
@@ -336,7 +336,7 @@ bindings = [
 id = "native-setting-changed"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_setting_changed"
 kind = "HEAD"
-helper = "src/hooks/hook_setting_changed.rs"
+helper = "src/hooks/lifecycle/hook_setting_changed.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "mod_id", ty = "&str", value = "mod_id" },
@@ -348,7 +348,7 @@ id = "guest-die"
 target = "horizon_client::game::lan_actions::death_state::Game<'_>::guest_death_canceled"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_guest_die.rs"
+helper = "src/hooks/network/hook_guest_die.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "gi", ty = "usize", value = "gi" },
@@ -360,7 +360,7 @@ id = "guest-command"
 target = "horizon_client::game::lan_actions::commands::Game<'_>::guest_command"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_guest_command.rs"
+helper = "src/hooks/network/hook_guest_command.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "conn", ty = "u32", value = "conn" },
@@ -371,7 +371,7 @@ bindings = [
 id = "frame-visuals"
 target = "horizon_client::game::native_visuals::Game<'_>::native_frame_visuals"
 kind = "HEAD"
-helper = "src/hooks/hook_frame_visuals.rs"
+helper = "src/hooks/render/hook_frame_visuals.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "lines", ty = "&mut Vec<horizon_client::gizmos::Line>", value = "&mut *lines" },
@@ -381,7 +381,7 @@ bindings = [
 id = "native-mouse-scrolling"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_mouse_scrolling"
 kind = "HEAD"
-helper = "src/hooks/hook_mouse_scrolling.rs"
+helper = "src/hooks/input/hook_mouse_scrolling.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "scroll", ty = "[f64; 2]", value = "scroll" },
@@ -393,7 +393,7 @@ bindings = [
 id = "native-mouse-button"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_mouse_button_pre"
 kind = "HEAD"
-helper = "src/hooks/hook_mouse_button.rs"
+helper = "src/hooks/input/hook_mouse_button.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "button", ty = "i32", value = "button" },
@@ -407,7 +407,7 @@ id = "turn-player"
 target = "horizon_client::game::perspective::Game<'_>::turn_player"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_turn_player.rs"
+helper = "src/hooks/input/hook_turn_player.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "xo", ty = "f64", value = "xo" },
@@ -419,7 +419,7 @@ id = "open-chat-pre"
 target = "horizon_client::game::chat::Game<'_>::open_chat_method"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_open_chat.rs"
+helper = "src/hooks/ui/hook_open_chat.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "prefix", ty = "&str", value = "prefix" },
@@ -430,7 +430,7 @@ id = "play-key-pressed-pre"
 target = "horizon_client::game::play_keys::Game<'_>::key_pressed"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_play_key_pressed.rs"
+helper = "src/hooks/input/hook_play_key_pressed.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "key", ty = "winit::keyboard::KeyCode", value = "key" },
@@ -442,7 +442,7 @@ id = "mode-changed-under-inventory-pre"
 target = "horizon_client::game::game_mode::Game<'_>::mode_changed_under_inventory"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_mode_changed_pre.rs"
+helper = "src/hooks/network/hook_mode_changed_pre.rs"
 bindings = [
   { name = "_game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
@@ -451,7 +451,7 @@ bindings = [
 id = "render-frame-pre"
 target = "horizon_client::game::native_hooks::render_frame_pre::Game<'_>::native_render_frame_pre"
 kind = "HEAD"
-helper = "src/hooks/hook_render_frame_pre.rs"
+helper = "src/hooks/render/hook_render_frame_pre.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "world_partial", ty = "f32", value = "world_partial_tick" },
@@ -462,7 +462,7 @@ bindings = [
 id = "render-frame-post"
 target = "horizon_client::game::native_hooks::render_frame_post::Game<'_>::native_render_frame_post"
 kind = "HEAD"
-helper = "src/hooks/hook_render_frame_post.rs"
+helper = "src/hooks/render/hook_render_frame_post.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
@@ -471,7 +471,7 @@ bindings = [
 id = "render-gui-post"
 target = "horizon_client::game::native_hooks::render_gui_post::Game<'_>::native_render_gui_post"
 kind = "HEAD"
-helper = "src/hooks/hook_render_gui_post.rs"
+helper = "src/hooks/render/hook_render_gui_post.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "draw", ty = "&mut horizon_client::hud::HudBatch", value = "&mut *draw" },
@@ -482,7 +482,7 @@ id = "movement-input"
 target = "horizon_client::game::native_hooks::movement_input::Game<'_>::mod_movement_keys"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_movement_input.rs"
+helper = "src/hooks/input/hook_movement_input.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -491,7 +491,7 @@ bindings = [
 id = "key-mapping-pre"
 target = "horizon_client::game::native_hooks::key_mapping_pre::Game<'_>::native_key_mapping_pre"
 kind = "HEAD"
-helper = "src/hooks/hook_key_mapping_pre.rs"
+helper = "src/hooks/input/hook_key_mapping_pre.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "mapping", ty = "&str", value = "mapping" },
@@ -503,7 +503,7 @@ bindings = [
 id = "server-chunk-unload"
 target = "horizon_client::game::native_hooks::on_chunk_unloaded::Game<'_>::native_chunk_unload"
 kind = "HEAD"
-helper = "src/hooks/hook_chunk_unloaded.rs"
+helper = "src/hooks/lifecycle/hook_chunk_unloaded.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "dimension", ty = "&str", value = "dimension" },
@@ -514,7 +514,7 @@ bindings = [
 id = "client-chunk-unload"
 target = "horizon_client::game::native_hooks::client_chunk_unload::Game<'_>::native_client_chunk_unload"
 kind = "HEAD"
-helper = "src/hooks/hook_client_chunk_unload.rs"
+helper = "src/hooks/lifecycle/hook_client_chunk_unload.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "dimension", ty = "&str", value = "dimension" },
@@ -525,7 +525,7 @@ bindings = [
 id = "screen-render-post"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_render_post"
 kind = "HEAD"
-helper = "src/hooks/hook_screen_render_post.rs"
+helper = "src/hooks/render/hook_screen_render_post.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "draw", ty = "&mut horizon_client::hud::HudBatch", value = "&mut *draw" },
@@ -536,7 +536,7 @@ bindings = [
 id = "screen-mouse-button-pressed"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_mouse_button_pressed_pre"
 kind = "HEAD"
-helper = "src/hooks/hook_screen_mouse_button_pressed.rs"
+helper = "src/hooks/ui/hook_screen_mouse_button_pressed.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "screen", ty = "&mod_api::ScreenView<'_>", value = "screen" },
@@ -549,7 +549,7 @@ bindings = [
 id = "screen-mouse-button-released"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_mouse_button_released_pre"
 kind = "HEAD"
-helper = "src/hooks/hook_screen_mouse_button_released.rs"
+helper = "src/hooks/ui/hook_screen_mouse_button_released.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "screen", ty = "&mod_api::ScreenView<'_>", value = "screen" },
@@ -562,7 +562,7 @@ bindings = [
 id = "screen-mouse-dragged"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_mouse_dragged_pre"
 kind = "HEAD"
-helper = "src/hooks/hook_screen_mouse_dragged.rs"
+helper = "src/hooks/ui/hook_screen_mouse_dragged.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
@@ -572,7 +572,7 @@ bindings = [
 id = "screen-mouse-scrolled"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_mouse_scrolled_pre"
 kind = "HEAD"
-helper = "src/hooks/hook_screen_mouse_scrolled.rs"
+helper = "src/hooks/ui/hook_screen_mouse_scrolled.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "screen", ty = "&mod_api::ScreenView<'_>", value = "screen" },
@@ -585,7 +585,7 @@ bindings = [
 id = "screen-key-pressed"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_key_pressed_pre"
 kind = "HEAD"
-helper = "src/hooks/hook_screen_key_pressed.rs"
+helper = "src/hooks/ui/hook_screen_key_pressed.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "screen", ty = "&mod_api::ScreenView<'_>", value = "screen" },
@@ -599,7 +599,7 @@ bindings = [
 id = "screen-char-typed-pre"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_screen_char_typed_pre"
 kind = "HEAD"
-helper = "src/hooks/hook_screen_char_typed.rs"
+helper = "src/hooks/ui/hook_screen_char_typed.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "screen", ty = "&mod_api::ScreenView<'_>", value = "screen" },
@@ -613,7 +613,7 @@ id = "native-settings-refresh"
 target = "horizon_client::game::native_hooks::Game<'_>::native_settings_refresh"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_native_settings_refresh.rs"
+helper = "src/hooks/lifecycle/hook_native_settings_refresh.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "i", ty = "usize", value = "i" },
@@ -624,7 +624,7 @@ id = "loading-draw"
 target = "horizon_client::game::loading_screen::Loading::draw"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_loading_draw_head.rs"
+helper = "src/hooks/ui/hook_loading_draw_head.rs"
 bindings = [
   { name = "loading", ty = "&mut Loading", value = "&mut *self" },
 ]
@@ -634,7 +634,7 @@ id = "loading-window-event"
 target = "horizon_client::game::loading_screen::Loading::window_event"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_loading_menu_event.rs"
+helper = "src/hooks/ui/hook_loading_menu_event.rs"
 bindings = [
   { name = "loading", ty = "&mut Loading", value = "&mut *self" },
   { name = "id", ty = "WindowId", value = "id" },
@@ -646,7 +646,7 @@ id = "hotbar-takes-wheel"
 target = "horizon_client::game::play_input::Game<'_>::hotbar_takes_wheel"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_hotbar_takes_wheel.rs"
+helper = "src/hooks/input/hook_hotbar_takes_wheel.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -656,7 +656,7 @@ id = "sign-edit-key-pre"
 target = "horizon_client::game::sign_edit::Game<'_>::sign_edit_key"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_sign_edit_key.rs"
+helper = "src/hooks/ui/hook_sign_edit_key.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "event", ty = "&winit::event::KeyEvent", value = "event" },
@@ -667,7 +667,7 @@ id = "sign-edit-click-pre"
 target = "horizon_client::game::sign_edit::Game<'_>::sign_edit_click"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_sign_edit_click.rs"
+helper = "src/hooks/ui/hook_sign_edit_click.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "size", ty = "[u32; 2]", value = "size" },
@@ -678,7 +678,7 @@ id = "book-key-pre"
 target = "horizon_client::game::books::Game<'_>::book_key"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_book_key.rs"
+helper = "src/hooks/ui/hook_book_key.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "event", ty = "&winit::event::KeyEvent", value = "event" },
@@ -689,7 +689,7 @@ id = "book-click-pre"
 target = "horizon_client::game::books::Game<'_>::book_click"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_book_click.rs"
+helper = "src/hooks/ui/hook_book_click.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "size", ty = "[u32; 2]", value = "size" },
@@ -700,7 +700,7 @@ id = "ime-type-pre"
 target = "horizon_client::game::ime::Game<'_>::ime_type"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_ime_type.rs"
+helper = "src/hooks/input/hook_ime_type.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -710,7 +710,7 @@ id = "sign-input-pre"
 target = "horizon_client::game::sign_edit::Game<'_>::sign_input"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_sign_input.rs"
+helper = "src/hooks/ui/hook_sign_input.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -720,7 +720,7 @@ id = "book-input-pre"
 target = "horizon_client::game::books::Game<'_>::book_input"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_book_input.rs"
+helper = "src/hooks/ui/hook_book_input.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -730,7 +730,7 @@ id = "book-type-pre"
 target = "horizon_client::game::books::Game<'_>::book_type"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_book_type.rs"
+helper = "src/hooks/ui/hook_book_type.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -739,7 +739,7 @@ bindings = [
 id = "draw-studio-bars-hud"
 target = "horizon_client::game::studio::Game<'_>::draw_studio_bars"
 kind = "HEAD"
-helper = "src/hooks/hook_draw_studio_bars.rs"
+helper = "src/hooks/render/hook_draw_studio_bars.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "draw", ty = "&mut horizon_client::hud::HudBatch", value = "&mut *batch" },
@@ -752,7 +752,7 @@ kind = "WRAP_OPERATION"
 selector = "horizon_client::random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -764,7 +764,7 @@ kind = "WRAP_OPERATION"
 selector = "horizon_client::random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -776,7 +776,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -788,7 +788,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -800,7 +800,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -812,7 +812,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -824,7 +824,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -836,7 +836,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -848,7 +848,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -860,7 +860,7 @@ kind = "WRAP_OPERATION"
 selector = "horizon_client::random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -872,7 +872,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -884,7 +884,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -896,7 +896,7 @@ kind = "WRAP_OPERATION"
 selector = "horizon_client::mobs::living_random"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_living_rng.rs"
+helper = "src/hooks/det/hook_det_living_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> (horizon_core::random::EntityRandom, [i32; 4])", value = "$operation" },
 ]
@@ -908,7 +908,7 @@ kind = "WRAP_OPERATION"
 selector = "horizon_client::mobs::living_random"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_living_rng.rs"
+helper = "src/hooks/det/hook_det_living_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> (horizon_core::random::EntityRandom, [i32; 4])", value = "$operation" },
 ]
@@ -917,7 +917,7 @@ bindings = [
 id = "det-rng-tick-beehive-pre"
 target = "horizon_client::game::beehives::Game<'_>::tick_beehive"
 kind = "HEAD"
-helper = "src/hooks/hook_det_mob_mark.rs"
+helper = "src/hooks/det/hook_det_mob_mark.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -926,7 +926,7 @@ bindings = [
 id = "det-rng-tick-beehive-post"
 target = "horizon_client::game::beehives::Game<'_>::tick_beehive"
 kind = "RETURN"
-helper = "src/hooks/hook_det_mob_reseed_mark.rs"
+helper = "src/hooks/det/hook_det_mob_reseed_mark.rs"
 bindings = [
   { name = "_val", ty = "()", value = "$value" },
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
@@ -936,7 +936,7 @@ bindings = [
 id = "det-rng-empty-hive-pre"
 target = "horizon_client::game::beehives::Game<'_>::empty_hive"
 kind = "HEAD"
-helper = "src/hooks/hook_det_mob_mark.rs"
+helper = "src/hooks/det/hook_det_mob_mark.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -945,7 +945,7 @@ bindings = [
 id = "det-rng-empty-hive-post"
 target = "horizon_client::game::beehives::Game<'_>::empty_hive"
 kind = "RETURN"
-helper = "src/hooks/hook_det_mob_reseed_mark.rs"
+helper = "src/hooks/det/hook_det_mob_reseed_mark.rs"
 bindings = [
   { name = "_val", ty = "()", value = "$value" },
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
@@ -955,7 +955,7 @@ bindings = [
 id = "det-rng-broken-hive-pre"
 target = "horizon_client::game::beehives::Game<'_>::hive_broken_by_player"
 kind = "HEAD"
-helper = "src/hooks/hook_det_mob_mark.rs"
+helper = "src/hooks/det/hook_det_mob_mark.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -964,7 +964,7 @@ bindings = [
 id = "det-rng-broken-hive-post"
 target = "horizon_client::game::beehives::Game<'_>::hive_broken_by_player"
 kind = "RETURN"
-helper = "src/hooks/hook_det_mob_reseed_mark.rs"
+helper = "src/hooks/det/hook_det_mob_reseed_mark.rs"
 bindings = [
   { name = "_val", ty = "()", value = "$value" },
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
@@ -974,7 +974,7 @@ bindings = [
 id = "det-rng-spawn-loaded-pre"
 target = "horizon_client::game::persist::loaded_pass::Game<'_>::spawn_loaded_entities"
 kind = "HEAD"
-helper = "src/hooks/hook_det_mob_mark.rs"
+helper = "src/hooks/det/hook_det_mob_mark.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -983,7 +983,7 @@ bindings = [
 id = "det-rng-spawn-loaded-post"
 target = "horizon_client::game::persist::loaded_pass::Game<'_>::spawn_loaded_entities"
 kind = "RETURN"
-helper = "src/hooks/hook_det_mob_reseed_mark.rs"
+helper = "src/hooks/det/hook_det_mob_reseed_mark.rs"
 bindings = [
   { name = "_val", ty = "()", value = "$value" },
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
@@ -993,7 +993,7 @@ bindings = [
 id = "det-rng-mobs-joined"
 target = "horizon_client::game::native_hooks::Game<'_>::native_mobs_joined"
 kind = "HEAD"
-helper = "src/hooks/hook_det_mobs_joined.rs"
+helper = "src/hooks/det/hook_det_mobs_joined.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "from", ty = "usize", value = "from" },
@@ -1003,7 +1003,7 @@ bindings = [
 id = "det-rng-load-mob-pre"
 target = "horizon_client::game::persist::Game<'_>::load_mob"
 kind = "HEAD"
-helper = "src/hooks/hook_det_load_mob_pre.rs"
+helper = "src/hooks/det/hook_det_load_mob_pre.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "tag", ty = "&horizon_core::nbt::Tag", value = "&tag" },
@@ -1013,7 +1013,7 @@ bindings = [
 id = "det-rng-load-mob-post"
 target = "horizon_client::game::persist::Game<'_>::load_mob"
 kind = "RETURN"
-helper = "src/hooks/hook_det_load_mob_post.rs"
+helper = "src/hooks/det/hook_det_load_mob_post.rs"
 bindings = [
   { name = "res", ty = "Option<u32>", value = "$value" },
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
@@ -1024,7 +1024,7 @@ id = "det-rng-convert-event"
 target = "horizon_client::game::creatures::mob_conversion::Game<'_>::convert_event"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_det_convert_event.rs"
+helper = "src/hooks/det/hook_det_convert_event.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "from", ty = "&horizon_client::mobs::Mob", value = "from" },
@@ -1037,7 +1037,7 @@ bindings = [
 id = "det-rng-creaking-flush"
 target = "horizon_client::game::creaking::Game<'_>::scan_for_hearts"
 kind = "HEAD"
-helper = "src/hooks/hook_det_creaking_flush.rs"
+helper = "src/hooks/det/hook_det_creaking_flush.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
@@ -1049,7 +1049,7 @@ kind = "WRAP_OPERATION"
 selector = "Mob::new"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_creaking_mob.rs"
+helper = "src/hooks/det/hook_det_creaking_mob.rs"
 bindings = [
   { name = "id", ty = "u32", value = "$arg0" },
   { name = "kind", ty = "std::sync::Arc<horizon_client::mobs::MobType>", value = "$arg1" },
@@ -1065,7 +1065,7 @@ kind = "WRAP_OPERATION"
 selector = "horizon_client::mobs::monster_brain::init"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_monster_brain.rs"
+helper = "src/hooks/det/hook_det_monster_brain.rs"
 bindings = [
   { name = "mob", ty = "&mut horizon_client::mobs::Mob", value = "$arg0" },
   { name = "seed", ty = "i64", value = "$arg1" },
@@ -1079,7 +1079,7 @@ kind = "WRAP_OPERATION"
 selector = "Mob::new"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_mob_new.rs"
+helper = "src/hooks/det/hook_det_mob_new.rs"
 bindings = [
   { name = "id", ty = "u32", value = "$arg0" },
   { name = "kind", ty = "std::sync::Arc<horizon_client::mobs::MobType>", value = "$arg1" },
@@ -1095,7 +1095,7 @@ kind = "WRAP_OPERATION"
 selector = "Mob::new"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_mob_new.rs"
+helper = "src/hooks/det/hook_det_mob_new.rs"
 bindings = [
   { name = "id", ty = "u32", value = "$arg0" },
   { name = "kind", ty = "std::sync::Arc<horizon_client::mobs::MobType>", value = "$arg1" },
@@ -1111,7 +1111,7 @@ kind = "WRAP_OPERATION"
 selector = "Mob::new"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_mob_new.rs"
+helper = "src/hooks/det/hook_det_mob_new.rs"
 bindings = [
   { name = "id", ty = "u32", value = "$arg0" },
   { name = "kind", ty = "std::sync::Arc<horizon_client::mobs::MobType>", value = "$arg1" },
@@ -1127,7 +1127,7 @@ kind = "WRAP_OPERATION"
 selector = "horizon_client::mobs::Mob::new"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_mob_new.rs"
+helper = "src/hooks/det/hook_det_mob_new.rs"
 bindings = [
   { name = "id", ty = "u32", value = "$arg0" },
   { name = "kind", ty = "std::sync::Arc<horizon_client::mobs::MobType>", value = "$arg1" },
@@ -1143,7 +1143,7 @@ kind = "WRAP_OPERATION"
 selector = "Mob::new"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_mob_new.rs"
+helper = "src/hooks/det/hook_det_mob_new.rs"
 bindings = [
   { name = "id", ty = "u32", value = "$arg0" },
   { name = "kind", ty = "std::sync::Arc<horizon_client::mobs::MobType>", value = "$arg1" },
@@ -1159,7 +1159,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::unique_seed"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_unique_seed.rs"
+helper = "src/hooks/det/hook_det_unique_seed.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> i64", value = "$operation" },
 ]
@@ -1171,7 +1171,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::unique_seed"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_unique_seed.rs"
+helper = "src/hooks/det/hook_det_unique_seed.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> i64", value = "$operation" },
 ]
@@ -1181,7 +1181,7 @@ id = "det-rng-load-dragon"
 target = "horizon_client::game::persist::Game<'_>::load_dragon"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_det_load_dragon.rs"
+helper = "src/hooks/det/hook_det_load_dragon.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "tag", ty = "&horizon_core::nbt::Tag", value = "&tag" },
@@ -1195,7 +1195,7 @@ kind = "WRAP_OPERATION"
 selector = "horizon_client::save::random_uuid"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_random_uuid.rs"
+helper = "src/hooks/det/hook_det_random_uuid.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> [i32; 4]", value = "$operation" },
 ]
@@ -1205,7 +1205,7 @@ id = "det-rng-persist-uuid-for"
 target = "horizon_client::game::persist::Game<'_>::uuid_for"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_det_persist_uuid_for.rs"
+helper = "src/hooks/det/hook_det_persist_uuid_for.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "id", ty = "u32", value = "id" },
@@ -1216,7 +1216,7 @@ id = "det-rng-persist-saved-uuid"
 target = "horizon_client::game::persist::Game<'_>::saved_uuid_or_random"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_det_persist_saved_uuid.rs"
+helper = "src/hooks/det/hook_det_persist_saved_uuid.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
   { name = "id", ty = "u32", value = "id" },
@@ -1227,7 +1227,7 @@ id = "det-rng-trial-spawner-tick"
 target = "horizon_client::game::trial_spawner::Game<'_>::tick_trial_spawner"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_det_trial_spawner.rs"
+helper = "src/hooks/det/hook_det_trial_spawner.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "key", ty = "(i32, i32, i32)", value = "key" },
@@ -1237,7 +1237,7 @@ bindings = [
 id = "det-spawner-trader-tick"
 target = "horizon_client::game::wandering_trader::Game<'_>::tick_wandering_trader"
 kind = "HEAD"
-helper = "src/hooks/hook_det_trader_tick.rs"
+helper = "src/hooks/det/hook_det_trader_tick.rs"
 bindings = [
   { name = "game", ty = "&Game<'_>", value = "&*self" },
 ]
@@ -1247,7 +1247,7 @@ id = "det-spawner-village-siege-tick"
 target = "horizon_client::game::raids::Game<'_>::tick_village_siege"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_det_village_siege.rs"
+helper = "src/hooks/det/hook_det_village_siege.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
@@ -1257,7 +1257,7 @@ id = "det-rng-spawn-mob"
 target = "horizon_client::game::creatures::Game<'_>::spawn_mob"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_det_spawn_mob.rs"
+helper = "src/hooks/det/hook_det_spawn_mob.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "kind", ty = "&str", value = "kind" },
@@ -1271,7 +1271,7 @@ id = "det-rng-spawn-mob-facing"
 target = "horizon_client::game::creatures::Game<'_>::spawn_mob_facing"
 kind = "HEAD"
 cancellable = true
-helper = "src/hooks/hook_det_spawn_mob_facing.rs"
+helper = "src/hooks/det/hook_det_spawn_mob_facing.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "kind", ty = "&str", value = "kind" },
@@ -1288,7 +1288,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_entity_rng.rs"
+helper = "src/hooks/det/hook_det_entity_rng.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
 ]
@@ -1300,7 +1300,7 @@ kind = "WRAP_OPERATION"
 selector = "random_source::unique_seed"
 ordinal = 0
 require = 1
-helper = "src/hooks/hook_det_unique_seed.rs"
+helper = "src/hooks/det/hook_det_unique_seed.rs"
 bindings = [
   { name = "op", ty = "impl FnOnce() -> i64", value = "$operation" },
 ]
@@ -1309,7 +1309,7 @@ bindings = [
 id = "scrub-world-saved-flush"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_world_saved"
 kind = "HEAD"
-helper = "src/hooks/hook_native_world_saved.rs"
+helper = "src/hooks/lifecycle/hook_native_world_saved.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
@@ -1318,7 +1318,7 @@ bindings = [
 id = "scrub-server-stopping-flush"
 target = "horizon_client::game::native_hooks::base::Game<'_>::native_server_stopping"
 kind = "HEAD"
-helper = "src/hooks/hook_native_server_stopping.rs"
+helper = "src/hooks/lifecycle/hook_native_server_stopping.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
@@ -1327,7 +1327,7 @@ bindings = [
 id = "scrub-close-world-flush"
 target = "horizon_client::game::world_session::Game<'_>::close_world"
 kind = "HEAD"
-helper = "src/hooks/hook_close_world_pre.rs"
+helper = "src/hooks/lifecycle/hook_close_world_pre.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
@@ -1336,7 +1336,7 @@ bindings = [
 id = "scrub-client-stopping-flush"
 target = "horizon_client::game::native_hooks::client_stopping::Game<'_>::native_client_stopping"
 kind = "HEAD"
-helper = "src/hooks/hook_native_client_stopping.rs"
+helper = "src/hooks/lifecycle/hook_native_client_stopping.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]

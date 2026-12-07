@@ -5,7 +5,7 @@ Native timeline-rewind mod for **Horizon**.
 ## 1. Package & Build Pipeline (Critical)
 
 - **Flat `.hmod` format:** `horizon-mod.toml` is the **Single Source of Truth** for `game`, `horizon`, and `mixins` pins. Never duplicate version pins or commit hashes in scripts or docs.
-- **Generated runtime:** `src/runtime.rs` is assembled by `build.rs` from `src/runtime/*.rs` and is **gitignored** — never commit or edit it directly.
+- **Generated runtime:** `src/runtime.rs` is assembled by `build.rs` from `src/runtime/**/*.rs` and is **gitignored** — never commit or edit it directly.
 - **`cargo check` / `cargo build` does NOT compile the mod against Horizon!** It only checks `src/lib.rs`, regenerates `src/runtime.rs`, and packages `target/rreturn-<version>.hmod`.
 - **Do NOT run `horizon-launcher native-build .`:** `tools/package.py` injects `horizon-mod-api` and `impl mod_api::Hooks` (keybindings + settings) into the packaged `.hmod`.
 - **Automated pre-flight & build pipeline after any Rust / manifest edit:**
@@ -20,14 +20,14 @@ Native timeline-rewind mod for **Horizon**.
 
 Verify ALL of these **before** running `native-build` (saves 35 s per failed build):
 
-1. **Register every new `src/runtime/<mod>.rs` in 3 places:** `RUNTIME_FILES` in `build.rs` (dependency order), `src/runtime/mod.rs`, and this `AGENTS.md`.
+1. **Register every new `src/runtime/<domain>/<mod>.rs` in 3 places:** `RUNTIME_FILES` in `build.rs` (dependency order), `src/runtime/mod.rs` (with `#[path = "..."]`), and this `AGENTS.md`.
 2. **Flattened runtime rules (`build.rs`):**
-   - `build.rs` **STRIPS all top-level `use super::...;`, `use horizon_...;`, `use std::...;`** lines when merging `src/runtime/*.rs` into one module inside `autosave.rs`!
-   - Every external type/function/trait used unqualified in `src/runtime/*.rs` MUST be added to `build.rs`'s generated header (or written by fully-qualified path `horizon_client::...`, `horizon_core::...`).
+   - `build.rs` **STRIPS all top-level `use super::...;`, `use horizon_...;`, `use std::...;`** lines when merging `src/runtime/**/*.rs` into one module inside `autosave.rs`!
+   - Every external type/function/trait used unqualified in `src/runtime/**/*.rs` MUST be added to `build.rs`'s generated header (or written by fully-qualified path `horizon_client::...`, `horizon_core::...`).
    - **NO inline `super::<sibling>::fn()` calls inside function bodies** — import at file top and call unqualified.
-   - All top-level item names across `src/runtime/*.rs` must be globally unique.
+   - All top-level item names across `src/runtime/**/*.rs` must be globally unique.
    - Avoid giant `serde_json::json!({ ... })` literals (recursion limit) — build large objects via `serde_json::Map`.
-3. **Engine extension constraints (`src/ext/*_ext.rs`):**
+3. **Engine extension constraints (`src/ext/{world,client}/*_ext.rs`):**
    - `[[native.module]]` is ONLY allowed inside `crates/horizon-client/src/game/...` (cannot target `mobs/`, `lan/`, `horizon-client-render`, or `horizon-gameplay`).
    - Extensions on Horizon types MUST use **Extension Traits** (`pub trait FooExt`), never inherent `impl Foo` (`E0116` in `horizon_patched`).
    - `.game-area` subdirectories (`world/`, `mobs/`, `network/`, `items/`, `interface/`, `modding/`) are flattened in Rust module paths.
@@ -52,7 +52,7 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
 ## 3. Core Architecture, Determinism & UX Invariants
 
 - **Modularity & No Fragile Hacks:**
-  - Keep `src/runtime/*.rs` modules focused and compact (target ≤ 400–600 lines; split before exceeding ~700 lines).
+  - Keep `src/runtime/**/*.rs` modules focused and compact (target ≤ 400–600 lines; split before exceeding ~700 lines).
   - Never build brittle `Debug`-string AST parsers (`format!("{:?}", ...)`) to bypass private upstream trait objects or fields outside `crates/horizon-client/src/game/`.
 - **100% Byte-Exact Determinism & Zero-Loss:** Optimize via true Copy-on-Write (`Arc`, `ListStamp`, sparse deltas, RRTL) — never drop state or precision.
   - **Server PRNG (`det_rng.rs`):** ALWAYS call `clear_det_rng_transient_caches()` on every rollback/restore (prevents stale `DET_PRESEEDED_MOBS` from skipping respawned entities that reuse IDs); isolate `DET_RNG_UNIQUIFIER` around `game.load_raids()`.
@@ -77,16 +77,16 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
 
 ## 4. Repository Layout
 
-- `horizon-mod.toml` & `src/hooks/hook_*.rs` — Unified manifest, mixin declarations, and thin hook helpers.
-- `src/ext/*_ext.rs` — Engine extension traits:
-  - Gameplay/world: `dragon_ext.rs`, `end_ext.rs`, `fangs_ext.rs`, `fishing_ext.rs`, `potions_ext.rs`, `stats_ext.rs`, `ordered_ext.rs`, `creatures_ext.rs`, `persist_ext.rs`, `raids_ext.rs`, `sculk_ext.rs`, `trader_ext.rs`, `trial_spawner_ext.rs`.
-  - Client/UI/network: `remote_ext.rs`, `lan_menus_ext.rs`, `lan_play_ext.rs`, `hand_ext.rs`, `perspective_ext.rs`, `pointer_capture_ext.rs`, `books_ext.rs`, `command_blocks_ext.rs`, `mount_menu_ext.rs`, `recipe_book_ext.rs`, `sign_edit_ext.rs`, `stations_ext.rs`, `startup_menu_ext.rs`, `lightning_ext.rs`, `pickups_ext.rs`.
+- `horizon-mod.toml` & `src/hooks/<area>/hook_*.rs` — Unified manifest, mixin declarations, and thin hook helpers grouped by area (`det/`, `input/`, `ui/`, `render/`, `tick/`, `network/`, `lifecycle/`).
+- `src/ext/` — Engine extension traits:
+  - `world/`: `dragon_ext.rs`, `end_ext.rs`, `fangs_ext.rs`, `fishing_ext.rs`, `potions_ext.rs`, `ordered_ext.rs`, `creatures_ext.rs`, `persist_ext.rs`, `raids_ext.rs`, `sculk_ext.rs`, `trader_ext.rs`, `trial_spawner_ext.rs`, `lightning_ext.rs`, `pickups_ext.rs`.
+  - `client/`: `remote_ext.rs`, `lan_menus_ext.rs`, `lan_play_ext.rs`, `hand_ext.rs`, `perspective_ext.rs`, `pointer_capture_ext.rs`, `books_ext.rs`, `command_blocks_ext.rs`, `mount_menu_ext.rs`, `recipe_book_ext.rs`, `sign_edit_ext.rs`, `stations_ext.rs`, `startup_menu_ext.rs`, `stats_ext.rs`.
 - `src/runtime/` — Modular runtime:
-  - Core & config: `types.rs`, `policy.rs`, `snapshots.rs`, `ui.rs`, `commands.rs`, `telemetry.rs`, `hooks.rs`, `adaptive.rs`, `tracker.rs`, `benchmark.rs`.
-  - Persistence & hydration: `capture.rs`, `storage.rs`, `rrbin.rs`, `disk_schema.rs`, `persistence.rs`, `disk_persist.rs`, `load_disk.rs`, `hydration.rs`, `hydration_chunks.rs`, `hydration_entities.rs`, `mob_disk_extra.rs`, `det_rng.rs`.
-  - Restoration: `restore.rs`, `restore_level.rs`, `restore_players.rs`, `restore_client.rs`, `ui_snapshot.rs`.
-  - Scrubbing & RRTL: `rrtl.rs`, `scrub_server_types.rs`, `scrub_server_journal.rs`, `scrub_server_diff.rs`, `scrub_server.rs`, `scrub_audio.rs`, `scrub_continuity.rs`, `scrub_timeline.rs`, `scrub_spline.rs`, `scrub_visual_fx.rs`, `scrub_interpolate.rs`, `scrub_hud.rs`, `scrub.rs`, `scrub_perf.rs`, `scrub_disk_types.rs`, `scrub_disk_codec.rs`, `scrub_disk_client_codec.rs`, `scrub_disk_pools_codec.rs`, `scrub_disk_server_entities.rs`, `scrub_disk_server_level_codec.rs`, `scrub_disk_server_codec.rs`, `scrub_disk_store.rs`.
-  - Custom menu UI: `settings_catalog.rs`, `settings_ui_icons.rs`, `settings_ui_draw.rs`, `settings_ui_tabs.rs`, `settings_ui_players.rs`, `settings_ui.rs`.
+  - `core/`: `types.rs`, `policy.rs`, `snapshots.rs`, `ui.rs`, `commands.rs`, `telemetry.rs`, `hooks.rs`, `adaptive.rs`, `tracker.rs`, `benchmark.rs`.
+  - `persistence/`: `capture.rs`, `storage.rs`, `rrbin.rs`, `disk_schema.rs`, `persistence.rs`, `disk_persist.rs`, `load_disk.rs`, `hydration.rs`, `hydration_chunks.rs`, `hydration_entities.rs`, `mob_disk_extra.rs`, `det_rng.rs`.
+  - `restore/`: `restore.rs`, `restore_level.rs`, `restore_players.rs`, `restore_client.rs`, `ui_snapshot.rs`.
+  - `scrub/`: `rrtl.rs`, `scrub_server_types.rs`, `scrub_server_journal.rs`, `scrub_server_diff.rs`, `scrub_server.rs`, `scrub_audio.rs`, `scrub_continuity.rs`, `scrub_timeline.rs`, `scrub_spline.rs`, `scrub_visual_fx.rs`, `scrub_interpolate.rs`, `scrub_hud.rs`, `scrub.rs`, `scrub_perf.rs`, and `scrub/disk/` (`scrub_disk_types.rs`, `scrub_disk_codec.rs`, `scrub_disk_client_codec.rs`, `scrub_disk_pools_codec.rs`, `scrub_disk_server_entities.rs`, `scrub_disk_server_level_codec.rs`, `scrub_disk_server_codec.rs`, `scrub_disk_store.rs`).
+  - `settings/`: `settings_catalog.rs`, `settings_ui_icons.rs`, `settings_ui_draw.rs`, `settings_ui_tabs.rs`, `settings_ui_players.rs`, `settings_ui.rs`.
 - `assets/rreturn/` — Localizations (`lang/en_us.json`, `ru_ru.json`) and `64x64` UI icons (`textures/rreturn_icons/`).
 - `src/lib.rs` — Standalone unit-test crate for slot validation and atomic checkpoint I/O.
 - `tools/` — `package.py`, `pr_ready.py`, `rreturn_harness.py`, `rreturn_e2e.py` & `tools/tests/` (modular E2E suite), `rreturn_bench.py`, `bench_scrub_perf.py`, `rreturn_spark.py`.

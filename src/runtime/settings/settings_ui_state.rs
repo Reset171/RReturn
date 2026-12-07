@@ -1,0 +1,256 @@
+use super::super::{Game, Screen};
+use super::policy::{OverrideValue, PlayerProfileOverrides, RollbackPolicy};
+use super::scrub::{apply_scrub_wheel_delta, is_scrubbing};
+use super::scrub_hud::{
+    consume_scrub_hud_release, handle_scrub_hud_mouse_pressed, handle_scrub_hud_mouse_released,
+};
+use super::settings_catalog::{
+    count_tab_policies, read_bool_setting, read_slider_setting, write_bool_setting,
+    write_slider_setting, UiGroup, UiTab, SETTINGS_CATALOG,
+};
+use super::settings_ui_draw::*;
+use super::settings_ui_icons::{draw_ui_icon, draw_ui_icon_sized, UiIcon};
+use super::settings_ui_players::{collect_listed_uuids, draw_players_tab};
+use super::settings_ui_tabs::{draw_grouped_tab, draw_search_tab, draw_system_tab};
+use super::types::*;
+use super::ui::{load_global_settings, save_current_settings, save_global_settings, sync_scrub_runtime};
+use horizon_client::hud::{HudAtlas, HudBatch};
+use horizon_client::mod_list::ModList;
+use std::cell::RefCell;
+use std::time::Instant;
+
+thread_local! {
+    static UI_STATE: RefCell<SettingsUiState> = RefCell::new(SettingsUiState::default());
+}
+
+pub fn is_world_settings_ui_open(game: &Game<'_>) -> bool {
+    game.mod_screen() == Some(MOD_ID)
+}
+
+pub fn is_global_modal_open() -> bool {
+    UI_STATE.with(|cell| cell.borrow().global_modal_open)
+}
+
+pub fn is_settings_ui_open(game: &Game<'_>) -> bool {
+    is_world_settings_ui_open(game) || (game.screen == Screen::Options && is_global_modal_open())
+}
+
+pub fn sync_settings_player_heads(game: &mut Game<'_>) {
+    if !is_world_settings_ui_open(game) {
+        return;
+    }
+    let active_players = UI_STATE.with(|cell| cell.borrow().active_tab == UiTab::Players);
+    if !active_players {
+        return;
+    }
+    let uuids = with_state(collect_listed_uuids);
+    let skins = game.rreturn_sync_player_heads(&uuids);
+    set_player_head_skins(skins);
+}
+
+pub fn open_global_settings_modal() {
+    load_global_settings();
+    UI_STATE.with(|cell| {
+        let mut ui = cell.borrow_mut();
+        ui.mode = SettingsUiMode::Global;
+        ui.global_modal_open = true;
+        if ui.active_tab == UiTab::Players {
+            ui.active_tab = UiTab::Rollback;
+        }
+        ui.search_query.clear();
+        ui.search_focused = false;
+        ui.scroll_y = 0.0;
+        ui.target_scroll_y = 0.0;
+        ui.dragging_slider = None;
+        ui.dragging_scroll = None;
+        ui.pending_jump_section = None;
+        ui.pending_open = false;
+        ui.pending_close = false;
+        ui.pending_save = false;
+        ui.pending_scrub_sync = None;
+    });
+}
+
+pub fn close_global_settings_modal() {
+    UI_STATE.with(|cell| {
+        let mut ui = cell.borrow_mut();
+        ui.global_modal_open = false;
+        ui.mode = SettingsUiMode::World;
+        ui.search_query.clear();
+        ui.search_focused = false;
+        ui.dragging_slider = None;
+        ui.dragging_scroll = None;
+        ui.pending_jump_section = None;
+        ui.pending_open = false;
+        ui.pending_close = false;
+        ui.pending_save = false;
+        ui.pending_scrub_sync = None;
+    });
+}
+
+pub fn request_open_settings_ui(game: &mut Game<'_>) {
+    request_open_settings_tab(game, None);
+}
+
+pub fn request_open_settings_tab(game: &mut Game<'_>, tab: Option<UiTab>) {
+    if let Some(server) = &game.integrated {
+        let _ = server.call(|srv| {
+            let players = collect_online_players(srv);
+            if !players.is_empty() {
+                with_state_mut(|st| st.online_players = players);
+            }
+        });
+    } else {
+        let players = collect_online_players(game);
+        if !players.is_empty() {
+            with_state_mut(|st| st.online_players = players);
+        }
+    }
+    UI_STATE.with(|cell| {
+        let mut ui = cell.borrow_mut();
+        ui.mode = SettingsUiMode::World;
+        ui.global_modal_open = false;
+        if let Some(t) = tab {
+            ui.active_tab = t;
+            ui.search_query.clear();
+        }
+        ui.scroll_y = 0.0;
+        ui.target_scroll_y = 0.0;
+        ui.search_focused = false;
+        ui.dragging_slider = None;
+        ui.dragging_scroll = None;
+        ui.pending_jump_section = None;
+        ui.pending_close = false;
+        ui.pending_open = true;
+    });
+    if game.mod_screen_open(MOD_ID) {
+        UI_STATE.with(|cell| cell.borrow_mut().pending_open = false);
+    }
+}
+
+pub fn settings_ui_bounds_json() -> String {
+    UI_STATE.with(|cell| {
+        let ui = cell.borrow();
+        let mut controls = serde_json::Map::new();
+        for r in &ui.hit_regions {
+            let cx = (r.rect[0] + r.rect[2] * 0.5).round() as i32;
+            let cy = (r.rect[1] + r.rect[3] * 0.5).round() as i32;
+            controls.insert(r.tag.clone(), serde_json::json!([cx, cy]));
+        }
+        let tab_name = match ui.active_tab {
+            UiTab::Rollback => "rollback",
+            UiTab::Scrub => "scrub",
+            UiTab::Players => "players",
+            UiTab::System => "system",
+        };
+        let mode_name = match ui.mode {
+            SettingsUiMode::World => "world",
+            SettingsUiMode::Global => "global",
+        };
+        serde_json::json!({
+            "mode": mode_name,
+            "global_open": ui.global_modal_open,
+            "window": ui.window_bounds,
+            "active_tab": tab_name,
+            "header_sub": ui.header_sub,
+            "scroll_y": ui.scroll_y,
+            "target_scroll_y": ui.target_scroll_y,
+            "max_scroll_y": ui.max_scroll_y,
+            "selected_player": ui.selected_player.map(|u| format!("{:032x}", u)),
+            "player_scope_scrub": ui.player_scope_scrub,
+            "player_heads": snapshot_player_head_skins(),
+            "hotkeys": ui.bound_hotkeys,
+            "controls": controls,
+        })
+        .to_string()
+    })
+}
+
+pub fn reset_settings_ui_state() {
+    UI_STATE.with(|cell| *cell.borrow_mut() = SettingsUiState::default());
+}
+
+pub fn flush_settings_ui_actions(game: &mut Game<'_>) {
+    if is_global_modal_open() && game.screen != Screen::Options {
+        close_global_settings_modal();
+    }
+    let (mode, open_req, close_req, save_req, scrub_sync) = UI_STATE.with(|cell| {
+        let mut ui = cell.borrow_mut();
+        if ui.mode == SettingsUiMode::Global {
+            let s = ui.pending_save;
+            ui.pending_save = false;
+            ui.pending_scrub_sync = None;
+            return (SettingsUiMode::Global, false, false, s, None);
+        }
+        let o = ui.pending_open;
+        let c = ui.pending_close;
+        ui.pending_close = false;
+        let s = ui.pending_save;
+        ui.pending_save = false;
+        let sc = ui.pending_scrub_sync.take();
+        (SettingsUiMode::World, o, c, s, sc)
+    });
+
+    if mode == SettingsUiMode::Global {
+        if save_req {
+            save_global_settings();
+        }
+        return;
+    }
+
+    if open_req && game.mod_screen_open(MOD_ID) {
+        UI_STATE.with(|cell| cell.borrow_mut().pending_open = false);
+    }
+    if close_req {
+        game.mod_screen_close(MOD_ID);
+    }
+    if let Some(en) = scrub_sync {
+        sync_scrub_runtime(game, en);
+    }
+    if save_req {
+        save_current_settings(game);
+    }
+}
+
+pub fn sync_drag_at_cursor(mx: f32, my: f32) {
+    let (mode, drag_val) = UI_STATE.with(|cell| {
+        let mut ui = cell.borrow_mut();
+        let now = Instant::now();
+        let dt = now
+            .saturating_duration_since(ui.last_frame)
+            .as_secs_f32()
+            .clamp(0.001, 0.05);
+        ui.last_frame = now;
+        ui.scroll_y += (ui.target_scroll_y - ui.scroll_y) * (dt * 20.0).min(1.0);
+        if let Some((ty, th, max_s)) = ui.dragging_scroll {
+            let frac = ((my - ty) / th.max(1.0)).clamp(0.0, 1.0);
+            let t = (frac * max_s).clamp(0.0, max_s);
+            ui.target_scroll_y = t;
+            ui.scroll_y = t;
+        }
+        let d = ui
+            .dragging_slider
+            .as_ref()
+            .map(|d| (d.id, slider_snap(mx, d.track_x, d.track_w, d.min, d.max, d.step)));
+        (ui.mode, d)
+    });
+    if let Some((id, val)) = drag_val {
+        let changed = with_mode_state_mut(mode, |st| {
+            let prev = read_slider_setting(st, id);
+            write_slider_setting(st, id, val);
+            read_slider_setting(st, id) != prev
+        });
+        if changed {
+            if mode == SettingsUiMode::Global {
+                save_global_settings();
+            } else {
+                UI_STATE.with(|cell| cell.borrow_mut().pending_save = true);
+            }
+        }
+    }
+}
+
+
+pub fn with_ui_state_cell<R>(f: impl FnOnce(&RefCell<SettingsUiState>) -> R) -> R {
+    UI_STATE.with(f)
+}

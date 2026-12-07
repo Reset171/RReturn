@@ -19,7 +19,7 @@ horizon-launcher native-build --trust-native-code
 Or automatically deploy the package to the active launcher instance:
 
 ```sh
-python3 tools/package.py --deploy
+python3 tools/build/package.py --deploy
 horizon-launcher native-build --trust-native-code
 ```
 
@@ -40,11 +40,11 @@ horizon-launcher native-build --trust-native-code
 | `/rreturn bench` | Show timing breakdown of the last rollback |
 
 ```sh
-python3 tools/pr_ready.py --quick
-python3 tools/rreturn_e2e.py --fast
-python3 tools/rreturn_e2e.py
-python3 tools/rreturn_bench.py
-python3 tools/rreturn_spark.py --record 5
+python3 tools/build/pr_ready.py --quick
+python3 tools/e2e/rreturn_e2e.py --fast
+python3 tools/e2e/rreturn_e2e.py
+python3 tools/bench/rreturn_bench.py
+python3 tools/bench/rreturn_spark.py --record 5
 ```
 
 [GPL-3.0-only](LICENSE).

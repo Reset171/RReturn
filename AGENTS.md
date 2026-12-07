@@ -7,12 +7,12 @@ Native timeline-rewind mod for **Horizon**.
 - **Flat `.hmod` format:** `horizon-mod.toml` is the **Single Source of Truth** for `game`, `horizon`, and `mixins` pins. Never duplicate version pins or commit hashes in scripts or docs.
 - **Generated runtime:** `src/runtime.rs` is assembled by `build.rs` from `src/runtime/**/*.rs` and is **gitignored** — never commit or edit it directly.
 - **`cargo check` / `cargo build` does NOT compile the mod against Horizon!** It only checks `src/lib.rs`, regenerates `src/runtime.rs`, and packages `target/rreturn-<version>.hmod`.
-- **Do NOT run `horizon-launcher native-build .`:** `tools/package.py` injects `horizon-mod-api` and `impl mod_api::Hooks` (keybindings + settings) into the packaged `.hmod`.
+- **Do NOT run `horizon-launcher native-build .`:** `tools/build/package.py` injects `horizon-mod-api` and `impl mod_api::Hooks` (keybindings + settings) into the packaged `.hmod`.
 - **Automated pre-flight & build pipeline after any Rust / manifest edit:**
-  - `tools/pr_ready.py --quick` enforces runtime assembly sync, inline `super::` ban, mixin AST/binding rules, local `functions.json` target check, localization key parity, privacy/debug hygiene, `clippy -D warnings`, unit tests, and Python syntax.
-  - `tools/package.py --deploy` regenerates `src/runtime.rs` (unless `--skip-check`), packages `.hmod`, deploys to the active instance, and supports `--native-build` to compile in one step:
+  - `tools/build/pr_ready.py --quick` enforces runtime assembly sync, inline `super::` ban, mixin AST/binding rules, local `functions.json` target check, localization key parity, privacy/debug hygiene, `clippy -D warnings`, unit tests, and Python syntax.
+  - `tools/build/package.py --deploy` regenerates `src/runtime.rs` (unless `--skip-check`), packages `.hmod`, deploys to the active instance, and supports `--native-build` to compile in one step:
   ```sh
-  python3 tools/pr_ready.py --quick && python3 tools/package.py --deploy --native-build
+  python3 tools/build/pr_ready.py --quick && python3 tools/build/package.py --deploy --native-build
   ```
 - **Single `.hmod` invariant:** Keep strictly one `rreturn-*.hmod` in `horizon-native-mods/` (duplicates appear as separate mods).
 
@@ -94,16 +94,20 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
   - `settings/`: `settings_catalog.rs`, `settings_ui_icons.rs`, `settings_ui_draw.rs`, `settings_ui_tabs.rs`, `settings_ui_players.rs`, `settings_ui_state.rs`, `settings_ui.rs`, `settings_ui_input.rs`.
 - `assets/rreturn/` — Localizations (`lang/en_us.json`, `ru_ru.json`) and `64x64` UI icons (`textures/rreturn_icons/`).
 - `src/lib.rs` — Standalone unit-test crate for slot validation and atomic checkpoint I/O.
-- `tools/` — `package.py`, `pr_ready.py`, `rreturn_harness.py`, `rreturn_e2e.py` & `tools/tests/` (modular E2E suite), `rreturn_bench.py`, `bench_scrub_perf.py`, `rreturn_spark.py`.
+- `tools/`:
+  - `build/`: `package.py`, `pr_ready.py`.
+  - `ci/`: `bootstrap_horizon.py`.
+  - `bench/`: `rreturn_bench.py`, `bench_scrub_perf.py`, `rreturn_spark.py`.
+  - `e2e/`: `rreturn_e2e.py`, `rreturn_harness.py`, and `tests/` (`world/`, `mobs/`, `gameplay/`, `bugs/`, `ui/`, `scrub/`).
 
 ## 5. Testing & Quality Standards
 
 - **Strict Isolation (CRITICAL):**
-  - `tools/rreturn_e2e.py` and `RReturnHarness()` run **isolated by default** (dedicated socket in `tempfile.gettempdir()`, `--workers 1`). Never pass `--attach-live` or touch `$XDG_RUNTIME_DIR/horizon-control.sock` from automated tests or diagnostic scripts; never run `world_settings` with `--workers > 1`.
+  - `tools/e2e/rreturn_e2e.py` and `RReturnHarness()` run **isolated by default** (dedicated socket in `tempfile.gettempdir()`, `--workers 1`). Never pass `--attach-live` or touch `$XDG_RUNTIME_DIR/horizon-control.sock` from automated tests or diagnostic scripts; never run `world_settings` with `--workers > 1`.
   - `RReturnHarness` supports `with RReturnHarness(...) as h:` and provides `cleanup_stale_sockets()` for safe teardown without auto-launching Horizon. Always shut down cleanly with `quit`, never `SIGKILL`.
   - Never hardcode host/scratch paths in tests — always use `tempfile.gettempdir()`.
 - **Test-Driven Bugfixing & Strict Assertions:**
-  - Every bug fix requires a reproducing E2E test in the matching thematic module under `tools/tests/` registered in `tools/rreturn_e2e.py`.
+  - Every bug fix requires a reproducing E2E test in the matching thematic module under `tools/e2e/tests/` registered in `tools/e2e/rreturn_e2e.py`.
   - Parsers must return `None` / fail on malformed output (never substitute passing defaults like `20.0`).
   - Assert `h.has_entity(...)` before checking parsed coordinates; call `purge_memory` before disk load assertions.
   - Because `--group` runs share one world across tests, measure **relative deltas** (e.g. trader `spawn_delay` change) rather than assuming fresh-world initial counters.
@@ -114,9 +118,9 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
 ## 6. Verification Commands
 
 ```sh
-python3 tools/pr_ready.py --quick && python3 tools/package.py --deploy --native-build
-python3 tools/rreturn_e2e.py --fast
-python3 tools/rreturn_e2e.py --test 134 135 136
-python3 tools/rreturn_e2e.py --group <exact_group_name>
-python3 tools/rreturn_e2e.py
+python3 tools/build/pr_ready.py --quick && python3 tools/build/package.py --deploy --native-build
+python3 tools/e2e/rreturn_e2e.py --fast
+python3 tools/e2e/rreturn_e2e.py --test 134 135 136
+python3 tools/e2e/rreturn_e2e.py --group <exact_group_name>
+python3 tools/e2e/rreturn_e2e.py
 ```

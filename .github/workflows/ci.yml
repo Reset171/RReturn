@@ -27,8 +27,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run pre-flight checks and unit tests
         run: |
-          python3 tools/pr_ready.py --quick
-          python3 tools/package.py
+          python3 tools/build/pr_ready.py --quick
+          python3 tools/build/package.py
 
   build:
     name: Bootstrap Horizon & Native Mod Build
@@ -114,7 +114,7 @@ jobs:
       - name: Package & Native Build RReturn
         run: |
           set -o pipefail
-          if ! python3 tools/package.py --deploy ci --native-build 2>&1 | tee /tmp/native-build-cmd.log; then
+          if ! python3 tools/build/package.py --deploy ci --native-build 2>&1 | tee /tmp/native-build-cmd.log; then
             python3 - <<'PY'
           from pathlib import Path
           chunks = []
@@ -219,7 +219,7 @@ jobs:
       - name: Run RReturn E2E Shard ${{ matrix.shard }}/4
         run: |
           set -o pipefail
-          if ! python3 -u tools/rreturn_e2e.py --shard ${{ matrix.shard }}/4 --workers 1 2>&1 | tee /tmp/e2e.log; then
+          if ! python3 -u tools/e2e/rreturn_e2e.py --shard ${{ matrix.shard }}/4 --workers 1 2>&1 | tee /tmp/e2e.log; then
             python3 - <<'PY'
           from pathlib import Path
           lines = Path("/tmp/e2e.log").read_text(errors="replace").splitlines()[-35:]

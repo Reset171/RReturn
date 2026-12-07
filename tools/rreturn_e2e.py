@@ -66,7 +66,7 @@ from tools.tests.test_world_settings import (
     test_118_mods_global_vs_world_settings,
     test_127_ui_polish_boss_default_players_heads_and_modes,
 )
-from tools.tests.test_ui_rollback_scrub import (
+from tools.tests.test_ui_menus import (
     test_112_scrub_blocks_chat_and_hud_controls,
     test_113_checkpoint_inside_creative_chat_and_containers,
     test_114_text_focus_ctrl_u_and_reversible_ui_scrub,
@@ -74,11 +74,15 @@ from tools.tests.test_ui_rollback_scrub import (
     test_120_scrub_furnace_cooking_progress_client_sync,
     test_121_scrub_creative_survival_hud_mode_and_xp_transitions,
     test_122_scrub_f3_f4_gamemode_switcher_display,
+)
+from tools.tests.test_ui_input_chat import (
     test_125_chat_history_rollback_and_scrub,
     test_126_sign_edit_wheel_and_scrub_hud_drag_lock,
     test_131_f5_perspective_save_rollback_and_scrub,
     test_132_creative_hotbar_direct_place_clears_hand_on_scrub,
     test_133_virtual_cursor_scrub_and_commit_warp,
+)
+from tools.tests.test_ui_camera_world import (
     test_137_scrub_commit_camera_turn_and_world_load_gate,
     test_138_scrub_commit_chunk_streaming_and_no_lod_holes,
     test_139_scrub_nether_portal_to_overworld_lighting_and_seamless,
@@ -156,7 +160,7 @@ from tools.tests.test_scrubbing import (
     test_86_scrub_player_inventory_health_and_effects_no_dupe,
     test_87_scrub_mob_resurrection_and_tnt_explosion_revert,
 )
-from tools.tests.test_scrubbing_advanced import (
+from tools.tests.test_scrub_gameplay import (
     test_88_scrub_continuous_mob_motion_no_stutter,
     test_89_scrub_armor_and_equipment_rollback,
     test_90_scrub_experience_level_and_progress_rollback,
@@ -174,24 +178,32 @@ from tools.tests.test_scrubbing_advanced import (
     test_102_scrub_chest_loot_table_seed_determinism,
     test_103_scrub_tnt_fuse_and_deterministic_deflection,
     test_104_scrub_villager_ai_schedule_determinism,
+)
+from tools.tests.test_scrub_continuity_world import (
     test_107_scrub_seamless_continuity_mobs_particles_and_cracks,
     test_108_scrub_villager_profession_and_mass_tnt_continuity,
     test_109_scrub_commit_no_sprint_effect,
     test_110_scrub_commit_no_sound_channel_leak,
-    test_123_scrub_mass_tnt_disk_persistence_on_reopen,
     test_128_scrub_live_tnt_preview_multi_chunk_block_restoration,
     test_129_scrub_mob_species_villager_tp_and_dead_resurrection,
+)
+from tools.tests.test_scrub_seamless_motion import (
     test_140_scrub_seamless_hand_swing_and_block_breaking_continuity,
     test_141_scrub_seamless_mob_animation_and_resurrection_continuity,
     test_142_scrub_seamless_particle_position_velocity_and_age_continuity,
     test_143_scrub_preview_hand_and_mining_freeze_no_jitter,
     test_144_scrub_playback_speed_and_spline_interpolation,
+)
+from tools.tests.test_scrub_render_audio import (
     test_145_scrub_render_clocks_and_section_light,
     test_146_scrub_visual_fx_eye_height_effects_and_titles,
     test_147_scrub_streaming_audio_tape,
     test_148_scrub_seamless_commit_prematerialize_and_speed_fov,
     test_149_scrub_preview_cache_pool_gc_and_item_merge,
     test_151_scrub_freezes_player_water_current_and_gravity,
+)
+from tools.tests.test_scrub_disk_buffer import (
+    test_123_scrub_mass_tnt_disk_persistence_on_reopen,
     test_152_scrub_ram_to_disk_spill_and_hud_tint,
     test_153_scrub_disk_cross_restart_persistence_and_commit,
     test_154_scrub_disk_circular_budget_eviction,

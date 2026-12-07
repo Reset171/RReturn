@@ -83,14 +83,14 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
   - `client/`: `remote_ext.rs`, `lan_menus_ext.rs`, `lan_play_ext.rs`, `hand_ext.rs`, `perspective_ext.rs`, `pointer_capture_ext.rs`, `books_ext.rs`, `command_blocks_ext.rs`, `mount_menu_ext.rs`, `recipe_book_ext.rs`, `sign_edit_ext.rs`, `stations_ext.rs`, `startup_menu_ext.rs`, `stats_ext.rs`.
 - `src/runtime/` — Modular runtime:
   - `core/`: `types.rs`, `policy.rs`, `snapshots.rs`, `ui.rs`, `commands_admin.rs`, `commands_scrub.rs`, `commands.rs`, `telemetry.rs`, `hooks.rs`, `adaptive.rs`, `tracker.rs`, `benchmark.rs`.
-  - `persistence/`: `capture.rs`, `storage.rs`, `rrbin.rs`, `disk_schema.rs`, `persistence.rs`, `disk_persist.rs`, `load_disk.rs`, `hydration.rs`, `hydration_chunks.rs`, `hydration_entities.rs`, `mob_disk_extra.rs`, `snapshot_mob_ai.rs`, `snapshot_mob_extra.rs`, `det_rng.rs`.
+  - `persistence/`: `capture.rs`, `capture_parked.rs`, `capture_timeline.rs`, `storage.rs`, `rrbin.rs`, `rrbin_de.rs`, `rrbin_files.rs`, `disk_schema.rs`, `disk_schema_entities.rs`, `persistence.rs`, `disk_persist.rs`, `load_disk.rs`, `hydration.rs`, `hydration_chunks.rs`, `hydration_entities.rs`, `mob_disk_extra.rs`, `mob_disk_brains.rs`, `mob_disk_codec.rs`, `snapshot_mob_ai.rs`, `snapshot_mob_extra.rs`, `det_rng.rs`.
   - `restore/`: `restore.rs`, `restore_level.rs`, `restore_players.rs`, `restore_client.rs`, `ui_snapshot.rs`.
   - `scrub/`:
     - `timeline/`: `rrtl.rs`, `rrtl_client.rs`, `rrtl_mob_patches.rs`, `scrub_timeline_types.rs`, `scrub_timeline.rs`, `scrub_timeline_deltas.rs`, `scrub_timeline_record.rs`, `scrub_timeline_seek.rs`.
     - `server/`: `scrub_server_types.rs`, `scrub_server_journal.rs`, `scrub_server_cow.rs`, `scrub_server_cow_diffs.rs`, `scrub_server_diff.rs`, `scrub_server_parked.rs`, `scrub_server.rs`, `scrub_server_replay.rs`, `scrub_server_runtime.rs`.
     - `preview/`: `scrub_spline.rs`, `scrub_visual_fx.rs`, `scrub_continuity.rs`, `scrub_audio.rs`, `scrub_interpolate.rs`, `scrub_interpolate_entities.rs`, `scrub_interpolate_world.rs`.
     - `session/`: `scrub_anchor.rs`, `scrub_playback.rs`, `scrub.rs`, `scrub_hud.rs`, `scrub_perf.rs`.
-    - `disk/`: `scrub_disk_types.rs`, `scrub_disk_codec.rs`, `scrub_disk_client_codec.rs`, `scrub_disk_pools_codec.rs`, `scrub_disk_server_entities.rs`, `scrub_disk_server_level_codec.rs`, `scrub_disk_server_codec.rs`, `scrub_disk_store.rs`, `scrub_disk_workers.rs`, `scrub_disk_lru.rs`.
+    - `disk/`: `scrub_disk_types.rs`, `scrub_disk_server_types.rs`, `scrub_disk_codec.rs`, `scrub_disk_blobs.rs`, `scrub_disk_client_codec.rs`, `scrub_disk_client_encode.rs`, `scrub_disk_client_decode.rs`, `scrub_disk_pools_codec.rs`, `scrub_disk_server_entities.rs`, `scrub_disk_server_unloaded.rs`, `scrub_disk_server_level_codec.rs`, `scrub_disk_server_level_decode.rs`, `scrub_disk_server_codec.rs`, `scrub_disk_server_decode.rs`, `scrub_disk_server_segments.rs`, `scrub_disk_store.rs`, `scrub_disk_workers.rs`, `scrub_disk_lru.rs`.
   - `settings/`: `settings_catalog.rs`, `settings_ui_icons.rs`, `settings_ui_draw.rs`, `settings_ui_tabs.rs`, `settings_ui_players.rs`, `settings_ui.rs`.
 - `assets/rreturn/` — Localizations (`lang/en_us.json`, `ru_ru.json`) and `64x64` UI icons (`textures/rreturn_icons/`).
 - `src/lib.rs` — Standalone unit-test crate for slot validation and atomic checkpoint I/O.

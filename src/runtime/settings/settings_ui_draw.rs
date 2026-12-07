@@ -3,7 +3,7 @@ use super::policy::OverrideValue;
 use super::settings_catalog::{UiGroup, UiTab};
 use super::types::{
     tr, with_global_state, with_global_state_mut, with_state, with_state_mut, AnchorMode,
-    RReturnState, MOD_ID,
+    RReturnState, SlotUiEntry, MOD_ID,
 };
 use horizon_client::hud::{rgba, HudAtlas, HudBatch};
 use horizon_client::keybinds;
@@ -45,6 +45,15 @@ pub enum AutoSaveScheduleMode {
     Adaptive,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingSlotOp {
+    Refresh,
+    Save(String),
+    Load(String),
+    Select(String),
+    Delete(String),
+}
+
 #[derive(Clone)]
 pub enum HitAction {
     Close,
@@ -52,6 +61,14 @@ pub enum HitAction {
     ClearSearch,
     SelectTab(UiTab),
     JumpToSection(UiTab, String, Option<bool>),
+    RefreshSlots,
+    FocusSlotInput,
+    ClearSlotInput,
+    CreateSlotFromInput,
+    SaveSlot(String),
+    LoadSlot(String),
+    SelectSlot(String),
+    DeleteSlot(String),
     ToggleBool(&'static str),
     SetAutoSaveMode(AutoSaveScheduleMode),
     SliderStep(&'static str, i32),
@@ -315,6 +332,15 @@ pub struct SettingsUiState {
     pub pending_close: bool,
     pub pending_save: bool,
     pub pending_scrub_sync: Option<bool>,
+    pub slots: Vec<SlotUiEntry>,
+    pub slots_can_admin: bool,
+    pub slots_can_save: bool,
+    pub slots_loaded: bool,
+    pub slot_input: String,
+    pub slot_input_focused: bool,
+    pub slot_confirm_delete: Option<String>,
+    pub slot_feedback: Option<(String, bool)>,
+    pub pending_slot_op: Option<PendingSlotOp>,
 }
 
 impl Default for SettingsUiState {
@@ -344,6 +370,15 @@ impl Default for SettingsUiState {
             pending_close: false,
             pending_save: false,
             pending_scrub_sync: None,
+            slots: Vec::new(),
+            slots_can_admin: true,
+            slots_can_save: true,
+            slots_loaded: false,
+            slot_input: String::new(),
+            slot_input_focused: false,
+            slot_confirm_delete: None,
+            slot_feedback: None,
+            pending_slot_op: None,
         }
     }
 }

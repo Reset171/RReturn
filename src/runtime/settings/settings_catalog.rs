@@ -5,18 +5,26 @@ use super::types::*;
 pub enum UiTab {
     Rollback = 0,
     Scrub = 1,
-    Players = 2,
-    System = 3,
+    Slots = 2,
+    Players = 3,
+    System = 4,
 }
 
 impl UiTab {
-    pub const ALL: [Self; 4] = [Self::Rollback, Self::Scrub, Self::Players, Self::System];
+    pub const ALL: [Self; 5] = [
+        Self::Rollback,
+        Self::Scrub,
+        Self::Slots,
+        Self::Players,
+        Self::System,
+    ];
     pub const GLOBAL: [Self; 3] = [Self::Rollback, Self::Scrub, Self::System];
 
     pub fn title_key(self) -> &'static str {
         match self {
             Self::Rollback => "rreturn.ui.tab.rollback",
             Self::Scrub => "rreturn.ui.tab.scrub",
+            Self::Slots => "rreturn.ui.tab.slots",
             Self::Players => "rreturn.ui.tab.players",
             Self::System => "rreturn.ui.tab.system",
         }
@@ -26,6 +34,7 @@ impl UiTab {
         match self {
             Self::Rollback => "rreturn.ui.tab.rollback.sub",
             Self::Scrub => "rreturn.ui.tab.scrub.sub",
+            Self::Slots => "rreturn.ui.tab.slots.sub",
             Self::Players => "rreturn.ui.tab.players.sub",
             Self::System => "rreturn.ui.tab.system.sub",
         }
@@ -100,11 +109,11 @@ impl UiGroup {
 
 pub const ROLLBACK_GROUPS: &[UiGroup] = &[
     UiGroup::RbAuto,
-    UiGroup::RbDet,
     UiGroup::RbWorld,
     UiGroup::RbEntities,
     UiGroup::RbPlayer,
     UiGroup::RbRules,
+    UiGroup::RbDet,
 ];
 
 pub const SCRUB_GROUPS: &[UiGroup] = &[

@@ -327,6 +327,16 @@ pub struct EndToEndBenchmark {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotUiEntry {
+    pub name: String,
+    pub exists: bool,
+    pub game_time: i64,
+    pub saved_at_unix: u64,
+    pub guests_count: u32,
+    pub is_active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OnlinePlayerInfo {
     pub uuid: u128,
     pub name: String,

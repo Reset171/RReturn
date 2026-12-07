@@ -547,6 +547,7 @@ def test_118_mods_global_vs_world_settings(h):
         assert h.screen().get("screen") == "mod", f"Expected mod screen after K, got: {h.screen()}"
         b_world = ui_bounds()
         assert b_world.get("mode") == "world", b_world
+        assert "tab.slots" in b_world["controls"], f"Expected Slots tab in World menu: {b_world['controls'].keys()}"
         assert "tab.players" in b_world["controls"], f"Expected Players tab in World menu: {b_world['controls'].keys()}"
         if b_world.get("active_tab") != "rollback":
             rx, ry = ui_pt("tab.rollback")
@@ -574,8 +575,8 @@ def test_118_mods_global_vs_world_settings(h):
         assert bg.get("mode") == "global", f"Expected Global mode via Mods->Config: {bg}"
         assert bg.get("global_open") is True, bg
         assert bg.get("active_tab") == "rollback", bg
-        for forbidden in ("tab.players", "jump.open_players"):
-            assert forbidden not in bg["controls"], f"Players link '{forbidden}' must be hidden in Global mode"
+        for forbidden in ("tab.players", "tab.slots", "jump.open_players"):
+            assert forbidden not in bg["controls"], f"World-only control '{forbidden}' must be hidden in Global mode"
         assert not any(k.startswith("jump.per_player.") for k in bg["controls"]), bg["controls"].keys()
 
         sx, sy = ui_pt("tab.scrub")
@@ -585,6 +586,7 @@ def test_118_mods_global_vs_world_settings(h):
         assert bg_scrub.get("active_tab") == "scrub", bg_scrub
         assert "jump.open_players" not in bg_scrub["controls"], bg_scrub["controls"].keys()
         assert "tab.players" not in bg_scrub["controls"], bg_scrub["controls"].keys()
+        assert "tab.slots" not in bg_scrub["controls"], bg_scrub["controls"].keys()
         sc_x, sc_y = ui_pt("opt.scrub_enabled")
         h.raw_send(f"click-at {sc_x} {sc_y}")
         time.sleep(0.15)

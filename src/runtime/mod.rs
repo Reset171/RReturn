@@ -96,6 +96,8 @@ pub mod settings_ui_icons;
 pub mod settings_ui_tabs;
 #[path = "settings/settings_ui_players.rs"]
 pub mod settings_ui_players;
+#[path = "settings/settings_ui_slots.rs"]
+pub mod settings_ui_slots;
 #[path = "settings/settings_ui_state.rs"]
 pub mod settings_ui_state;
 #[path = "settings/settings_ui.rs"]

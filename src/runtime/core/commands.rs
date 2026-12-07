@@ -189,6 +189,10 @@ pub fn execute_rreturn_command(
                     request_open_settings_tab(game, Some(UiTab::Scrub));
                     tr("command.rreturn.ui.opened")
                 }
+                Some("slots" | "slot") => {
+                    request_open_settings_tab(game, Some(UiTab::Slots));
+                    tr("command.rreturn.ui.opened")
+                }
                 Some("players" | "anchors") => {
                     request_open_settings_tab(game, Some(UiTab::Players));
                     tr("command.rreturn.ui.opened")
@@ -291,6 +295,10 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
             }
             Some("scrub") => {
                 request_open_settings_tab(game, Some(UiTab::Scrub));
+                mod_chat(game, &tr("command.rreturn.ui.opened"));
+            }
+            Some("slots" | "slot") => {
+                request_open_settings_tab(game, Some(UiTab::Slots));
                 mod_chat(game, &tr("command.rreturn.ui.opened"));
             }
             Some("players" | "anchors") => {

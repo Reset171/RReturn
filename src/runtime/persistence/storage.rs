@@ -350,6 +350,66 @@ pub fn list_disk_slots(world_root: &Path) -> Vec<serde_json::Value> {
     list
 }
 
+pub fn collect_slot_ui_entries(world_root: &Path, active_slot: &str) -> Vec<SlotUiEntry> {
+    let mut out = Vec::new();
+    let def_hdr = read_rrsn_header(&checkpoint_dir(world_root).join("checkpoint.rrsn"));
+    out.push(SlotUiEntry {
+        name: "default".to_owned(),
+        exists: def_hdr.is_some(),
+        game_time: def_hdr.as_ref().map_or(0, |h| h.game_time),
+        saved_at_unix: def_hdr.as_ref().map_or(0, |h| h.saved_at_unix),
+        guests_count: def_hdr.as_ref().map_or(0, |h| h.guests_count),
+        is_active: active_slot == "default",
+    });
+
+    let mut named = Vec::new();
+    let slots_base = world_root.join("rreturn").join("slots");
+    if let Ok(entries) = fs::read_dir(slots_base) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == "default" || !is_valid_slot_name(&name) {
+                    continue;
+                }
+                if let Some(hdr) = read_rrsn_header(&p.join("checkpoint.rrsn")) {
+                    named.push(SlotUiEntry {
+                        is_active: active_slot == name,
+                        name,
+                        exists: true,
+                        game_time: hdr.game_time,
+                        saved_at_unix: hdr.saved_at_unix,
+                        guests_count: hdr.guests_count,
+                    });
+                }
+            }
+        }
+    }
+    named.sort_by(|a, b| {
+        b.saved_at_unix
+            .cmp(&a.saved_at_unix)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    if active_slot != "default"
+        && is_valid_slot_name(active_slot)
+        && !named.iter().any(|e| e.name == active_slot)
+    {
+        named.insert(
+            0,
+            SlotUiEntry {
+                name: active_slot.to_owned(),
+                exists: false,
+                game_time: 0,
+                saved_at_unix: 0,
+                guests_count: 0,
+                is_active: true,
+            },
+        );
+    }
+    out.extend(named);
+    out
+}
+
 pub fn delete_disk_slot(world_root: &Path, slot: &str) -> bool {
     let clean = slot.trim();
     if clean == "default" || !is_valid_slot_name(clean) {

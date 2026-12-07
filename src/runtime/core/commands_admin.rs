@@ -31,6 +31,35 @@ use horizon_protocol::{
 };
 use std::ops::ControlFlow;
 
+pub fn delete_slot_on_server(game: &mut Game<'_>, slot: &str) -> bool {
+    let name = slot.trim();
+    if name.is_empty() || name == "default" || !is_valid_slot_name(name) {
+        return false;
+    }
+    flush_and_wait_disk_persists(game);
+    clear_slot_disk_region_files(name);
+    delete_slot_snapshot(name);
+    delete_client_slot_snapshot(name);
+    let deleted = delete_disk_slot(&game.world_root, name);
+    if deleted {
+        with_state_mut(|st| {
+            if st.current_slot == name {
+                st.current_slot = "default".to_owned();
+            }
+        });
+    }
+    deleted
+}
+
+pub fn collect_server_slot_snapshot(game: &mut Game<'_>) -> (Vec<SlotUiEntry>, bool, bool) {
+    flush_and_wait_disk_persists(game);
+    let active = with_state(|st| st.current_slot.clone());
+    let entries = collect_slot_ui_entries(&game.world_root, &active);
+    let can_admin = has_level_4_permission(game, None);
+    let can_save = has_cheat_permission(game, None);
+    (entries, can_admin, can_save)
+}
+
 pub fn handle_slot_subcommand(
     game: &mut Game<'_>,
     args: &[&str],
@@ -90,17 +119,10 @@ pub fn handle_slot_subcommand(
                 "[RReturn] Cannot delete default slot.".to_owned()
             } else if !is_valid_slot_name(name) {
                 "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
+            } else if delete_slot_on_server(game, name) {
+                format!("[RReturn] Deleted slot '{}'.", name)
             } else {
-                flush_and_wait_disk_persists(game);
-                clear_slot_disk_region_files(name);
-                delete_slot_snapshot(name);
-                delete_client_slot_snapshot(name);
-                let deleted = delete_disk_slot(&game.world_root, name);
-                if deleted {
-                    format!("[RReturn] Deleted slot '{}'.", name)
-                } else {
-                    format!("[RReturn] Slot '{}' not found.", name)
-                }
+                format!("[RReturn] Slot '{}' not found.", name)
             }
         }
         _ => "[RReturn] Usage: /rreturn slot <list|save|load|select|delete> [name]".to_owned(),

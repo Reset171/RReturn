@@ -69,9 +69,17 @@ def check_runtime_assembly():
     if not m:
         fail("Could not parse RUNTIME_FILES in build.rs")
     build_files = re.findall(r'"([^"]+\.rs)"', m.group(1))
-    mod_files = [f"{name}.rs" for name in re.findall(r"^\s*pub\s+mod\s+([a-zA-Z0-9_]+)\s*;", mod_rs, re.M)]
+    mod_files = []
+    for path_attr, mod_name in re.findall(
+        r'^\s*(?:#\[path\s*=\s*"([^"]+\.rs)"\]\s*\n\s*)?pub\s+mod\s+([a-zA-Z0-9_]+)\s*;',
+        mod_rs,
+        re.M,
+    ):
+        mod_files.append(path_attr if path_attr else f"{mod_name}.rs")
     disk_files = sorted(
-        p.name for p in (ROOT / "src" / "runtime").glob("*.rs") if p.name != "mod.rs"
+        p.relative_to(ROOT / "src" / "runtime").as_posix()
+        for p in (ROOT / "src" / "runtime").rglob("*.rs")
+        if p.name != "mod.rs"
     )
 
     if set(build_files) != set(disk_files):
@@ -144,7 +152,7 @@ def check_mixins_and_exts():
         r"^\s*impl\b(?![^{]*\bfor\b)\s+(?:" + "|".join(EXTERNAL_HORIZON_TYPES) + r")\b",
         re.M,
     )
-    for ext_file in sorted((ROOT / "src" / "ext").glob("*.rs")):
+    for ext_file in sorted((ROOT / "src" / "ext").rglob("*.rs")):
         text = ext_file.read_text(encoding="utf-8")
         if inherent_impl_re.search(text):
             fail(f"Inherent impl on external Horizon type in {ext_file.relative_to(ROOT)} (use Extension Trait)")

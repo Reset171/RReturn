@@ -1,0 +1,502 @@
+use super::super::{Dim, Game};
+use super::capture::capture_guests_snapshot;
+use super::scrub_perf::*;
+use super::scrub_server_types::*;
+use super::snapshots::*;
+use super::types::*;
+use horizon_client::{
+    chunk::Chunk,
+    command_storage::CommandStorage,
+    containers::BlockEntity,
+    fast_hash::FxHashMap,
+    gamerules::GameRules,
+    items::ItemStack,
+    raid::Raids,
+    save::block_entity_encode,
+    scoreboard::Scoreboard,
+    sculk::WardenSpawnTracker,
+    world::{HealthRules, Weather},
+    worldborder::WorldBorder,
+};
+use horizon_core::{
+    geometry::Vec3,
+    nbt::Tag,
+    position::{BlockPos, ChunkPos},
+    random::LevelRandom,
+    ticks::ChunkTicks,
+};
+use horizon_mod_runtime::attachments::Attachments;
+use horizon_world::level::{BlockEventData, MovingPiston, Ticks};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    sync::{Arc, OnceLock},
+};
+
+
+use super::scrub_server_cow::*;
+
+pub fn diff_chunks_via_touch(
+    world: &horizon_client::world::World,
+    prev: &mut CowLevelPrev,
+    force_full: bool,
+) -> Vec<((i32, i32), Option<Arc<Chunk>>)> {
+    let mut changes = Vec::new();
+    let touched_opt: Option<Vec<(i32, i32)>> = prev
+        .chunk_touch_cursor
+        .and_then(|c| world.chunks.touched_since(c).map(|it| it.copied().collect()));
+    if let Some(keys) = touched_opt {
+        let mut seen = HashSet::with_capacity(keys.len());
+        for pos in keys {
+            if !seen.insert(pos) {
+                continue;
+            }
+            match world.chunks.get(&pos) {
+                Some(live_chunk) => {
+                    let same = prev.chunks.get(&pos).is_some_and(|p| Arc::ptr_eq(p, live_chunk));
+                    if !same {
+                        let c = Arc::clone(live_chunk);
+                        prev.chunks.insert(pos, Arc::clone(&c));
+                        prev.chunks_dirty_since_hdr = true;
+                        if !force_full {
+                            changes.push((pos, Some(c)));
+                        }
+                    }
+                }
+                None => {
+                    if prev.chunks.remove(&pos).is_some() {
+                        prev.chunks_dirty_since_hdr = true;
+                        if !force_full {
+                            changes.push((pos, None));
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for (&pos, live_chunk) in world.chunks.iter() {
+            let same = prev.chunks.get(&pos).is_some_and(|p| Arc::ptr_eq(p, live_chunk));
+            if !same {
+                let c = Arc::clone(live_chunk);
+                prev.chunks.insert(pos, Arc::clone(&c));
+                prev.chunks_dirty_since_hdr = true;
+                if !force_full {
+                    changes.push((pos, Some(c)));
+                }
+            }
+        }
+        let mut removed = Vec::new();
+        for &pos in prev.chunks.keys() {
+            if !world.chunks.contains_key(&pos) {
+                removed.push(pos);
+            }
+        }
+        for pos in removed {
+            prev.chunks.remove(&pos);
+            prev.chunks_dirty_since_hdr = true;
+            if !force_full {
+                changes.push((pos, None));
+            }
+        }
+    }
+    prev.chunk_touch_cursor = Some(world.chunks.touch_cursor());
+    changes
+}
+
+pub fn diff_chunk_ticks_cow(
+    live_chunks: &FxHashMap<(i32, i32), Arc<Chunk>>,
+    block_ticks: &Ticks,
+    prev: &mut CowLevelPrev,
+    force_full: bool,
+) -> Vec<((i32, i32), Option<Arc<(ChunkTicks, ChunkTicks)>>)> {
+    let mut changes = Vec::new();
+    for &(cx, cz) in live_chunks.keys() {
+        let cpos = ChunkPos::new(cx, cz);
+        let b = block_ticks.blocks.chunk(cpos);
+        let f = block_ticks.fluids.chunk(cpos);
+        let non_empty =
+            b.is_some_and(|t| t.count() > 0) || f.is_some_and(|t| t.count() > 0);
+        if non_empty {
+            let unchanged = prev
+                .chunk_ticks
+                .get(&(cx, cz))
+                .is_some_and(|p| chunk_ticks_eq(b, &p.0) && chunk_ticks_eq(f, &p.1));
+            if !unchanged {
+                let arc = Arc::new((
+                    b.cloned().unwrap_or_default(),
+                    f.cloned().unwrap_or_default(),
+                ));
+                prev.chunk_ticks.insert((cx, cz), Arc::clone(&arc));
+                prev.ticks_dirty_since_hdr = true;
+                if !force_full {
+                    changes.push(((cx, cz), Some(arc)));
+                }
+            }
+        } else if prev.chunk_ticks.remove(&(cx, cz)).is_some() {
+            prev.ticks_dirty_since_hdr = true;
+            if !force_full {
+                changes.push(((cx, cz), None));
+            }
+        }
+    }
+    let mut unloaded_keys = Vec::new();
+    for &k in prev.chunk_ticks.keys() {
+        if !live_chunks.contains_key(&k) {
+            unloaded_keys.push(k);
+        }
+    }
+    for k in unloaded_keys {
+        prev.chunk_ticks.remove(&k);
+        prev.ticks_dirty_since_hdr = true;
+        if !force_full {
+            changes.push((k, None));
+        }
+    }
+    changes
+}
+
+pub fn diff_mobs_cow(
+    live_mobs: &horizon_client::join_seq::JoinList<super::super::Mob>,
+    prev_mobs: &mut FxHashMap<u32, Arc<super::super::Mob>>,
+    prev_order: &mut Vec<u32>,
+    force_full: bool,
+) -> (Vec<(u32, Option<Arc<super::super::Mob>>)>, Option<Arc<Vec<u32>>>) {
+    let mut changes = Vec::new();
+    let mut new_order = Vec::with_capacity(live_mobs.len());
+    let mut seen = HashSet::with_capacity(live_mobs.len());
+    for m in live_mobs.iter() {
+        seen.insert(m.id);
+        new_order.push(m.id);
+        let unchanged = prev_mobs.get(&m.id).is_some_and(|p| mob_unchanged(m, p));
+        if !unchanged {
+            let arc = Arc::new(m.clone());
+            prev_mobs.insert(m.id, Arc::clone(&arc));
+            if !force_full {
+                changes.push((m.id, Some(arc)));
+            }
+        }
+    }
+    let mut removed_ids = Vec::new();
+    for &id in prev_mobs.keys() {
+        if !seen.contains(&id) {
+            removed_ids.push(id);
+        }
+    }
+    for id in removed_ids {
+        prev_mobs.remove(&id);
+        if !force_full {
+            changes.push((id, None));
+        }
+    }
+    let order_changed = if !force_full && *prev_order != new_order {
+        *prev_order = new_order;
+        Some(Arc::new(prev_order.clone()))
+    } else {
+        if *prev_order != new_order {
+            *prev_order = new_order;
+        }
+        None
+    };
+    (changes, order_changed)
+}
+
+pub fn diff_block_entities_native_cow(
+    game: &Game<'_>,
+    world: &horizon_client::world::World,
+    hoppers: &HashMap<(i32, i32, i32), super::super::machines::HopperState>,
+    lid_openers: &HashMap<(i32, i32, i32), i32>,
+    chunk_changes: &[((i32, i32), Option<Arc<Chunk>>)],
+    player_chunks: &[(i32, i32)],
+    any_menu_open: bool,
+    is_active_dim: bool,
+    prev: &mut CowLevelPrev,
+    force_full: bool,
+) -> Vec<((i32, i32, i32), Option<Arc<BlockEntity>>)> {
+    let mut changes = Vec::new();
+
+    if prev.block_entities.is_empty() && !world.block_entities.is_empty() {
+        for (&pos, be) in world.block_entities.iter() {
+            let arc = Arc::new(be.clone());
+            prev.block_entities.insert(pos, Arc::clone(&arc));
+            prev.be_dirty_since_hdr = true;
+            if !force_full {
+                changes.push((pos, Some(arc)));
+            }
+        }
+        return changes;
+    }
+
+    let mut candidates: HashSet<(i32, i32, i32)> = HashSet::new();
+
+    if prev.block_entities.len() != world.block_entities.len() || !chunk_changes.is_empty() {
+        let mut removed_pos = Vec::new();
+        for &pos in prev.block_entities.keys() {
+            if !(*world.block_entities).contains_key(&pos) {
+                removed_pos.push(pos);
+            }
+        }
+        for pos in removed_pos {
+            prev.block_entities.remove(&pos);
+            prev.be_encoded_tags.remove(&pos);
+            prev.be_dirty_since_hdr = true;
+            if !force_full {
+                changes.push((pos, None));
+            }
+        }
+        for &(cpos, _) in chunk_changes {
+            for &pos in world.block_entities.in_chunk(cpos) {
+                candidates.insert(pos);
+            }
+        }
+        if prev.block_entities.len() != world.block_entities.len() {
+            for &pos in world.block_entities.keys() {
+                if !prev.block_entities.contains_key(&pos) {
+                    candidates.insert(pos);
+                }
+            }
+        }
+    }
+
+    for &cpos in world.modified.iter() {
+        for &pos in world.block_entities.in_chunk(cpos) {
+            candidates.insert(pos);
+        }
+    }
+    for &pos in hoppers.keys() {
+        candidates.insert(pos);
+    }
+    for &pos in lid_openers.keys() {
+        candidates.insert(pos);
+    }
+    for &pos in world.chest_openers.keys() {
+        candidates.insert(pos);
+    }
+    if any_menu_open {
+        for &(px, pz) in player_chunks {
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    for &pos in world.block_entities.in_chunk((px + dx, pz + dz)) {
+                        candidates.insert(pos);
+                    }
+                }
+            }
+        }
+    }
+
+    let tickers = world.block_entities.ticker_slots();
+    for &(pos, _) in tickers.iter() {
+        if world.block_entities.is_asleep(&pos) {
+            continue;
+        }
+        if is_active_dim && !game.block_ticking_at(pos.0, pos.2) {
+            continue;
+        }
+        candidates.insert(pos);
+    }
+
+    let facts = game.res.facts();
+    for pos in candidates {
+        let Some(be) = world.block_entities.get(&pos) else {
+            if prev.block_entities.remove(&pos).is_some() {
+                prev.be_encoded_tags.remove(&pos);
+                prev.be_dirty_since_hdr = true;
+                if !force_full {
+                    changes.push((pos, None));
+                }
+            }
+            continue;
+        };
+        let is_new = !prev.block_entities.contains_key(&pos);
+        let block_name = &facts.get(world.block(pos.0, pos.1, pos.2)).name;
+        let encoded = block_entity_encode::encode(pos, be, block_name.as_ref());
+        let unchanged = !is_new
+            && prev
+                .be_encoded_tags
+                .get(&pos)
+                .is_some_and(|old_tag| *old_tag == encoded);
+        if !unchanged {
+            prev.be_encoded_tags.insert(pos, encoded);
+            let arc = Arc::new(be.clone());
+            prev.block_entities.insert(pos, Arc::clone(&arc));
+            prev.be_dirty_since_hdr = true;
+            if !force_full {
+                changes.push((pos, Some(arc)));
+            }
+        }
+    }
+
+    changes
+}
+
+pub fn diff_persist_raw_cow(
+    live: &HashMap<u32, Tag>,
+    prev: &mut CowLevelPrev,
+    force_full: bool,
+) -> Vec<(u32, Option<Arc<Tag>>)> {
+    let mut changes = Vec::new();
+    let mut removed = Vec::new();
+    for &id in prev.persist_raw.keys() {
+        if !live.contains_key(&id) {
+            removed.push(id);
+        }
+    }
+    for id in removed {
+        prev.persist_raw.remove(&id);
+        prev.persist_raw_dirty = true;
+        if !force_full {
+            changes.push((id, None));
+        }
+    }
+    for (&id, tag) in live.iter() {
+        let same = prev.persist_raw.get(&id).is_some_and(|p| **p == *tag);
+        if !same {
+            let arc = Arc::new(tag.clone());
+            prev.persist_raw.insert(id, Arc::clone(&arc));
+            prev.persist_raw_dirty = true;
+            if !force_full {
+                changes.push((id, Some(arc)));
+            }
+        }
+    }
+    changes
+}
+
+pub fn diff_persist_uuids_cow(
+    live: &HashMap<u32, [i32; 4]>,
+    prev: &mut CowLevelPrev,
+    force_full: bool,
+) -> Vec<(u32, Option<[i32; 4]>)> {
+    let mut changes = Vec::new();
+    let mut removed = Vec::new();
+    for &id in prev.persist_uuids.keys() {
+        if !live.contains_key(&id) {
+            removed.push(id);
+        }
+    }
+    for id in removed {
+        prev.persist_uuids.remove(&id);
+        prev.persist_uuids_dirty = true;
+        if !force_full {
+            changes.push((id, None));
+        }
+    }
+    for (&id, &u) in live.iter() {
+        if prev.persist_uuids.get(&id).copied() != Some(u) {
+            prev.persist_uuids.insert(id, u);
+            prev.persist_uuids_dirty = true;
+            if !force_full {
+                changes.push((id, Some(u)));
+            }
+        }
+    }
+    changes
+}
+
+pub fn diff_inhabited_cow(
+    live: &FxHashMap<(i32, i32), i64>,
+    prev: &mut CowLevelPrev,
+    force_full: bool,
+) -> Vec<((i32, i32), Option<i64>)> {
+    let mut changes = Vec::new();
+    let mut removed = Vec::new();
+    for &k in prev.inhabited.keys() {
+        if !live.contains_key(&k) {
+            removed.push(k);
+        }
+    }
+    for k in removed {
+        prev.inhabited.remove(&k);
+        prev.inhabited_dirty_since_hdr = true;
+        if !force_full {
+            changes.push((k, None));
+        }
+    }
+    for (&k, &v) in live.iter() {
+        if prev.inhabited.get(&k).copied() != Some(v) {
+            prev.inhabited.insert(k, v);
+            prev.inhabited_dirty_since_hdr = true;
+            if !force_full {
+                changes.push((k, Some(v)));
+            }
+        }
+    }
+    changes
+}
+
+pub fn collect_dim_player_chunks(game: &Game<'_>, dim: Dim) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let dim_id = dim.id();
+    if let Some(host) = &game.lan {
+        for g in host.hub.guests.iter() {
+            if g.placed && g.dimension == dim_id {
+                out.push((
+                    g.position[0].floor() as i32 >> 4,
+                    g.position[2].floor() as i32 >> 4,
+                ));
+            }
+        }
+    }
+    if out.is_empty()
+        && game.dim == dim
+        && let Some(p) = &game.player
+    {
+        out.push((
+            p.position.x.floor() as i32 >> 4,
+            p.position.z.floor() as i32 >> 4,
+        ));
+    }
+    out
+}
+
+pub fn diff_be_tick_meta_cow(
+    world: &horizon_client::world::World,
+    prev: &mut CowLevelPrev,
+    force_full: bool,
+) -> (Arc<Vec<(i32, i32, i32)>>, Arc<Vec<(i32, i32, i32)>>) {
+    let slots = world.block_entities.ticker_slots();
+    let mut same_order = !force_full
+        && prev
+            .be_ticker_order
+            .as_ref()
+            .is_some_and(|p| p.len() == slots.len() && p.iter().zip(slots.iter()).all(|(a, (b, _))| a == b));
+    let be_ticker_order = if same_order {
+        Arc::clone(prev.be_ticker_order.as_ref().unwrap())
+    } else {
+        let ord: Vec<(i32, i32, i32)> = slots.iter().map(|&(pos, _)| pos).collect();
+        let arc = Arc::new(ord);
+        prev.be_ticker_order = Some(Arc::clone(&arc));
+        same_order = false;
+        arc
+    };
+
+    let mut asleep: Vec<(i32, i32, i32)> = Vec::new();
+    let mut seen_asleep = HashSet::new();
+    for &(pos, _) in slots.iter() {
+        if world.block_entities.is_asleep(&pos) && seen_asleep.insert(pos) {
+            asleep.push(pos);
+        }
+    }
+    let mut extra_asleep: Vec<(i32, i32, i32)> = world
+        .block_entities
+        .keys()
+        .copied()
+        .filter(|p| !seen_asleep.contains(p) && world.block_entities.is_asleep(p))
+        .collect();
+    if !extra_asleep.is_empty() {
+        extra_asleep.sort_unstable();
+        asleep.extend(extra_asleep);
+    }
+
+    let be_asleep = if same_order
+        && let Some(prev_asleep) = &prev.be_asleep
+        && **prev_asleep == asleep
+    {
+        Arc::clone(prev_asleep)
+    } else {
+        let arc = Arc::new(asleep);
+        prev.be_asleep = Some(Arc::clone(&arc));
+        arc
+    };
+
+    (be_ticker_order, be_asleep)
+}
+

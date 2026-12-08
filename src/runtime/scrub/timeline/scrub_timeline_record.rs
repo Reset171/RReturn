@@ -163,10 +163,15 @@ impl ScrubHistoryRing {
             }
         }
 
+        if self.dim_markers.last().copied() != Some((now, game.dim)) {
+            // Track dim change marker and mark pools dirty.
+        }
         if self.last_dim != Some(game.dim) {
             if let Some(prev_dim) = self.last_dim {
+                self.pending_disk_dim_snapshots.remove(&prev_dim);
                 self.dim_snapshots
                     .insert(prev_dim, self.reference_chunks.clone());
+                self.pools_dirty = true;
                 if let Some(prev_t) = self
                     .frames
                     .iter()
@@ -177,6 +182,7 @@ impl ScrubHistoryRing {
                     self.dim_snapshot_ticks.insert(prev_dim, prev_t);
                 }
                 self.dim_markers.push((now, game.dim));
+                self.pools_dirty = true;
             }
             self.reference_chunks = (&*game.world.chunks).clone();
             self.last_world_revision = game.world.revision;
@@ -189,6 +195,7 @@ impl ScrubHistoryRing {
         {
             self.dim_visuals
                 .insert(game.dim, game.rreturn_capture_dim_visual());
+            self.pools_dirty = true;
         }
 
         let t_deltas_0 = std::time::Instant::now();
@@ -210,7 +217,11 @@ impl ScrubHistoryRing {
         let t_deltas = t_deltas_0.elapsed();
 
         let t_entity_0 = std::time::Instant::now();
+        let prev_mob_tpls = self.entity_pool.mob_templates.len();
         self.entity_pool.observe(game, now);
+        if self.entity_pool.mob_templates.len() != prev_mob_tpls {
+            self.pools_dirty = true;
+        }
         let t_entity_pool = t_entity_0.elapsed();
 
         let mut break_progress = Vec::new();
@@ -403,6 +414,7 @@ impl ScrubHistoryRing {
 
         if player_hurt_time >= 9 && self.damage_markers.last().copied() != Some(now) {
             self.damage_markers.push(now);
+            self.pools_dirty = true;
         }
 
         let t_poses_0 = std::time::Instant::now();
@@ -500,10 +512,17 @@ impl ScrubHistoryRing {
         let t_poses = t_poses_0.elapsed();
 
         let t_part_0 = std::time::Instant::now();
-        if !self.pending_disk_particles.is_empty() && game.particles.live().next().is_some() {
+        if self.startup_pools_resolved
+            && !self.pending_disk_particles.is_empty()
+            && game.particles.live().next().is_some()
+        {
             self.hydrate_pending_particles_if_needed(game);
         }
+        let prev_part_tpls = self.particle_templates.len();
         let particle_states = self.track_live_particles(game);
+        if self.particle_templates.len() != prev_part_tpls {
+            self.pools_dirty = true;
+        }
         let live_particle_count = particle_states.len();
         let elder_guardians = game.particles.elder_guardians().to_vec();
 
@@ -644,6 +663,8 @@ impl ScrubHistoryRing {
             trim_client_continuity_before(first_t);
             let keep_after = self.time_range().map(|(dmin, _)| dmin).unwrap_or(first_t);
             self.unloaded_chunks.retain(|_, (t, _)| *t >= keep_after);
+            self.pending_disk_unloaded_chunks
+                .retain(|&(_, _, _, t, _)| t >= keep_after);
         }
         capture_client_continuity_tick(game, now);
         self.unsealed_inline_frames += 1;

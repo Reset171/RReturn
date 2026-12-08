@@ -334,7 +334,9 @@ pub fn unloaded_to_disk(game: &Game<'_>, u: &UnloadedChunkJournal) -> DiskServer
     let baselines = u
         .baselines
         .iter()
-        .filter(|(key, _)| u.history.contains_key(*key))
+        .filter(|(key, _)| {
+            u.history.contains_key(*key) || u.last_modified_tick.contains_key(*key)
+        })
         .map(|(&(dim, cx, cz), b)| {
             encode_entry(
                 &mut sec_pool,

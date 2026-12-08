@@ -70,6 +70,10 @@ pub struct ScrubDiskState {
     pub pending_server: HashMap<u64, Arc<DiskServerSegPayload>>,
     pub pending_pools: Option<Arc<DiskClientPools>>,
     pub pending_unloaded: Option<Arc<DiskServerUnloadedPayload>>,
+    pub has_disk_client_pools: bool,
+    pub has_disk_server_unloaded: bool,
+    pub startup_client_pools: Option<Option<DiskClientPools>>,
+    pub startup_server_unloaded: Option<Option<DiskServerUnloadedPayload>>,
 }
 
 #[derive(Default)]
@@ -82,6 +86,13 @@ pub struct SharedPrefetchCache {
 pub enum PrefetchReq {
     Client(u64, Vec<u64>),
     Server(u64, Vec<u64>),
+    StartupPools {
+        world_gen: u64,
+        dir: PathBuf,
+        load_client: bool,
+        load_server: bool,
+    },
+    Barrier(mpsc::Sender<()>),
 }
 
 pub static SCRUB_DISK_STATE: Mutex<Option<ScrubDiskState>> = Mutex::new(None);
@@ -329,6 +340,10 @@ pub fn scrub_disk_open_world(world_root: &Path, world_seed: i64, game_time: i64)
         unloaded_raw_bytes: unloaded_bytes,
         pending_client: HashMap::new(),
         pending_server: HashMap::new(),
+        has_disk_client_pools: pools_bytes > 0,
+        has_disk_server_unloaded: unloaded_bytes > 0,
+        startup_client_pools: Some(None),
+        startup_server_unloaded: Some(None),
         pending_pools: None,
         pending_unloaded: None,
     };
@@ -355,6 +370,23 @@ pub fn scrub_disk_open_world(world_root: &Path, world_seed: i64, game_time: i64)
     }
     if needs_clip {
         scrub_disk_truncate_after(game_time);
+    }
+    let startup_info = {
+        let mut guard = SCRUB_DISK_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_mut().and_then(|st| {
+            let load_c = st.has_disk_client_pools && !st.index.client_segs.is_empty();
+            let load_s = st.has_disk_server_unloaded && !st.index.server_segs.is_empty();
+            st.startup_client_pools = if load_c { None } else { Some(None) };
+            st.startup_server_unloaded = if load_s { None } else { Some(None) };
+            if load_c || load_s {
+                Some((st.world_gen, st.dir.clone(), load_c, load_s))
+            } else {
+                None
+            }
+        })
+    };
+    if let Some((wg, startup_dir, load_c, load_s)) = startup_info {
+        scrub_disk_prefetch_startup_pools(wg, startup_dir, load_c, load_s);
     }
 }
 
@@ -509,6 +541,8 @@ pub fn scrub_disk_save_client_pools(pools: DiskClientPools) {
             return;
         };
         st.pending_pools = Some(Arc::clone(&pools));
+        st.has_disk_client_pools = true;
+        st.startup_client_pools = Some(None);
         (st.world_gen, st.dir.clone())
     };
     let _ = writer_tx().send(DiskWriteJob::ClientPools {
@@ -526,6 +560,8 @@ pub fn scrub_disk_save_server_unloaded(game: &Game<'_>, u: &UnloadedChunkJournal
             return;
         };
         st.pending_unloaded = Some(Arc::clone(&payload));
+        st.has_disk_server_unloaded = true;
+        st.startup_server_unloaded = Some(None);
         (st.world_gen, st.dir.clone())
     };
     let _ = writer_tx().send(DiskWriteJob::ServerUnloaded {
@@ -551,20 +587,103 @@ pub fn scrub_disk_load_client_pools() -> Option<DiskClientPools> {
 }
 
 pub fn scrub_disk_load_server_unloaded(game: &Game<'_>) -> Option<UnloadedChunkJournal> {
+    let payload = scrub_disk_load_server_unloaded_payload()?;
+    Some(disk_to_unloaded(game, &payload))
+}
+
+fn scrub_disk_load_server_unloaded_payload() -> Option<DiskServerUnloadedPayload> {
     let (pending, path) = {
         let guard = SCRUB_DISK_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let st = guard.as_ref()?;
         (st.pending_unloaded.clone(), st.dir.join("s_unloaded.zseg"))
     };
     if let Some(u) = pending {
-        return Some(disk_to_unloaded(game, &u));
+        return Some((*u).clone());
     }
     if !path.is_file() {
         return None;
     }
-    let payload: DiskServerUnloadedPayload =
-        read_compressed_blob(&path, SCRUB_DISK_UNLOADED_MAGIC)?;
-    Some(disk_to_unloaded(game, &payload))
+    read_compressed_blob(&path, SCRUB_DISK_UNLOADED_MAGIC)
+}
+
+pub fn scrub_disk_has_client_pools() -> bool {
+    let Ok(guard) = SCRUB_DISK_STATE.lock() else {
+        return false;
+    };
+    let Some(st) = guard.as_ref() else {
+        return false;
+    };
+    st.pending_pools.is_some()
+        || st.has_disk_client_pools
+        || matches!(st.startup_client_pools, Some(Some(_)))
+}
+
+pub fn scrub_disk_try_take_client_pools() -> Option<Option<DiskClientPools>> {
+    let Ok(mut guard) = SCRUB_DISK_STATE.lock() else {
+        return Some(None);
+    };
+    let Some(st) = guard.as_mut() else {
+        return Some(None);
+    };
+    if let Some(p) = st.pending_pools.clone() {
+        st.startup_client_pools = Some(None);
+        return Some(Some((*p).clone()));
+    }
+    match &mut st.startup_client_pools {
+        None => None,
+        slot @ Some(_) => slot.replace(None),
+    }
+}
+
+pub fn scrub_disk_take_or_load_client_pools() -> Option<DiskClientPools> {
+    if let Some(opt) = scrub_disk_try_take_client_pools() {
+        return opt;
+    }
+    scrub_disk_wait_prefetch_barrier();
+    if let Some(opt) = scrub_disk_try_take_client_pools() {
+        return opt;
+    }
+    scrub_disk_load_client_pools()
+}
+
+pub fn scrub_disk_has_server_unloaded() -> bool {
+    let Ok(guard) = SCRUB_DISK_STATE.lock() else {
+        return false;
+    };
+    let Some(st) = guard.as_ref() else {
+        return false;
+    };
+    st.pending_unloaded.is_some()
+        || st.has_disk_server_unloaded
+        || matches!(st.startup_server_unloaded, Some(Some(_)))
+}
+
+pub fn scrub_disk_try_take_server_unloaded_payload() -> Option<Option<DiskServerUnloadedPayload>> {
+    let Ok(mut guard) = SCRUB_DISK_STATE.lock() else {
+        return Some(None);
+    };
+    let Some(st) = guard.as_mut() else {
+        return Some(None);
+    };
+    if let Some(u) = st.pending_unloaded.clone() {
+        st.startup_server_unloaded = Some(None);
+        return Some(Some((*u).clone()));
+    }
+    match &mut st.startup_server_unloaded {
+        None => None,
+        slot @ Some(_) => slot.replace(None),
+    }
+}
+
+pub fn scrub_disk_take_or_load_server_unloaded(game: &Game<'_>) -> Option<UnloadedChunkJournal> {
+    if let Some(opt) = scrub_disk_try_take_server_unloaded_payload() {
+        return opt.map(|p| disk_to_unloaded(game, &p));
+    }
+    scrub_disk_wait_prefetch_barrier();
+    if let Some(opt) = scrub_disk_try_take_server_unloaded_payload() {
+        return opt.map(|p| disk_to_unloaded(game, &p));
+    }
+    scrub_disk_load_server_unloaded(game)
 }
 
 pub fn scrub_disk_list_client_segs() -> (u64, Vec<DiskClientSegMeta>) {
@@ -746,6 +865,10 @@ pub fn scrub_disk_clear_all() {
         st.pending_server.clear();
         st.pending_pools = None;
         st.pending_unloaded = None;
+        st.has_disk_client_pools = false;
+        st.has_disk_server_unloaded = false;
+        st.startup_client_pools = Some(None);
+        st.startup_server_unloaded = Some(None);
         st.pools_bytes = 0;
         st.pools_raw_bytes = 0;
         st.unloaded_bytes = 0;

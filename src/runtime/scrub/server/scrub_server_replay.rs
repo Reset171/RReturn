@@ -5,10 +5,11 @@ use super::rrtl::*;
 use super::scrub::is_scrubbing;
 use super::scrub_disk_store::{
     SCRUB_DISK_INDEX_REV, SCRUB_DISK_SERVER_MIN_TICK, SCRUB_DISK_WORLD_GEN,
-    scrub_disk_get_server_chain, scrub_disk_is_open, scrub_disk_list_server_segs,
-    scrub_disk_load_server_unloaded, scrub_disk_prefetch_server,
+    scrub_disk_get_server_chain, scrub_disk_has_server_unloaded, scrub_disk_is_open,
+    scrub_disk_list_server_segs, scrub_disk_load_server_unloaded, scrub_disk_prefetch_server,
     scrub_disk_save_server_unloaded, scrub_disk_should_force_keyframe_per_seg,
-    scrub_disk_spill_server_segment, scrub_disk_truncate_after,
+    scrub_disk_spill_server_segment, scrub_disk_take_or_load_server_unloaded,
+    scrub_disk_truncate_after,
 };
 use super::scrub_disk_types::DiskServerSegMeta;
 use super::scrub_perf::*;
@@ -516,6 +517,12 @@ impl ServerScrubJournal {
         self.segs_since_keyframe = 0;
         self.seal_known_mobs.clear();
         self.unloaded.truncate_after(max_tick);
+        if self.pending_disk_unloaded {
+            self.pending_disk_unloaded_max_tick = Some(
+                self.pending_disk_unloaded_max_tick
+                    .map_or(max_tick, |m| m.min(max_tick)),
+            );
+        }
         scrub_disk_truncate_after(max_tick);
         self.sync_disk_segs_if_changed();
         let disk_segs = &self.disk_segments;
@@ -570,11 +577,36 @@ impl ServerScrubJournal {
         self.cow_prev = CowGlobalPrev::default();
         self.unloaded.clear();
         self.unloaded_saved_rev = self.unloaded.dirty_rev;
+        self.pending_disk_unloaded = false;
+        self.pending_disk_unloaded_min_tick = None;
+        self.pending_disk_unloaded_max_tick = None;
         self.disk_world_gen = 0;
         self.disk_index_rev = 0;
         self.disk_segments.clear();
         self.spilled_seg_ids.clear();
         rrtl_clear_all();
         horizon_threads::release_free_memory();
+    }
+
+    pub fn ensure_disk_unloaded_loaded(&mut self, game: &Game<'_>) {
+        if !self.pending_disk_unloaded {
+            return;
+        }
+        self.pending_disk_unloaded = false;
+        let mn = self.pending_disk_unloaded_min_tick.take();
+        let mx = self.pending_disk_unloaded_max_tick.take();
+        let had_live_dirty = self.unloaded.dirty_rev != self.unloaded_saved_rev;
+        if let Some(mut disk_u) = scrub_disk_take_or_load_server_unloaded(game) {
+            if let Some(max_t) = mx {
+                disk_u.truncate_after(max_t);
+            }
+            if let Some(min_t) = mn {
+                disk_u.evict_before(min_t);
+            }
+            self.unloaded.merge_from_disk(disk_u);
+            if !had_live_dirty {
+                self.unloaded_saved_rev = self.unloaded.dirty_rev;
+            }
+        }
     }
 }

@@ -410,6 +410,24 @@ impl DiskSectionPoolEncoder {
         self.ptr_map.insert(ptr, id);
         id
     }
+
+    pub fn intern_raw_section(
+        &mut self,
+        old_id: u32,
+        raw_pool: &[DiskSectionData],
+        remap: &mut FxHashMap<u32, u32>,
+    ) -> u32 {
+        if let Some(&mapped) = remap.get(&old_id) {
+            return mapped;
+        }
+        let Some(sd) = raw_pool.get(old_id as usize) else {
+            return old_id;
+        };
+        let new_id = self.pool.len() as u32;
+        self.pool.push(sd.clone());
+        remap.insert(old_id, new_id);
+        new_id
+    }
 }
 
 pub fn pooled_chunk_to_disk(c: &Chunk, enc: &mut DiskSectionPoolEncoder) -> DiskPooledChunk {
@@ -426,6 +444,29 @@ pub fn pooled_chunk_to_disk(c: &Chunk, enc: &mut DiskSectionPoolEncoder) -> Disk
     }
 }
 
+pub fn pooled_chunk_remap_raw(
+    d: &DiskPooledChunk,
+    enc: &mut DiskSectionPoolEncoder,
+    raw_pool: &[DiskSectionData],
+    remap: &mut FxHashMap<u32, u32>,
+) -> DiskPooledChunk {
+    let section_ids = d
+        .section_ids
+        .iter()
+        .map(|&id| enc.intern_raw_section(id, raw_pool, remap))
+        .collect();
+    DiskPooledChunk {
+        x: d.x,
+        z: d.z,
+        min_y: d.min_y,
+        section_ids,
+        lit: d.lit,
+        light_loaded: d.light_loaded,
+        fresh: d.fresh,
+        generated: d.generated,
+    }
+}
+
 pub fn disk_to_pooled_chunk(d: &DiskPooledChunk, pool: &[Arc<Section>]) -> Option<Chunk> {
     let layout = ColumnLayout {
         min_y: d.min_y,
@@ -434,6 +475,42 @@ pub fn disk_to_pooled_chunk(d: &DiskPooledChunk, pool: &[Arc<Section>]) -> Optio
     let mut chunk = Chunk::with_layout(d.x, d.z, layout);
     for (dst, &id) in chunk.sections.iter_mut().zip(d.section_ids.iter()) {
         *dst = Arc::clone(pool.get(id as usize)?);
+    }
+    chunk.lit = d.lit;
+    chunk.light_loaded = d.light_loaded;
+    chunk.fresh = d.fresh;
+    chunk.generated = d.generated;
+    Some(chunk)
+}
+
+pub fn disk_to_pooled_chunk_lazy(
+    d: &DiskPooledChunk,
+    raw_pool: &[DiskSectionData],
+    decoded: &mut Vec<Option<Arc<Section>>>,
+) -> Option<Chunk> {
+    if decoded.len() < raw_pool.len() {
+        decoded.resize_with(raw_pool.len(), || None);
+    }
+    let layout = ColumnLayout {
+        min_y: d.min_y,
+        sections: d.section_ids.len(),
+    };
+    let mut chunk = Chunk::with_layout(d.x, d.z, layout);
+    for (dst, &id) in chunk.sections.iter_mut().zip(d.section_ids.iter()) {
+        let idx = id as usize;
+        let sd = raw_pool.get(idx)?;
+        let slot = decoded.get_mut(idx)?;
+        let arc = match slot {
+            Some(existing) => Arc::clone(existing),
+            None => {
+                let sec = disk_to_section(sd)
+                    .map(Arc::new)
+                    .unwrap_or_else(empty_fallback_section);
+                *slot = Some(Arc::clone(&sec));
+                sec
+            }
+        };
+        *dst = arc;
     }
     chunk.lit = d.lit;
     chunk.light_loaded = d.light_loaded;

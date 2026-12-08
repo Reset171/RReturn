@@ -9,7 +9,7 @@ use super::scrub_visual_fx::{
     apply_interpolated_moving_pistons,
 };
 use super::scrub_timeline::{
-    EntityPoseRecord, sync_mob_appearance_from_template, with_scrub_ring,
+    EntityPoseRecord, sync_mob_appearance_from_template, with_scrub_ring, with_scrub_ring_mut,
 };
 use super::types::*;
 use super::ui_snapshot::*;
@@ -84,7 +84,13 @@ pub fn apply_interpolated_mobile_entities(
         }
     }
 
-    with_scrub_ring(|ring| {
+    with_scrub_ring_mut(|ring| {
+        for lm in left_mobs {
+            let _ = ring.entity_pool.resolve_mob_template(lm.template_idx, game);
+        }
+        for rm in right_mobs {
+            let _ = ring.entity_pool.resolve_mob_template(rm.template_idx, game);
+        }
         for (id, pose) in interpolated_mobs.iter_mut() {
             if let Some(lm) = left_mobs.iter().find(|m| m.id == *id)
                 && let Some(rm) = right_mobs_by_id.get(id)

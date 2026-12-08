@@ -1,15 +1,32 @@
-use super::super::{Dim, Game, Mob};
+use super::super::{Dim, Game};
 use super::remote_ext::ClientDimVisualState;
 use super::scrub_disk_codec::*;
 use super::scrub_disk_types::*;
 use super::scrub_timeline::ScrubHistoryRing;
+use super::scrub_timeline_types::MobTemplateSlot;
 use horizon_client::{
-    chunk::{Chunk, LevelShape},
+    chunk::LevelShape,
     fast_hash::FxHashMap,
     particles::{Particle, ParticleOptions, ParticleType},
 };
 use horizon_core::biome::BiomeZoom;
 use std::sync::Arc;
+
+fn particle_template_to_disk(p: &Particle) -> Option<DiskParticleTemplate> {
+    Some(DiskParticleTemplate {
+        ty_name: p.ty.name().to_owned(),
+        pos: p.position,
+        prev: p.previous,
+        vel: p.velocity,
+        on_ground: p.on_ground,
+        age: p.age,
+        lifetime: p.lifetime,
+        gravity: p.gravity,
+        size: p.size,
+        rgba: p.rgba,
+        uv: p.uv,
+    })
+}
 
 pub fn client_pools_to_disk(
     ring: &ScrubHistoryRing,
@@ -20,32 +37,30 @@ pub fn client_pools_to_disk(
         .entity_pool
         .mob_templates
         .iter()
-        .map(|opt| opt.as_ref().map(|m| mob_full_to_disk(m, None, registry)))
+        .map(|opt| {
+            opt.as_ref().map(|slot| match slot {
+                MobTemplateSlot::Live(m) => mob_full_to_disk(m, None, registry),
+                MobTemplateSlot::DiskRaw(raw) => (**raw).clone(),
+            })
+        })
         .collect();
     let particle_templates = if !ring.pending_disk_particles.is_empty() {
-        ring.pending_disk_particles.clone()
+        let mut out = ring.pending_disk_particles.clone();
+        out.extend(
+            ring.deferred_live_particles
+                .iter()
+                .map(particle_template_to_disk),
+        );
+        out
     } else {
         ring.particle_templates
             .iter()
-            .map(|p| {
-                Some(DiskParticleTemplate {
-                    ty_name: p.ty.name().to_owned(),
-                    pos: p.position,
-                    prev: p.previous,
-                    vel: p.velocity,
-                    on_ground: p.on_ground,
-                    age: p.age,
-                    lifetime: p.lifetime,
-                    gravity: p.gravity,
-                    size: p.size,
-                    rgba: p.rgba,
-                    uv: p.uv,
-                })
-            })
+            .map(particle_template_to_disk)
             .collect()
     };
     let mut sec_pool = DiskSectionPoolEncoder::default();
-    let unloaded_chunks = ring
+    let mut raw_remap: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut unloaded_chunks: Vec<(String, i32, i32, i64, DiskPooledChunk)> = ring
         .unloaded_chunks
         .iter()
         .map(|(&(dim, cx, cz), (tick, c))| {
@@ -58,7 +73,26 @@ pub fn client_pools_to_disk(
             )
         })
         .collect();
-    let dim_snapshots = ring
+    for &(dim, cx, cz, tick, ref cd) in &ring.pending_disk_unloaded_chunks {
+        if ring.unloaded_chunks.contains_key(&(dim, cx, cz))
+            || ring.superseded_disk_unloaded.contains(&(dim, cx, cz))
+        {
+            continue;
+        }
+        unloaded_chunks.push((
+            dim.id().to_owned(),
+            cx,
+            cz,
+            tick,
+            pooled_chunk_remap_raw(
+                cd,
+                &mut sec_pool,
+                &ring.pending_disk_section_data,
+                &mut raw_remap,
+            ),
+        ));
+    }
+    let mut dim_snapshots: Vec<(String, i64, Vec<DiskPooledChunk>)> = ring
         .dim_snapshots
         .iter()
         .map(|(&dim, map)| {
@@ -70,6 +104,23 @@ pub fn client_pools_to_disk(
             (dim.id().to_owned(), tick, chunks)
         })
         .collect();
+    for (&dim, (tick, raw_chunks)) in &ring.pending_disk_dim_snapshots {
+        if ring.dim_snapshots.contains_key(&dim) {
+            continue;
+        }
+        let chunks = raw_chunks
+            .iter()
+            .map(|cd| {
+                pooled_chunk_remap_raw(
+                    cd,
+                    &mut sec_pool,
+                    &ring.pending_disk_section_data,
+                    &mut raw_remap,
+                )
+            })
+            .collect();
+        dim_snapshots.push((dim.id().to_owned(), *tick, chunks));
+    }
     let dim_visuals = ring
         .dim_visuals
         .iter()
@@ -104,49 +155,49 @@ pub fn client_pools_to_disk(
 
 pub fn apply_disk_pools_to_ring(
     ring: &mut ScrubHistoryRing,
-    pools: &DiskClientPools,
-    game: &Game<'_>,
+    pools: DiskClientPools,
     world_seed: i64,
-    pending_particles: &mut Vec<Option<DiskParticleTemplate>>,
 ) {
     ring.entity_pool.mob_templates.clear();
     ring.entity_pool.mob_latest.clear();
-    for (idx, opt) in pools.mob_templates.iter().enumerate() {
+    ring.entity_pool
+        .mob_templates
+        .reserve(pools.mob_templates.len());
+    for (idx, opt) in pools.mob_templates.into_iter().enumerate() {
         if let Some(dm) = opt {
-            let decoded: Option<Mob> = disk_full_to_mob(dm, game, true);
-            if let Some(ref m) = decoded {
-                ring.entity_pool.mob_latest.insert(m.id, idx as u32);
-            }
-            ring.entity_pool.mob_templates.push(decoded);
+            ring.entity_pool.mob_latest.insert(dm.id, idx as u32);
+            ring.entity_pool
+                .mob_templates
+                .push(Some(MobTemplateSlot::DiskRaw(Box::new(dm))));
         } else {
             ring.entity_pool.mob_templates.push(None);
         }
     }
-    ring.entity_pool.mob_template_ticks = pools.mob_template_ticks.clone();
+    ring.entity_pool.mob_template_ticks = pools.mob_template_ticks;
 
-    *pending_particles = pools.particle_templates.clone();
-
-    let sec_pool = decode_section_pool_parallel(&pools.section_pool);
-    for (dim_s, cx, cz, tick, cd) in &pools.unloaded_chunks {
-        if let Some(c) = disk_to_pooled_chunk(cd, &sec_pool) {
-            ring.unloaded_chunks
-                .entry((Dim::from_id(dim_s), *cx, *cz))
-                .or_insert((*tick, Arc::new(c)));
+    ring.pending_disk_particles = pools.particle_templates;
+    ring.pending_disk_section_data = pools.section_pool;
+    ring.pending_disk_sections_decoded.clear();
+    ring.pending_disk_unloaded_chunks.clear();
+    ring.pending_disk_unloaded_chunks
+        .reserve(pools.unloaded_chunks.len());
+    for (dim_s, cx, cz, tick, cd) in pools.unloaded_chunks {
+        let dim = Dim::from_id(&dim_s);
+        if !ring.unloaded_chunks.contains_key(&(dim, cx, cz))
+            && !ring.superseded_disk_unloaded.contains(&(dim, cx, cz))
+        {
+            ring.pending_disk_unloaded_chunks
+                .push((dim, cx, cz, tick, cd));
         }
     }
-    for (dim_s, tick, chunks) in &pools.dim_snapshots {
-        let dim = Dim::from_id(dim_s);
+    ring.pending_disk_dim_snapshots.clear();
+    for (dim_s, tick, chunks) in pools.dim_snapshots {
+        let dim = Dim::from_id(&dim_s);
         if ring.dim_snapshots.contains_key(&dim) {
             continue;
         }
-        let mut map: FxHashMap<(i32, i32), Arc<Chunk>> = FxHashMap::default();
-        for cd in chunks {
-            if let Some(c) = disk_to_pooled_chunk(cd, &sec_pool) {
-                map.insert((c.x, c.z), Arc::new(c));
-            }
-        }
-        ring.dim_snapshots.insert(dim, map);
-        ring.dim_snapshot_ticks.insert(dim, *tick);
+        ring.dim_snapshot_ticks.entry(dim).or_insert(tick);
+        ring.pending_disk_dim_snapshots.insert(dim, (tick, chunks));
     }
     let zoom = BiomeZoom::new(horizon_core::biome::obfuscate_seed(world_seed));
     for dv in &pools.dim_visuals {

@@ -5,10 +5,11 @@ use super::rrtl::*;
 use super::scrub::is_scrubbing;
 use super::scrub_disk_store::{
     SCRUB_DISK_INDEX_REV, SCRUB_DISK_SERVER_MIN_TICK, SCRUB_DISK_WORLD_GEN,
-    scrub_disk_get_server_chain, scrub_disk_is_open, scrub_disk_list_server_segs,
-    scrub_disk_load_server_unloaded, scrub_disk_prefetch_server,
+    scrub_disk_get_server_chain, scrub_disk_has_server_unloaded, scrub_disk_is_open,
+    scrub_disk_list_server_segs, scrub_disk_load_server_unloaded, scrub_disk_prefetch_server,
     scrub_disk_save_server_unloaded, scrub_disk_should_force_keyframe_per_seg,
-    scrub_disk_spill_server_segment, scrub_disk_truncate_after,
+    scrub_disk_spill_server_segment, scrub_disk_take_or_load_server_unloaded,
+    scrub_disk_truncate_after,
 };
 use super::scrub_disk_types::DiskServerSegMeta;
 use super::scrub_perf::*;
@@ -259,6 +260,7 @@ fn materialize_server_scrub_inner(
         let mut j = cell.borrow_mut();
         j.sync_disk_segs_if_changed();
         let snap = j.materialize_tick_with_disk(game, target_tick)?;
+        j.ensure_disk_unloaded_loaded(game);
         let (touched_unloaded, future_region_files) =
             j.unloaded.build_unloaded_restores(game, snap.game_time);
         let res = (snap, touched_unloaded, future_region_files);
@@ -324,7 +326,7 @@ pub fn server_scrub_ram_time_range() -> Option<(i64, i64)> {
     SERVER_JOURNAL.with(|cell| cell.borrow().ram_time_range())
 }
 
-pub fn init_server_scrub_from_disk(game: &Game<'_>) {
+pub fn init_server_scrub_from_disk(_game: &Game<'_>) {
     clear_cached_materialization();
     SERVER_JOURNAL.with(|cell| {
         let mut j = cell.borrow_mut();
@@ -337,17 +339,14 @@ pub fn init_server_scrub_from_disk(game: &Game<'_>) {
         }
         let max_disk_t = j.disk_segments.last().map(|s| s.max_tick);
         let min_disk_t = j.disk_segments.first().map(|s| s.min_tick);
-        if !j.disk_segments.is_empty()
-            && let Some(mut u) = scrub_disk_load_server_unloaded(game)
-        {
-            if let Some(mx) = max_disk_t {
-                u.truncate_after(mx);
-            }
-            if let Some(mn) = min_disk_t {
-                u.evict_before(mn);
-            }
-            j.unloaded = u;
-            j.unloaded_saved_rev = j.unloaded.dirty_rev;
+        if !j.disk_segments.is_empty() && scrub_disk_has_server_unloaded() {
+            j.pending_disk_unloaded = true;
+            j.pending_disk_unloaded_min_tick = min_disk_t;
+            j.pending_disk_unloaded_max_tick = max_disk_t;
+        } else {
+            j.pending_disk_unloaded = false;
+            j.pending_disk_unloaded_min_tick = None;
+            j.pending_disk_unloaded_max_tick = None;
         }
         update_cached_server_range(j.time_range());
     });
@@ -368,6 +367,7 @@ pub fn flush_server_scrub_to_disk(game: &Game<'_>) {
         if (!j.segments.is_empty() || !j.disk_segments.is_empty())
             && j.unloaded.dirty_rev != j.unloaded_saved_rev
         {
+            j.ensure_disk_unloaded_loaded(game);
             scrub_disk_save_server_unloaded(game, &j.unloaded);
             j.unloaded_saved_rev = j.unloaded.dirty_rev;
         }

@@ -491,6 +491,56 @@ fn process_prefetch_req(req: PrefetchReq) {
                 }
             }
         }
+        PrefetchReq::StartupPools {
+            world_gen,
+            dir,
+            load_client,
+            load_server,
+        } => {
+            if SCRUB_DISK_WORLD_GEN.load(Ordering::Acquire) != world_gen {
+                return;
+            }
+            if load_client {
+                let cpath = dir.join("c_pool.zseg");
+                let decoded = if SCRUB_DISK_WORLD_GEN.load(Ordering::Acquire) == world_gen
+                    && cpath.is_file()
+                {
+                    read_compressed_blob::<DiskClientPools>(&cpath, SCRUB_DISK_POOL_MAGIC)
+                } else {
+                    None
+                };
+                if let Ok(mut guard) = SCRUB_DISK_STATE.lock()
+                    && let Some(st) = guard.as_mut()
+                    && st.world_gen == world_gen
+                    && st.startup_client_pools.is_none()
+                {
+                    st.startup_client_pools = Some(decoded);
+                }
+            }
+            if load_server {
+                let spath = dir.join("s_unloaded.zseg");
+                let decoded = if SCRUB_DISK_WORLD_GEN.load(Ordering::Acquire) == world_gen
+                    && spath.is_file()
+                {
+                    read_compressed_blob::<DiskServerUnloadedPayload>(
+                        &spath,
+                        SCRUB_DISK_UNLOADED_MAGIC,
+                    )
+                } else {
+                    None
+                };
+                if let Ok(mut guard) = SCRUB_DISK_STATE.lock()
+                    && let Some(st) = guard.as_mut()
+                    && st.world_gen == world_gen
+                    && st.startup_server_unloaded.is_none()
+                {
+                    st.startup_server_unloaded = Some(decoded);
+                }
+            }
+        }
+        PrefetchReq::Barrier(tx) => {
+            let _ = tx.send(());
+        }
     }
 }
 
@@ -500,11 +550,22 @@ fn prefetch_tx() -> &'static mpsc::Sender<PrefetchReq> {
         let _ = std::thread::Builder::new()
             .name("rreturn-scrub-prefetch".into())
             .spawn(move || {
-                while let Ok(mut req) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
-                        req = newer;
+                while let Ok(first) = rx.recv() {
+                    let mut reqs = vec![first];
+                    while let Ok(more) = rx.try_recv() {
+                        reqs.push(more);
                     }
-                    process_prefetch_req(req);
+                    let last_stream_idx = reqs.iter().rposition(|r| {
+                        matches!(r, PrefetchReq::Client(..) | PrefetchReq::Server(..))
+                    });
+                    for (idx, req) in reqs.into_iter().enumerate() {
+                        if matches!(req, PrefetchReq::Client(..) | PrefetchReq::Server(..))
+                            && Some(idx) != last_stream_idx
+                        {
+                            continue;
+                        }
+                        process_prefetch_req(req);
+                    }
                 }
             });
         tx
@@ -531,6 +592,30 @@ pub fn scrub_disk_prefetch_server(seg_ids: &[u64]) {
         return;
     }
     let _ = prefetch_tx().send(PrefetchReq::Server(wg, seg_ids.to_vec()));
+}
+
+pub fn scrub_disk_prefetch_startup_pools(
+    world_gen: u64,
+    dir: PathBuf,
+    load_client: bool,
+    load_server: bool,
+) {
+    if (!load_client && !load_server) || world_gen == 0 {
+        return;
+    }
+    let _ = prefetch_tx().send(PrefetchReq::StartupPools {
+        world_gen,
+        dir,
+        load_client,
+        load_server,
+    });
+}
+
+pub fn scrub_disk_wait_prefetch_barrier() {
+    let (tx, rx) = mpsc::channel();
+    if prefetch_tx().send(PrefetchReq::Barrier(tx)).is_ok() {
+        let _ = rx.recv();
+    }
 }
 
 fn process_write_job(job: DiskWriteJob) {

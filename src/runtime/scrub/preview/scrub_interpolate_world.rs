@@ -9,7 +9,7 @@ use super::scrub_visual_fx::{
     apply_interpolated_moving_pistons,
 };
 use super::scrub_timeline::{
-    EntityPoseRecord, sync_mob_appearance_from_template, with_scrub_ring,
+    EntityPoseRecord, sync_mob_appearance_from_template, with_scrub_ring, with_scrub_ring_mut,
 };
 use super::types::*;
 use super::ui_snapshot::*;
@@ -384,7 +384,8 @@ fn ensure_preview_unloaded_chunks(
     let pcz = (pos[2].floor() as i32) >> 4;
     let radius = (game.streaming.radius as i32).clamp(2, 8);
     let mut to_insert: Vec<((i32, i32), i64, Arc<horizon_client::chunk::Chunk>)> = Vec::new();
-    with_scrub_ring(|ring| {
+    with_scrub_ring_mut(|ring| {
+        ring.hydrate_disk_unloaded_chunks_if_needed();
         if ring.unloaded_chunks.is_empty() {
             return;
         }

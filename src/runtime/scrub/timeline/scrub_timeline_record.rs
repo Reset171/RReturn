@@ -528,6 +528,7 @@ impl ScrubHistoryRing {
 
         let sounds = self.capture_ring_audio_sounds(game);
         let max_ticks = scrub_max_history_ticks();
+        self.maybe_incremental_spill(game, now);
         if self.frames.len() >= max_ticks
             && self.frames.front().is_some_and(|f| f.game_time > self.spilled_until_tick)
         {

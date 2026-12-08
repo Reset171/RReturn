@@ -511,6 +511,26 @@ bindings = [
 ]
 
 [[native.mixin]]
+id = "server-chunks-unloaded"
+target = "horizon_client::game::native_hooks::Game<'_>::native_chunks_unloaded"
+kind = "HEAD"
+helper = "src/hooks/lifecycle/hook_chunks_unloaded.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+  { name = "unloaded", ty = "&[std::sync::Arc<horizon_client::chunk::Chunk>]", value = "unloaded" },
+]
+
+[[native.mixin]]
+id = "server-full-chunk-snapshots"
+target = "horizon_client::game::native_chunk_save::Game<'_>::native_full_chunk_snapshots"
+kind = "HEAD"
+helper = "src/hooks/lifecycle/hook_full_chunk_snapshots.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+  { name = "chunks", ty = "&[std::sync::Arc<horizon_client::chunk::Chunk>]", value = "chunks" },
+]
+
+[[native.mixin]]
 id = "client-chunk-unload"
 target = "horizon_client::game::native_hooks::client_chunk_unload::Game<'_>::native_client_chunk_unload"
 kind = "HEAD"

@@ -63,6 +63,7 @@ pub struct ServerScrubJournal {
     pub pending_disk_unloaded: bool,
     pub pending_disk_unloaded_min_tick: Option<i64>,
     pub pending_disk_unloaded_max_tick: Option<i64>,
+    last_unloaded_save_tick: i64,
     disk_world_gen: u64,
     disk_index_rev: u64,
     disk_segments: Vec<DiskServerSegMeta>,
@@ -86,6 +87,7 @@ impl Default for ServerScrubJournal {
             pending_disk_unloaded: false,
             pending_disk_unloaded_min_tick: None,
             pending_disk_unloaded_max_tick: None,
+            last_unloaded_save_tick: i64::MIN,
             disk_world_gen: 0,
             disk_index_rev: 0,
             disk_segments: Vec::new(),
@@ -152,7 +154,12 @@ impl ServerScrubJournal {
         if !force_overwrite && self.spilled_seg_ids.contains(&seg.seg_id) {
             return;
         }
-        if let Some(sid) = scrub_disk_spill_server_segment(game, seg) {
+        let seed = if seg.sealed_mob_patches.is_none() {
+            Some(&self.seal_known_mobs)
+        } else {
+            None
+        };
+        if let Some(sid) = scrub_disk_spill_server_segment(game, seg, seed) {
             self.spilled_seg_ids.insert(sid);
         }
     }
@@ -723,6 +730,27 @@ impl ServerScrubJournal {
         }
 
         self.total_ticks += 1;
+        if scrub_disk_is_open() {
+            let sealed_limit = self.segments.len().saturating_sub(HOT_MOB_SEGMENTS);
+            for idx in 0..sealed_limit {
+                if let Some(seg) = self.segments.get(idx)
+                    && seg.sealed_mob_patches.is_some()
+                    && !self.spilled_seg_ids.contains(&seg.seg_id)
+                {
+                    self.spill_segment_to_disk(game, idx, false);
+                    break;
+                }
+            }
+            if self.unloaded.dirty_rev != self.unloaded_saved_rev
+                && !self.spilled_seg_ids.is_empty()
+                && now.saturating_sub(self.last_unloaded_save_tick) >= 1200
+            {
+                self.ensure_disk_unloaded_loaded(game);
+                scrub_disk_save_server_unloaded(game, &self.unloaded);
+                self.unloaded_saved_rev = self.unloaded.dirty_rev;
+                self.last_unloaded_save_tick = now;
+            }
+        }
         let mut spilled_on_evict = false;
         while self.total_ticks > max_limit {
             let next_kf = (1..self.segments.len()).find(|&i| self.segments[i].is_keyframe);
@@ -756,6 +784,7 @@ impl ServerScrubJournal {
             self.ensure_disk_unloaded_loaded(game);
             scrub_disk_save_server_unloaded(game, &self.unloaded);
             self.unloaded_saved_rev = self.unloaded.dirty_rev;
+            self.last_unloaded_save_tick = now;
         }
         self.last_recorded_tick = Some(now);
         let total_elapsed = t_start.elapsed();

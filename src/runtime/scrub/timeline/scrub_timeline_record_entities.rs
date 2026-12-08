@@ -413,4 +413,87 @@ impl ScrubHistoryRing {
 
         sounds
     }
+
+    fn intern_particle_template(&mut self, p: &Particle) -> u32 {
+        let g_bits = p.gravity.to_bits();
+        let uv_bits = [
+            p.uv[0].to_bits(),
+            p.uv[1].to_bits(),
+            p.uv[2].to_bits(),
+            p.uv[3].to_bits(),
+        ];
+        for (idx, t) in self.particle_templates.iter().enumerate() {
+            if t.ty == p.ty
+                && t.lifetime == p.lifetime
+                && t.gravity.to_bits() == g_bits
+                && t.uv[0].to_bits() == uv_bits[0]
+                && t.uv[1].to_bits() == uv_bits[1]
+                && t.uv[2].to_bits() == uv_bits[2]
+                && t.uv[3].to_bits() == uv_bits[3]
+            {
+                return idx as u32;
+            }
+        }
+        let idx = self.particle_templates.len() as u32;
+        self.particle_templates.push(p.clone());
+        idx
+    }
+
+    pub fn track_live_particles(&mut self, game: &Game<'_>) -> Vec<ParticleTickState> {
+        let mut prev_map: FxHashMap<
+            (u64, u64, u64),
+            VecDeque<(u32, u32, horizon_client::particles::ParticleType, i32)>,
+        > = FxHashMap::default();
+        for &(id, tpl_id, ty, lifetime, pos_bits) in &self.prev_particle_positions {
+            prev_map
+                .entry((pos_bits[0], pos_bits[1], pos_bits[2]))
+                .or_default()
+                .push_back((id, tpl_id, ty, lifetime));
+        }
+
+        let mut next_prev = Vec::new();
+        let mut states = Vec::new();
+        for p in game.particles.live() {
+            let prev_key = (
+                p.previous[0].to_bits(),
+                p.previous[1].to_bits(),
+                p.previous[2].to_bits(),
+            );
+            let mut matched = None;
+            if let Some(bucket) = prev_map.get_mut(&prev_key)
+                && let Some(pos) = bucket
+                    .iter()
+                    .position(|&(_, _, ty, lt)| ty == p.ty && lt == p.lifetime)
+            {
+                let (id, tpl_id, _, _) = bucket.remove(pos).unwrap();
+                matched = Some((id, tpl_id));
+            }
+            let (id, template_id) = match matched {
+                Some(existing) => existing,
+                None => {
+                    let id = self.next_particle_id;
+                    self.next_particle_id = self.next_particle_id.wrapping_add(1).max(1);
+                    let tpl_id = self.intern_particle_template(p);
+                    (id, tpl_id)
+                }
+            };
+            let cur_bits = [
+                p.position[0].to_bits(),
+                p.position[1].to_bits(),
+                p.position[2].to_bits(),
+            ];
+            next_prev.push((id, template_id, p.ty, p.lifetime, cur_bits));
+            states.push(ParticleTickState {
+                id,
+                template_id,
+                pos: p.position,
+                vel: p.velocity,
+                size: p.size,
+                rgba: p.rgba,
+                age: p.age,
+            });
+        }
+        self.prev_particle_positions = next_prev;
+        states
+    }
 }

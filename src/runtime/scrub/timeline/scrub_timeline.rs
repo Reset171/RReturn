@@ -105,6 +105,7 @@ pub struct ScrubHistoryRing {
     pub deferred_live_particles: Vec<Particle>,
     pub startup_pools_resolved: bool,
     pub pools_dirty: bool,
+    pub last_pools_save_tick: i64,
     pub spilled_until_tick: i64,
     last_border_tag: Option<Tag>,
     last_border: Option<Arc<WorldBorder>>,
@@ -309,6 +310,7 @@ impl ScrubHistoryRing {
             deferred_live_particles: Vec::new(),
             startup_pools_resolved: true,
             pools_dirty: false,
+            last_pools_save_tick: i64::MIN,
             spilled_until_tick: i64::MIN,
             last_border_tag: None,
             last_border: None,
@@ -374,6 +376,7 @@ impl ScrubHistoryRing {
         self.deferred_live_particles.clear();
         self.startup_pools_resolved = true;
         self.pools_dirty = false;
+        self.last_pools_save_tick = i64::MIN;
         self.spilled_until_tick = i64::MIN;
         self.last_border_tag = None;
         self.last_border = None;
@@ -685,6 +688,27 @@ impl ScrubHistoryRing {
         }
     }
 
+    pub fn maybe_incremental_spill(&mut self, game: &Game<'_>, now: i64) {
+        if !scrub_disk_is_open() || !self.startup_pools_resolved {
+            return;
+        }
+        let spilled_count = self
+            .frames
+            .partition_point(|f| f.game_time <= self.spilled_until_tick);
+        let unspilled_count = self.frames.len().saturating_sub(spilled_count);
+        if unspilled_count >= RRTL_SEGMENT_TICKS + 20 {
+            let _ = self.spill_frames_batch(game, RRTL_SEGMENT_TICKS, false);
+        }
+        if self.pools_dirty
+            && !self.disk_client_segs.is_empty()
+            && now.saturating_sub(self.last_pools_save_tick) >= 1200
+        {
+            scrub_disk_save_client_pools(client_pools_to_disk(self, game));
+            self.pools_dirty = false;
+            self.last_pools_save_tick = now;
+        }
+    }
+
     pub fn spill_frames_batch(&mut self, game: &Game<'_>, max_count: usize, save_pools: bool) -> bool {
         if !scrub_disk_is_open() || max_count == 0 {
             return false;
@@ -748,12 +772,16 @@ impl ScrubHistoryRing {
         while self.spill_frames_batch(game, RRTL_SEGMENT_TICKS, false) {
             spilled_any = true;
         }
-        if spilled_any
-            || self.pools_dirty
-            || (!self.disk_client_segs.is_empty() && !scrub_disk_has_client_pools())
+        if self.pools_dirty
+            || ((spilled_any || !self.disk_client_segs.is_empty()) && !scrub_disk_has_client_pools())
         {
             scrub_disk_save_client_pools(client_pools_to_disk(self, game));
             self.pools_dirty = false;
+            self.last_pools_save_tick = self
+                .frames
+                .back()
+                .map(|f| f.game_time)
+                .unwrap_or(game.world.game_time);
         }
     }
 
@@ -785,90 +813,6 @@ impl ScrubHistoryRing {
             }
         }
     }
-
-    fn intern_particle_template(&mut self, p: &Particle) -> u32 {
-        let g_bits = p.gravity.to_bits();
-        let uv_bits = [
-            p.uv[0].to_bits(),
-            p.uv[1].to_bits(),
-            p.uv[2].to_bits(),
-            p.uv[3].to_bits(),
-        ];
-        for (idx, t) in self.particle_templates.iter().enumerate() {
-            if t.ty == p.ty
-                && t.lifetime == p.lifetime
-                && t.gravity.to_bits() == g_bits
-                && t.uv[0].to_bits() == uv_bits[0]
-                && t.uv[1].to_bits() == uv_bits[1]
-                && t.uv[2].to_bits() == uv_bits[2]
-                && t.uv[3].to_bits() == uv_bits[3]
-            {
-                return idx as u32;
-            }
-        }
-        let idx = self.particle_templates.len() as u32;
-        self.particle_templates.push(p.clone());
-        idx
-    }
-
-    pub fn track_live_particles(&mut self, game: &Game<'_>) -> Vec<ParticleTickState> {
-        let mut prev_map: FxHashMap<
-            (u64, u64, u64),
-            VecDeque<(u32, u32, horizon_client::particles::ParticleType, i32)>,
-        > = FxHashMap::default();
-        for &(id, tpl_id, ty, lifetime, pos_bits) in &self.prev_particle_positions {
-            prev_map
-                .entry((pos_bits[0], pos_bits[1], pos_bits[2]))
-                .or_default()
-                .push_back((id, tpl_id, ty, lifetime));
-        }
-
-        let mut next_prev = Vec::new();
-        let mut states = Vec::new();
-        for p in game.particles.live() {
-            let prev_key = (
-                p.previous[0].to_bits(),
-                p.previous[1].to_bits(),
-                p.previous[2].to_bits(),
-            );
-            let mut matched = None;
-            if let Some(bucket) = prev_map.get_mut(&prev_key)
-                && let Some(pos) = bucket
-                    .iter()
-                    .position(|&(_, _, ty, lt)| ty == p.ty && lt == p.lifetime)
-            {
-                let (id, tpl_id, _, _) = bucket.remove(pos).unwrap();
-                matched = Some((id, tpl_id));
-            }
-            let (id, template_id) = match matched {
-                Some(existing) => existing,
-                None => {
-                    let id = self.next_particle_id;
-                    self.next_particle_id = self.next_particle_id.wrapping_add(1).max(1);
-                    let tpl_id = self.intern_particle_template(p);
-                    (id, tpl_id)
-                }
-            };
-            let cur_bits = [
-                p.position[0].to_bits(),
-                p.position[1].to_bits(),
-                p.position[2].to_bits(),
-            ];
-            next_prev.push((id, template_id, p.ty, p.lifetime, cur_bits));
-            states.push(ParticleTickState {
-                id,
-                template_id,
-                pos: p.position,
-                vel: p.velocity,
-                size: p.size,
-                rgba: p.rgba,
-                age: p.age,
-            });
-        }
-        self.prev_particle_positions = next_prev;
-        states
-    }
-
 }
 
 

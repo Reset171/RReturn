@@ -107,6 +107,7 @@ def test_125_chat_history_rollback_and_scrub(h):
 def test_126_sign_edit_wheel_and_scrub_hud_drag_lock(h):
     """Mouse wheel & scrub hotkeys keep scrubbing when a Sign Editor frame is active, and HUD stays locked during cursor drag."""
     setup_clean_env(h)
+    h.rreturn("scrub clear")
     h.rreturn("scrub on")
     h.command("fill -2 64 -2 2 64 2 minecraft:stone")
     h.command("fill -2 65 -2 2 67 2 minecraft:air")
@@ -164,6 +165,7 @@ def test_126_sign_edit_wheel_and_scrub_hud_drag_lock(h):
 
         h.rreturn("scrub off")
         h.wait(2)
+        h.rreturn("scrub clear")
         h.rreturn("scrub on")
         h.wait(20)
         h.raw_send("key e tap")

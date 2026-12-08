@@ -37,7 +37,7 @@ use horizon_client::{
 use horizon_core::{geometry::Vec3, nbt::Tag, position::BlockPos, ticks::ChunkTicks};
 use horizon_mod_runtime::attachments::{Attachments, ResidentAttachments};
 use horizon_world::ground_support::GroundState;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -358,6 +358,7 @@ pub fn server_tick_to_disk(
     prev: Option<&ServerTickRecord>,
     chunk_caches: &mut HashMap<Dim, HashMap<(i32, i32), Arc<Chunk>>>,
     sec_pool: &mut DiskSectionPoolEncoder,
+    omit_mobs: Option<&HashMap<Dim, HashSet<u32>>>,
 ) -> DiskServerTick {
     let command_storage = cow_field_if_changed(
         prev.map(|p| &p.command_storage),
@@ -380,7 +381,16 @@ pub fn server_tick_to_disk(
             let prev_lvl = prev.and_then(|p| p.levels.iter().find(|(pd, _)| pd == dim).map(|(_, l)| l));
             (
                 dim.id().to_owned(),
-                cow_level_to_disk(game, *dim, lrec, prev_lvl, t.game_time, cache, sec_pool),
+                cow_level_to_disk(
+                    game,
+                    *dim,
+                    lrec,
+                    prev_lvl,
+                    t.game_time,
+                    cache,
+                    sec_pool,
+                    omit_mobs.and_then(|m| m.get(dim)),
+                ),
             )
         })
         .collect();

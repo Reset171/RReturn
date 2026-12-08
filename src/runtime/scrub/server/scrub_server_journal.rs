@@ -417,9 +417,9 @@ impl UnloadedChunkJournal {
 
     pub fn scan_regions(&mut self, world_root: &Path, now_tick: i64) {
         let mut changed = false;
-        let mark_tick = if !self.regions_initialized {
+        let is_init = !self.regions_initialized;
+        let mark_tick = if is_init {
             self.regions_initialized = true;
-            changed = true;
             i64::MIN
         } else {
             now_tick
@@ -438,7 +438,9 @@ impl UnloadedChunkJournal {
                         let p = e.path();
                         if p.is_file() && !self.region_first_seen.contains_key(&p) {
                             self.region_first_seen.insert(p, mark_tick);
-                            changed = true;
+                            if !is_init {
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -624,6 +626,57 @@ impl UnloadedChunkJournal {
         }
     }
 
+    pub fn observe_unloading_chunks(
+        &mut self,
+        game: &Game<'_>,
+        chunks: &[Arc<Chunk>],
+        tick: i64,
+    ) {
+        for chunk in chunks {
+            let cx = chunk.x;
+            let cz = chunk.z;
+            if game
+                .world
+                .chunks
+                .get(&(cx, cz))
+                .is_some_and(|live| Arc::ptr_eq(live, chunk))
+            {
+                self.observe_chunk_active(game, cx, cz, chunk, tick);
+                continue;
+            }
+            let mut matched_parked = false;
+            for (&dim, parked) in &game.levels.parked {
+                if parked
+                    .world
+                    .chunks
+                    .get(&(cx, cz))
+                    .is_some_and(|live| Arc::ptr_eq(live, chunk))
+                {
+                    self.observe_chunk_parked(game, dim, parked, cx, cz, chunk, tick);
+                    matched_parked = true;
+                    break;
+                }
+            }
+            if matched_parked {
+                continue;
+            }
+            if !game.world.chunks.contains_key(&(cx, cz))
+                && self.last_seen_chunks.contains_key(&(game.dim, cx, cz))
+            {
+                self.observe_chunk_active(game, cx, cz, chunk, tick);
+            } else {
+                for (&dim, parked) in &game.levels.parked {
+                    if !parked.world.chunks.contains_key(&(cx, cz))
+                        && self.last_seen_chunks.contains_key(&(dim, cx, cz))
+                    {
+                        self.observe_chunk_parked(game, dim, parked, cx, cz, chunk, tick);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn on_chunk_unloaded(
         &mut self,
         game: &Game<'_>,
@@ -633,6 +686,15 @@ impl UnloadedChunkJournal {
         tick: i64,
     ) {
         self.scan_regions(&game.world_root, tick);
+        if game.dim == dim {
+            if let Some(chunk) = game.world.chunks.get(&(cx, cz)).cloned() {
+                self.observe_chunk_active(game, cx, cz, &chunk, tick);
+            }
+        } else if let Some(parked) = game.levels.parked.get(&dim)
+            && let Some(chunk) = parked.world.chunks.get(&(cx, cz)).cloned()
+        {
+            self.observe_chunk_parked(game, dim, parked, cx, cz, &chunk, tick);
+        }
         let key = (dim, cx, cz);
         let was_modified = self.last_modified_tick.contains_key(&key);
         if !was_modified {
@@ -654,15 +716,18 @@ impl UnloadedChunkJournal {
             } else {
                 (Vec::new(), Vec::new(), UnloadedChunkEntities::default())
             };
+            let entry = ChunkHistoryEntry {
+                tick: mod_tick,
+                chunk: last_chunk,
+                block_entities,
+                block_names,
+                entities,
+            };
             let hist = self.history.entry(key).or_default();
-            if hist.last().is_none_or(|e| e.tick < mod_tick) {
-                hist.push(ChunkHistoryEntry {
-                    tick: mod_tick,
-                    chunk: last_chunk,
-                    block_entities,
-                    block_names,
-                    entities,
-                });
+            match hist.last_mut() {
+                Some(last) if last.tick == mod_tick => *last = entry,
+                Some(last) if last.tick > mod_tick => {}
+                _ => hist.push(entry),
             }
             self.dirty_rev = self.dirty_rev.wrapping_add(1);
         }

@@ -6,7 +6,7 @@ use super::lan_play_ext::GuestPlayContinuitySnapshot;
 use super::ordered_ext::OrderedStateSnapshot;
 use super::persistence::encode_chunk_ticks_entry;
 use super::policy::RollbackPolicy;
-use super::rrtl::RrtlBlob;
+use super::rrtl::{RrtlBlob, rrtl_blob_to_lz4_pair};
 use super::scrub_disk_codec::*;
 use super::scrub_disk_server_entities::*;
 use super::scrub_disk_server_level_codec::*;
@@ -37,7 +37,7 @@ use horizon_client::{
 use horizon_core::{geometry::Vec3, nbt::Tag, position::BlockPos, ticks::ChunkTicks};
 use horizon_mod_runtime::attachments::{Attachments, ResidentAttachments};
 use horizon_world::ground_support::GroundState;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -47,7 +47,11 @@ use super::scrub_disk_server_decode::*;
 use super::scrub_disk_server_types::*;
 use super::scrub_disk_server_unloaded::*;
 
-pub fn server_seg_to_disk(game: &Game<'_>, seg: &ServerSegment) -> DiskServerSegPayload {
+pub fn server_seg_to_disk(
+    game: &Game<'_>,
+    seg: &ServerSegment,
+    known_seed: Option<&HashMap<Dim, HashSet<u32>>>,
+) -> DiskServerSegPayload {
     let mut chunk_caches: HashMap<Dim, HashMap<(i32, i32), Arc<Chunk>>> = HashMap::new();
     let mut sec_pool = DiskSectionPoolEncoder::default();
     let facts = game.res.facts();
@@ -134,19 +138,33 @@ pub fn server_seg_to_disk(game: &Game<'_>, seg: &ServerSegment) -> DiskServerSeg
         .iter()
         .map(|(&dim, map)| (dim.id().to_owned(), map.iter().map(|(&k, &v)| (k, v)).collect()))
         .collect();
-    let sealed_mob_patches_blob = match &seg.sealed_mob_patches {
-        Some(RrtlBlob::RamLz4 { data, raw_len }) => Some((data.clone(), *raw_len)),
-        _ => None,
-    };
+    let (dim_table, sealed_mob_patches_blob, omitted_by_tick) =
+        if let Some(blob) = &seg.sealed_mob_patches {
+            (
+                seg.dim_table.iter().map(|d| d.id().to_owned()).collect(),
+                rrtl_blob_to_lz4_pair(blob),
+                Vec::new(),
+            )
+        } else {
+            let empty_seed = HashMap::new();
+            let (dt, blob_opt, omitted) =
+                seg.compact_mobs_for_disk(known_seed.unwrap_or(&empty_seed));
+            (
+                dt.iter().map(|d| d.id().to_owned()).collect(),
+                blob_opt,
+                omitted,
+            )
+        };
     let mut ticks = Vec::with_capacity(seg.ticks.len());
     let mut prev_tick: Option<&ServerTickRecord> = None;
-    for t in &seg.ticks {
+    for (t_idx, t) in seg.ticks.iter().enumerate() {
         ticks.push(server_tick_to_disk(
             game,
             t,
             prev_tick,
             &mut chunk_caches,
             &mut sec_pool,
+            omitted_by_tick.get(t_idx),
         ));
         prev_tick = Some(t);
     }
@@ -157,7 +175,7 @@ pub fn server_seg_to_disk(game: &Game<'_>, seg: &ServerSegment) -> DiskServerSeg
         is_keyframe: seg.is_keyframe,
         start_tick: seg.start_tick,
         end_tick: seg.end_tick,
-        dim_table: seg.dim_table.iter().map(|d| d.id().to_owned()).collect(),
+        dim_table,
         sealed_mob_patches_blob,
         section_pool: sec_pool.pool,
         header_chunks,

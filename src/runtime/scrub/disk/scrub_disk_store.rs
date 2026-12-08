@@ -1,4 +1,4 @@
-use super::super::Game;
+use super::super::{Dim, Game};
 use super::scrub_continuity::ClientContinuityTick;
 use super::scrub_disk_client_codec::*;
 use super::scrub_disk_codec::*;
@@ -8,7 +8,7 @@ use super::scrub_disk_types::*;
 use super::scrub_server_journal::UnloadedChunkJournal;
 use super::scrub_server_types::ServerSegment;
 use super::scrub_timeline::TickHistoryFrame;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -465,7 +465,11 @@ pub fn scrub_disk_spill_client_segment(
     Some(meta.seg_id)
 }
 
-pub fn scrub_disk_spill_server_segment(game: &Game<'_>, seg: &ServerSegment) -> Option<u64> {
+pub fn scrub_disk_spill_server_segment(
+    game: &Game<'_>,
+    seg: &ServerSegment,
+    known_seed: Option<&HashMap<Dim, HashSet<u32>>>,
+) -> Option<u64> {
     let min_tick = seg.start_tick;
     let max_tick = seg.end_tick;
     let tick_count = seg.ticks.len() as u32;
@@ -483,7 +487,7 @@ pub fn scrub_disk_spill_server_segment(game: &Game<'_>, seg: &ServerSegment) -> 
             return Some(existing.seg_id);
         }
     }
-    let payload = Arc::new(server_seg_to_disk(game, seg));
+    let payload = Arc::new(server_seg_to_disk(game, seg, known_seed));
     let (world_gen, dir, meta) = {
         let mut guard = SCRUB_DISK_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let st = guard.as_mut()?;
@@ -839,6 +843,14 @@ pub fn scrub_disk_truncate_after(target_tick: i64) {
 }
 
 pub fn scrub_disk_clear_all() {
+    scrub_disk_clear_inner(None);
+}
+
+pub fn scrub_disk_clear_world(world_root: &Path) {
+    scrub_disk_clear_inner(Some(world_root));
+}
+
+fn scrub_disk_clear_inner(world_root: Option<&Path>) {
     scrub_disk_flush_sync();
     let new_epoch = SCRUB_DISK_LRU_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
     clear_thread_local_lru();
@@ -849,37 +861,60 @@ pub fn scrub_disk_clear_all() {
     }
     let (dir, remove_paths, idx) = {
         let mut guard = SCRUB_DISK_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(st) = guard.as_mut() else {
-            return;
-        };
-        let mut paths = Vec::new();
-        for s in st.index.client_segs.drain(..) {
-            paths.push(st.dir.join(&s.filename));
+        if let Some(st) = guard.as_mut() {
+            let mut paths = Vec::new();
+            for s in st.index.client_segs.drain(..) {
+                paths.push(st.dir.join(&s.filename));
+            }
+            for s in st.index.server_segs.drain(..) {
+                paths.push(st.dir.join(&s.filename));
+            }
+            paths.push(st.dir.join("c_pool.zseg"));
+            paths.push(st.dir.join("s_unloaded.zseg"));
+            st.pending_client.clear();
+            st.pending_server.clear();
+            st.pending_pools = None;
+            st.pending_unloaded = None;
+            st.has_disk_client_pools = false;
+            st.has_disk_server_unloaded = false;
+            st.startup_client_pools = Some(None);
+            st.startup_server_unloaded = Some(None);
+            st.pools_bytes = 0;
+            st.pools_raw_bytes = 0;
+            st.unloaded_bytes = 0;
+            st.unloaded_raw_bytes = 0;
+            st.index.meta_bytes = 0;
+            sync_atomics_locked(st);
+            (st.dir.clone(), paths, Some(st.index.clone()))
+        } else {
+            let Some(root) = world_root.filter(|p| !p.as_os_str().is_empty()) else {
+                return;
+            };
+            let dir = scrub_disk_dir(root);
+            let mut paths = vec![
+                dir.join("index.bin"),
+                dir.join("index.bin.tmp"),
+                dir.join("c_pool.zseg"),
+                dir.join("s_unloaded.zseg"),
+            ];
+            if let Ok(rd) = fs::read_dir(&dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.extension().is_some_and(|ext| ext == "zseg") {
+                        paths.push(p);
+                    }
+                }
+            }
+            SCRUB_DISK_INDEX_REV.fetch_add(1, Ordering::AcqRel);
+            SCRUB_DISK_WORLD_GEN.fetch_add(1, Ordering::AcqRel);
+            (dir, paths, None)
         }
-        for s in st.index.server_segs.drain(..) {
-            paths.push(st.dir.join(&s.filename));
-        }
-        paths.push(st.dir.join("c_pool.zseg"));
-        paths.push(st.dir.join("s_unloaded.zseg"));
-        st.pending_client.clear();
-        st.pending_server.clear();
-        st.pending_pools = None;
-        st.pending_unloaded = None;
-        st.has_disk_client_pools = false;
-        st.has_disk_server_unloaded = false;
-        st.startup_client_pools = Some(None);
-        st.startup_server_unloaded = Some(None);
-        st.pools_bytes = 0;
-        st.pools_raw_bytes = 0;
-        st.unloaded_bytes = 0;
-        st.unloaded_raw_bytes = 0;
-        st.index.meta_bytes = 0;
-        sync_atomics_locked(st);
-        (st.dir.clone(), paths, st.index.clone())
     };
     for p in remove_paths {
         let _ = fs::remove_file(p);
     }
-    save_index_file(&dir, &idx);
+    if let Some(idx) = idx {
+        save_index_file(&dir, &idx);
+    }
 }
 

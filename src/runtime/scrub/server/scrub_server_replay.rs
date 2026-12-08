@@ -489,6 +489,7 @@ impl ServerScrubJournal {
 
     pub fn truncate_after_inner(&mut self, max_tick: i64) {
         let mut truncated_any = false;
+        let mut partially_truncated_id: Option<u64> = None;
         while let Some(back) = self.segments.back_mut() {
             if back.start_tick > max_tick {
                 let removed = self.segments.pop_back().unwrap();
@@ -501,6 +502,7 @@ impl ServerScrubJournal {
                 self.total_ticks = self.total_ticks.saturating_sub(dropped);
                 if dropped > 0 {
                     truncated_any = true;
+                    partially_truncated_id = Some(back.seg_id);
                 }
                 if back.ticks.is_empty() {
                     self.segments.pop_back();
@@ -528,8 +530,9 @@ impl ServerScrubJournal {
         let disk_segs = &self.disk_segments;
         let ram_segs = &self.segments;
         self.spilled_seg_ids.retain(|id| {
-            ram_segs.iter().any(|s| s.seg_id == *id)
-                || disk_segs.iter().any(|s| s.seg_id == *id)
+            Some(*id) != partially_truncated_id
+                && (ram_segs.iter().any(|s| s.seg_id == *id)
+                    || disk_segs.iter().any(|s| s.seg_id == *id))
         });
         self.cow_prev = CowGlobalPrev::default();
         self.last_recorded_tick = self
@@ -580,6 +583,7 @@ impl ServerScrubJournal {
         self.pending_disk_unloaded = false;
         self.pending_disk_unloaded_min_tick = None;
         self.pending_disk_unloaded_max_tick = None;
+        self.last_unloaded_save_tick = i64::MIN;
         self.disk_world_gen = 0;
         self.disk_index_rev = 0;
         self.disk_segments.clear();

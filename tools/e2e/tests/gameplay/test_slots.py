@@ -258,7 +258,10 @@ def test_124_disk_checkpoint_reopen_entity_type_client_sync(h):
         h.rreturn("set")
         h.wait(4)
         h.rreturn("load")
-        h.wait(6)
+        for _ in range(12):
+            h.wait(2)
+            if len(_client_nearby_mobs()) >= 4:
+                break
         same_types = [e.get("type") for e in _client_nearby_mobs()]
         assert same_types.count("minecraft:sheep") == 3 and same_types.count("minecraft:pig") == 1, (
             f"Same-session F7 broke sheep+pig on client: {same_types}"

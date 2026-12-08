@@ -24,7 +24,7 @@ use horizon_core::{
 };
 use horizon_mod_runtime::attachments::Attachments;
 use horizon_world::level::{BlockEventData, BlockId};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 pub fn cow_field_if_changed<T, R>(
@@ -70,6 +70,7 @@ pub fn cow_level_to_disk(
     game_time: i64,
     chunk_cache: &mut HashMap<(i32, i32), Arc<Chunk>>,
     sec_pool: &mut DiskSectionPoolEncoder,
+    omit_mob_ids: Option<&HashSet<u32>>,
 ) -> DiskCowLevel {
     for &(pos, ref ch) in &l.chunk_changes {
         if let Some(c) = ch {
@@ -280,6 +281,7 @@ pub fn cow_level_to_disk(
         mob_changes: l
             .mob_changes
             .iter()
+            .filter(|(id, opt)| !(opt.is_some() && omit_mob_ids.is_some_and(|s| s.contains(id))))
             .map(|(id, opt)| (*id, opt.as_deref().map(|m| mob_full_to_disk(m, None, reg))))
             .collect(),
         mob_order_changed: l.mob_order_changed.as_deref().cloned(),

@@ -509,6 +509,18 @@ pub fn rrtl_decode_blob_raw(blob: &RrtlBlob) -> Option<Vec<u8>> {
     rrtl_store().lock().ok()?.decode_blob_raw(blob)
 }
 
+pub fn rrtl_blob_to_lz4_pair(blob: &RrtlBlob) -> Option<(Vec<u8>, usize)> {
+    match blob {
+        RrtlBlob::RamLz4 { data, raw_len } => Some((data.clone(), *raw_len)),
+        RrtlBlob::DiskZlib { .. } => {
+            let raw = rrtl_decode_blob_raw(blob)?;
+            let raw_len = raw.len();
+            let data = Compression::Lz4.encode(&raw).unwrap_or(raw);
+            Some((data, raw_len))
+        }
+    }
+}
+
 pub fn rrtl_memory_stats() -> RrtlStats {
     rrtl_store()
         .lock()

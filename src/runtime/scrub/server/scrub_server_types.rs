@@ -425,6 +425,65 @@ impl ServerSegment {
         self.dim_table = dim_table;
         self.sealed_mob_patches = Some(encode_mob_patch_batches_rrtl(&batches));
     }
+
+    pub fn compact_mobs_for_disk(
+        &self,
+        known_seed: &HashMap<Dim, HashSet<u32>>,
+    ) -> (
+        Vec<Dim>,
+        Option<(Vec<u8>, usize)>,
+        Vec<HashMap<Dim, HashSet<u32>>>,
+    ) {
+        let mut known_by_dim = known_seed.clone();
+        if self.is_keyframe {
+            known_by_dim.clear();
+            for (&dim, list) in &self.header_mobs {
+                known_by_dim.insert(dim, list.iter().map(|m| m.id).collect());
+            }
+        }
+        let mut dim_table: Vec<Dim> = Vec::new();
+        let mut batches: Vec<(u16, u16, Vec<MobCompactPatch>)> = Vec::new();
+        let mut omitted_by_tick: Vec<HashMap<Dim, HashSet<u32>>> =
+            vec![HashMap::new(); self.ticks.len()];
+        for (t_idx, rec) in self.ticks.iter().enumerate() {
+            for (dim, lrec) in &rec.levels {
+                let d_idx = match dim_table.iter().position(|d| d == dim) {
+                    Some(i) => i as u16,
+                    None => {
+                        let i = dim_table.len() as u16;
+                        dim_table.push(*dim);
+                        i
+                    }
+                };
+                let known = known_by_dim.entry(*dim).or_default();
+                let mut tick_patches = Vec::new();
+                for &(id, ref opt) in &lrec.mob_changes {
+                    match opt {
+                        None => {
+                            known.remove(&id);
+                        }
+                        Some(m) => {
+                            if !known.insert(id) {
+                                tick_patches.push(MobCompactPatch::from_mob(m));
+                                omitted_by_tick[t_idx]
+                                    .entry(*dim)
+                                    .or_default()
+                                    .insert(id);
+                            }
+                        }
+                    }
+                }
+                if !tick_patches.is_empty() {
+                    batches.push((t_idx as u16, d_idx, tick_patches));
+                }
+            }
+        }
+        if batches.is_empty() {
+            return (Vec::new(), None, omitted_by_tick);
+        }
+        let blob = encode_mob_patch_batches_rrtl(&batches);
+        (dim_table, rrtl_blob_to_lz4_pair(&blob), omitted_by_tick)
+    }
 }
 
 #[derive(Default)]

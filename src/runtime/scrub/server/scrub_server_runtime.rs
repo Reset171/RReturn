@@ -157,6 +157,25 @@ fn record_server_tick_mode(game: &mut Game<'_>, only_if_empty: bool) {
     });
 }
 
+pub fn handle_server_chunks_snapshot_or_unload(
+    game: &mut Game<'_>,
+    chunks: &[std::sync::Arc<horizon_client::chunk::Chunk>],
+) {
+    if chunks.is_empty()
+        || game.integrated.is_some()
+        || game.remote.is_some()
+        || !with_state(|st| st.scrub_enabled)
+    {
+        return;
+    }
+    let now = game.world.game_time;
+    SERVER_JOURNAL.with(|cell| {
+        cell.borrow_mut()
+            .unloaded
+            .observe_unloading_chunks(game, chunks, now);
+    });
+}
+
 pub fn handle_server_chunk_unload(game: &mut Game<'_>, dimension: &str, chunk: [i32; 2]) {
     wait_if_bg_disk_copying_world();
     bump_chunk_unload_epoch();
@@ -360,6 +379,13 @@ pub fn flush_server_scrub_to_disk(game: &Game<'_>) {
         let mut j = cell.borrow_mut();
         j.sync_disk_segs_if_changed();
         let len = j.segments.len();
+        if len > 1 {
+            let mut known = std::mem::take(&mut j.seal_known_mobs);
+            for idx in 0..(len - 1) {
+                j.segments[idx].seal_mobs_to_rrtl(&mut known);
+            }
+            j.seal_known_mobs = known;
+        }
         for idx in 0..len {
             let is_tail = idx + 1 == len;
             j.spill_segment_to_disk(game, idx, is_tail);

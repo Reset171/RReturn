@@ -499,3 +499,130 @@ def test_158_scrub_instant_open_lazy_pools_and_rebase(h):
         world_dir = default_saves_dir(h.instance) / w_test
         if world_dir.is_dir():
             shutil.rmtree(world_dir, ignore_errors=True)
+
+
+def test_159_scrub_compact_tail_and_realtime_spillover(h):
+    """Test 159: Real-time disk spillover below RAM eviction + compacted server tail segment."""
+    import time
+
+    w_test = f"{h.world}_159_compact_tail"
+    world_dir = default_saves_dir(h.instance) / w_test
+    try:
+        h.open_world(w_test, seed=12345)
+        h.command("gamerule doMobSpawning false")
+        h.command("gamerule doDaylightCycle false")
+        h.command("gamerule maxEntityCramming 0")
+        h.command("weather clear")
+        h.command("tp 0.5 65.0 0.5")
+        h.wait(5)
+
+        # Build a stone platform and pen for persistent villagers so none wander away.
+        h.command("fill -2 64 -2 10 64 10 stone")
+        h.command("fill -2 65 -2 10 68 10 air")
+        h.command("fill 2 65 2 8 66 8 glass")
+        h.command("fill 3 65 3 7 66 7 air")
+        h.command("setblock 1 65 1 air")
+
+        # Keep RAM history at default 1200s (24000 ticks) — real-time disk spill must start long before 20 min!
+        h.rreturn("set history_seconds 1200")
+        h.rreturn("scrub clear")
+        h.rreturn("scrub on")
+        h.wait(10)
+
+        h.command("setblock 1 65 1 diamond_block")
+        for i in range(30):
+            x = 4.0 + (i % 3)
+            z = 4.0 + ((i // 3) % 3)
+            h.command(
+                f'summon villager {x} 65.0 {z} {{PersistenceRequired:1b,CustomName:\'"v_{i}"\'}}'
+            )
+        h.wait(220)
+
+        st_live = h.rreturn("scrub status")
+        assert st_live.get("disk_client_segments", 0) >= 1, (
+            f"Expected real-time client spillover well before 20 min RAM eviction: {st_live}"
+        )
+        assert st_live.get("disk_server_segments", 0) >= 1, (
+            f"Expected real-time server spillover well before 20 min RAM eviction: {st_live}"
+        )
+        assert st_live.get("disk_bytes", 0) > 0, (
+            f"Expected non-zero real-time disk_bytes before exit: {st_live}"
+        )
+        assert st_live.get("ram_min_tick", 10**9) <= st_live.get("disk_min_tick", -1), (
+            f"Expected hot RAM to retain early ticks instead of premature eviction: {st_live}"
+        )
+        assert st_live.get("ram_server_min_tick", 10**9) <= st_live.get("disk_server_min_tick", -1), (
+            f"Expected hot server RAM to retain early ticks: {st_live}"
+        )
+
+        # Enter a new partial tail segment and record two distinct states inside it.
+        h.command("setblock 1 65 1 emerald_block")
+        h.wait(10)
+        st_target = h.rreturn("scrub status")
+        target_tick = int(st_target["server_max_tick"])
+        h.wait(25)
+        h.command("setblock 1 65 1 gold_block")
+        h.wait(10)
+
+        ents_before_exit = h.entities(radius=32, entity_type="minecraft:villager").get("entities", [])
+        assert len(ents_before_exit) == 30, (
+            f"Expected 30 villagers before exit, got {len(ents_before_exit)}"
+        )
+
+        t0 = time.monotonic()
+        h.exit_to_title(timeout=30)
+        exit_secs = time.monotonic() - t0
+
+        scrub_dir = world_dir / "rreturn" / "scrub_timeline"
+        srv_segs = sorted(p for p in scrub_dir.glob("s_*.zseg") if p.name != "s_unloaded.zseg")
+        cli_segs = sorted(scrub_dir.glob("c_*.zseg"))
+        assert len(srv_segs) >= 2, f"Expected >=2 server zseg files, got {[p.name for p in srv_segs]}"
+        assert len(cli_segs) >= 2, f"Expected >=2 client zseg files, got {[p.name for p in cli_segs]}"
+
+        tail_size = srv_segs[-1].stat().st_size
+        assert tail_size < 1536 * 1024, (
+            f"Compacted server tail segment {srv_segs[-1].name} unexpectedly large: {tail_size} bytes "
+            f"(all={[ (p.name, p.stat().st_size) for p in srv_segs ]})"
+        )
+
+        # Reopen world and verify tail-segment seek + rollback preserves both block state and all 30 villagers.
+        h.open_world(w_test, seed=12345)
+        h.wait(5)
+        assert "gold_block" in h.block(1, 65, 1).get("block", ""), (
+            "Expected gold_block after reopen before scrub rollback"
+        )
+        st_reopen = h.rreturn("scrub status")
+        assert st_reopen.get("disk_server_max_tick", 0) >= target_tick, (
+            f"Reopened scrub archive missing tail tick {target_tick}: {st_reopen}"
+        )
+
+        h.rreturn("scrub start")
+        st_active = h.rreturn("scrub status")
+        delta_ticks = target_tick - float(st_active["current_time"])
+        h.rreturn(f"scrub seek_ticks {delta_ticks}")
+        h.rreturn("scrub commit")
+        h.wait(5)
+
+        assert "emerald_block" in h.block(1, 65, 1).get("block", ""), (
+            f"Expected emerald_block restored at tail tick {target_tick} (got {h.block(1, 65, 1)})"
+        )
+        ents_after_commit = h.entities(radius=32, entity_type="minecraft:villager").get("entities", [])
+        assert len(ents_after_commit) == 30, (
+            f"Expected all 30 villagers restored from compacted tail segment, got {len(ents_after_commit)}"
+        )
+        return (
+            f"exit={exit_secs:.2f}s srv_segs={len(srv_segs)} tail={srv_segs[-1].name}({tail_size}B) "
+            f"live_disk={st_live.get('disk_bytes')}B"
+        )
+    finally:
+        try:
+            h.rreturn("scrub off")
+        except Exception:
+            pass
+        h.exit_to_title(timeout=30)
+        try:
+            h.raw_send(f"world-delete {w_test} --confirm")
+        except Exception:
+            pass
+        if world_dir.is_dir():
+            shutil.rmtree(world_dir, ignore_errors=True)

@@ -7,8 +7,8 @@ use super::restore_client::*;
 use super::scrub::*;
 use super::scrub_audio::*;
 use super::scrub_disk_store::{
-    ScrubDiskStats, scrub_disk_clear_all, scrub_disk_limit_bytes, scrub_disk_stats,
-    set_scrub_disk_limit_bytes,
+    ScrubDiskStats, scrub_disk_clear_all, scrub_disk_clear_world, scrub_disk_limit_bytes,
+    scrub_disk_stats, set_scrub_disk_limit_bytes,
 };
 use super::scrub_hud::scrub_hud_bounds_json;
 use super::scrub_perf::*;
@@ -121,12 +121,18 @@ pub fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Op
                 cancel_scrub(game);
             }
             with_scrub_ring_mut(|r| r.clear());
-            if let Some(ref srv) = game.integrated {
-                srv.call(|_| clear_server_scrub());
+            let world_root = if let Some(ref srv) = game.integrated {
+                srv.call(|s| {
+                    clear_server_scrub();
+                    s.world_root.clone()
+                })
+                .unwrap_or_else(|| game.world_root.clone())
             } else {
                 clear_server_scrub();
-            }
-            scrub_disk_clear_all();
+                game.world_root.clone()
+            };
+            let _ = scrub_disk_clear_all;
+            scrub_disk_clear_world(&world_root);
             clear_reverse_audio_cache();
             "[RReturn] Cleared scrub memory and disk archive.".to_owned()
         }

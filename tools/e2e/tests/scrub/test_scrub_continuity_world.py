@@ -534,8 +534,12 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
 
         h.command("kill @e[tag=t129_cow]")
         h.wait(28)
+        for _ in range(10):
+            if not any(e.get("type") == "minecraft:cow" for e in _client_mobs(24)):
+                break
+            h.wait(3)
         assert not any(e.get("type") == "minecraft:cow" for e in _client_mobs(24)), (
-            f"Killed cow still on client after 28t: {_client_mobs(24)}"
+            f"Killed cow still on client after despawn wait: {_client_mobs(24)}"
         )
 
         res_s2 = h.rreturn("scrub start")

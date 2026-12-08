@@ -467,6 +467,18 @@ impl UnloadedChunkJournal {
         (bes, names)
     }
 
+    fn chunks_differ(a: &Arc<Chunk>, b: &Arc<Chunk>) -> bool {
+        if Arc::ptr_eq(a, b) {
+            return false;
+        }
+        if a.sections.len() != b.sections.len() {
+            return true;
+        }
+        a.sections.iter().zip(b.sections.iter()).any(|(sa, sb)| {
+            !Arc::ptr_eq(sa, sb) && (sa.blocks != sb.blocks || sa.biomes != sb.biomes)
+        })
+    }
+
     fn observe_chunk_active(
         &mut self,
         game: &Game<'_>,
@@ -491,15 +503,27 @@ impl UnloadedChunkJournal {
                 },
             );
             self.last_seen_chunks.insert(key, Arc::clone(chunk));
-        } else if let Some(prev) = self.last_seen_chunks.get(&key)
-            && !Arc::ptr_eq(prev, chunk)
-        {
-            let first_mod = !self.last_modified_tick.contains_key(&key);
-            self.last_modified_tick.insert(key, tick);
-            self.last_seen_chunks.insert(key, Arc::clone(chunk));
-            if first_mod {
+        } else if let Some(prev) = self.last_seen_chunks.get(&key) {
+            if !Arc::ptr_eq(prev, chunk) {
+                let first_mod = !self.last_modified_tick.contains_key(&key);
+                let in_hist = self.history.contains_key(&key);
+                self.last_modified_tick.insert(key, tick);
+                self.last_seen_chunks.insert(key, Arc::clone(chunk));
+                if first_mod || in_hist {
+                    self.dirty_rev = self.dirty_rev.wrapping_add(1);
+                }
+            }
+        } else {
+            let changed_since_unload = self
+                .history
+                .get(&key)
+                .and_then(|h| h.last())
+                .is_some_and(|e| Self::chunks_differ(&e.chunk, chunk));
+            if changed_since_unload {
+                self.last_modified_tick.insert(key, tick);
                 self.dirty_rev = self.dirty_rev.wrapping_add(1);
             }
+            self.last_seen_chunks.insert(key, Arc::clone(chunk));
         }
     }
 
@@ -529,15 +553,27 @@ impl UnloadedChunkJournal {
                 },
             );
             self.last_seen_chunks.insert(key, Arc::clone(chunk));
-        } else if let Some(prev) = self.last_seen_chunks.get(&key)
-            && !Arc::ptr_eq(prev, chunk)
-        {
-            let first_mod = !self.last_modified_tick.contains_key(&key);
-            self.last_modified_tick.insert(key, tick);
-            self.last_seen_chunks.insert(key, Arc::clone(chunk));
-            if first_mod {
+        } else if let Some(prev) = self.last_seen_chunks.get(&key) {
+            if !Arc::ptr_eq(prev, chunk) {
+                let first_mod = !self.last_modified_tick.contains_key(&key);
+                let in_hist = self.history.contains_key(&key);
+                self.last_modified_tick.insert(key, tick);
+                self.last_seen_chunks.insert(key, Arc::clone(chunk));
+                if first_mod || in_hist {
+                    self.dirty_rev = self.dirty_rev.wrapping_add(1);
+                }
+            }
+        } else {
+            let changed_since_unload = self
+                .history
+                .get(&key)
+                .and_then(|h| h.last())
+                .is_some_and(|e| Self::chunks_differ(&e.chunk, chunk));
+            if changed_since_unload {
+                self.last_modified_tick.insert(key, tick);
                 self.dirty_rev = self.dirty_rev.wrapping_add(1);
             }
+            self.last_seen_chunks.insert(key, Arc::clone(chunk));
         }
     }
 
@@ -638,9 +674,20 @@ impl UnloadedChunkJournal {
         target_tick: i64,
     ) -> (Vec<UnloadedChunkRestore>, Vec<PathBuf>) {
         self.scan_regions(&game.world_root, game.world.game_time);
+        let mut candidate_keys: Vec<(Dim, i32, i32)> = self.history.keys().copied().collect();
+        for (&key, &mod_t) in &self.last_modified_tick {
+            if mod_t > target_tick && !self.history.contains_key(&key) {
+                candidate_keys.push(key);
+            }
+        }
         let mut restores = Vec::new();
-        for (&key, hist) in &self.history {
-            let modified_after = hist.iter().any(|e| e.tick > target_tick);
+        for key in candidate_keys {
+            let hist = self.history.get(&key);
+            let modified_after = hist.is_some_and(|h| h.iter().any(|e| e.tick > target_tick))
+                || self
+                    .last_modified_tick
+                    .get(&key)
+                    .is_some_and(|&t| t > target_tick);
             if !modified_after {
                 continue;
             }
@@ -657,9 +704,7 @@ impl UnloadedChunkJournal {
                 continue;
             }
             let at_target = hist
-                .iter()
-                .rev()
-                .find(|e| e.tick <= target_tick)
+                .and_then(|h| h.iter().rev().find(|e| e.tick <= target_tick))
                 .map(|e| {
                     (
                         Arc::clone(&e.chunk),
@@ -726,5 +771,50 @@ impl UnloadedChunkJournal {
         self.region_first_seen.retain(|_, &mut t| t <= max_tick);
         self.touch_cursors.clear();
         self.dirty_rev = self.dirty_rev.wrapping_add(1);
+    }
+
+    pub fn merge_from_disk(&mut self, disk: UnloadedChunkJournal) {
+        for (k, b) in disk.baselines {
+            match self.baselines.get_mut(&k) {
+                Some(cur) if cur.first_seen_tick <= b.first_seen_tick => {}
+                Some(cur) => *cur = b,
+                None => {
+                    self.baselines.insert(k, b);
+                }
+            }
+        }
+        for (k, t) in disk.last_modified_tick {
+            self.last_modified_tick.entry(k).or_insert(t);
+        }
+        for (k, entries) in disk.history {
+            if entries.is_empty() {
+                continue;
+            }
+            let dst = self.history.entry(k).or_default();
+            if dst.is_empty() {
+                *dst = entries;
+            } else {
+                let mut merged = entries;
+                merged.append(dst);
+                merged.sort_by_key(|e| e.tick);
+                merged.dedup_by_key(|e| e.tick);
+                *dst = merged;
+            }
+        }
+        for k in disk.unloaded_set {
+            if !self.last_seen_chunks.contains_key(&k) {
+                self.unloaded_set.insert(k);
+            }
+        }
+        for (p, t) in disk.region_first_seen {
+            self.region_first_seen
+                .entry(p)
+                .and_modify(|cur| {
+                    if t < *cur {
+                        *cur = t;
+                    }
+                })
+                .or_insert(t);
+        }
     }
 }

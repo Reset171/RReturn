@@ -68,7 +68,7 @@ use super::scrub_timeline::*;
 
 impl ScrubHistoryRing {
     pub fn maybe_seal_client_segment(&mut self) {
-        if self.unsealed_inline_frames < RRTL_SEGMENT_TICKS * 2 {
+        if !self.startup_pools_resolved || self.unsealed_inline_frames < RRTL_SEGMENT_TICKS * 2 {
             return;
         }
         let mut indices = Vec::with_capacity(RRTL_SEGMENT_TICKS);
@@ -170,6 +170,9 @@ impl ScrubHistoryRing {
         }
 
         for ((dim, cx, cz), secs) in swaps_by_dim_chunk {
+            if dim != active_dim {
+                self.hydrate_disk_dim_snapshot(dim);
+            }
             let chunk_map = if dim == active_dim {
                 Some(&mut self.reference_chunks)
             } else {
@@ -193,6 +196,9 @@ impl ScrubHistoryRing {
         }
 
         for ((dim, x, y, z), (old_state, delta_tick)) in coalesced_blocks {
+            if dim != active_dim {
+                self.hydrate_disk_dim_snapshot(dim);
+            }
             let chunk_map = if dim == active_dim {
                 Some(&mut self.reference_chunks)
             } else {
@@ -214,6 +220,9 @@ impl ScrubHistoryRing {
         }
 
         for ((dim, cx, cz, s_idx), target_sec) in biome_swaps {
+            if dim != active_dim {
+                self.hydrate_disk_dim_snapshot(dim);
+            }
             let chunk_map = if dim == active_dim {
                 Some(&mut self.reference_chunks)
             } else {
@@ -229,6 +238,9 @@ impl ScrubHistoryRing {
             }
         }
         for ((dim, cx, cz, s_idx), target_sec) in light_swaps {
+            if dim != active_dim {
+                self.hydrate_disk_dim_snapshot(dim);
+            }
             let chunk_map = if dim == active_dim {
                 Some(&mut self.reference_chunks)
             } else {
@@ -268,7 +280,16 @@ impl ScrubHistoryRing {
                     self.reference_chunks.insert(coord, Arc::clone(live_chunk));
                 }
             } else {
-                self.unloaded_chunks.remove(&(game.dim, coord.0, coord.1));
+                if self.unloaded_chunks.remove(&(game.dim, coord.0, coord.1)).is_some() {
+                    self.pools_dirty = true;
+                }
+                if !self.pending_disk_unloaded_chunks.is_empty()
+                    && self
+                        .superseded_disk_unloaded
+                        .insert((game.dim, coord.0, coord.1))
+                {
+                    self.pools_dirty = true;
+                }
                 self.reference_chunks.insert(coord, Arc::clone(live_chunk));
             }
         }
@@ -446,6 +467,8 @@ impl ScrubHistoryRing {
             trim_client_continuity_before(first_t);
             let keep_after = self.time_range().map(|(dmin, _)| dmin).unwrap_or(first_t);
             self.unloaded_chunks.retain(|_, (t, _)| *t >= keep_after);
+            self.pending_disk_unloaded_chunks
+                .retain(|&(_, _, _, t, _)| t >= keep_after);
         }
         capture_client_continuity_tick(game, pushed_t);
         self.maybe_seal_client_segment();
@@ -463,6 +486,8 @@ impl ScrubHistoryRing {
             } else {
                 self.dim_snapshot_ticks.remove(&dim);
                 self.dim_snapshots.remove(&dim);
+                self.pending_disk_dim_snapshots.remove(&dim);
+                self.pools_dirty = true;
             }
         }
     }

@@ -210,6 +210,8 @@ pub fn handle_server_started(game: &mut Game<'_>) {
             srv.call(|s| {
                 init_server_scrub_from_disk(s);
             });
+        } else {
+            init_server_scrub_from_disk(game);
         }
     } else {
         game.audio.capture = None;

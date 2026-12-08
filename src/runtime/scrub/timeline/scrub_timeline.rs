@@ -12,19 +12,22 @@ use super::scrub_continuity::{
 use super::scrub_disk_client_codec::{
     client_blocks_from_frame, client_cont_to_disk, client_frame_to_disk, disk_blocks_to_live,
 };
+use super::scrub_disk_codec::disk_to_pooled_chunk_lazy;
 use super::scrub_disk_pools_codec::{
     apply_disk_pools_to_ring, client_pools_to_disk, hydrate_pending_particle_templates,
 };
 use super::scrub_disk_store::{
     SCRUB_DISK_CLIENT_MIN_TICK, SCRUB_DISK_INDEX_REV, SCRUB_DISK_WORLD_GEN,
-    scrub_disk_get_client_blocks, scrub_disk_get_client_decoded, scrub_disk_is_open,
-    scrub_disk_list_client_segs, scrub_disk_load_client_pools, scrub_disk_prefetch_client,
-    scrub_disk_save_client_pools, scrub_disk_spill_client_segment, scrub_disk_truncate_after,
-    scrub_disk_warm_client_blocks,
+    scrub_disk_get_client_blocks, scrub_disk_get_client_decoded, scrub_disk_has_client_pools,
+    scrub_disk_is_open, scrub_disk_list_client_segs, scrub_disk_prefetch_client,
+    scrub_disk_save_client_pools, scrub_disk_spill_client_segment,
+    scrub_disk_take_or_load_client_pools, scrub_disk_truncate_after,
+    scrub_disk_try_take_client_pools, scrub_disk_warm_client_blocks,
 };
 use super::scrub_disk_types::{
-    DiskClientContinuityTick, DiskClientFrame, DiskClientSegBlocks, DiskClientSegFull,
-    DiskClientSegMeta, DiskClientTickBlocks, DiskParticleTemplate,
+    DiskClientContinuityTick, DiskClientFrame, DiskClientPools, DiskClientSegBlocks,
+    DiskClientSegFull, DiskClientSegMeta, DiskClientTickBlocks, DiskParticleTemplate,
+    DiskPooledChunk, DiskSectionData,
 };
 use super::scrub_visual_fx::{capture_client_visual_fx, visual_fx_eq, ClientVisualFxSnapshot};
 use super::scrub_perf::*;
@@ -55,7 +58,7 @@ use horizon_gameplay::{
 use horizon_world::piston_shape::MovingPistonState;
 use std::{
     cell::RefCell,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::Ordering,
@@ -94,6 +97,14 @@ pub struct ScrubHistoryRing {
     pub disk_index_rev: u64,
     pub disk_client_segs: Vec<DiskClientSegMeta>,
     pub pending_disk_particles: Vec<Option<DiskParticleTemplate>>,
+    pub pending_disk_section_data: Vec<DiskSectionData>,
+    pub pending_disk_sections_decoded: Vec<Option<Arc<Section>>>,
+    pub pending_disk_unloaded_chunks: Vec<(Dim, i32, i32, i64, DiskPooledChunk)>,
+    pub superseded_disk_unloaded: HashSet<(Dim, i32, i32)>,
+    pub pending_disk_dim_snapshots: HashMap<Dim, (i64, Vec<DiskPooledChunk>)>,
+    pub deferred_live_particles: Vec<Particle>,
+    pub startup_pools_resolved: bool,
+    pub pools_dirty: bool,
     pub spilled_until_tick: i64,
     last_border_tag: Option<Tag>,
     last_border: Option<Arc<WorldBorder>>,
@@ -290,6 +301,14 @@ impl ScrubHistoryRing {
             disk_index_rev: 0,
             disk_client_segs: Vec::new(),
             pending_disk_particles: Vec::new(),
+            pending_disk_section_data: Vec::new(),
+            pending_disk_sections_decoded: Vec::new(),
+            pending_disk_unloaded_chunks: Vec::new(),
+            superseded_disk_unloaded: HashSet::new(),
+            pending_disk_dim_snapshots: HashMap::new(),
+            deferred_live_particles: Vec::new(),
+            startup_pools_resolved: true,
+            pools_dirty: false,
             spilled_until_tick: i64::MIN,
             last_border_tag: None,
             last_border: None,
@@ -347,6 +366,14 @@ impl ScrubHistoryRing {
         self.disk_index_rev = 0;
         self.disk_client_segs.clear();
         self.pending_disk_particles.clear();
+        self.pending_disk_section_data.clear();
+        self.pending_disk_sections_decoded.clear();
+        self.pending_disk_unloaded_chunks.clear();
+        self.superseded_disk_unloaded.clear();
+        self.pending_disk_dim_snapshots.clear();
+        self.deferred_live_particles.clear();
+        self.startup_pools_resolved = true;
+        self.pools_dirty = false;
         self.spilled_until_tick = i64::MIN;
         self.last_border_tag = None;
         self.last_border = None;
@@ -498,25 +525,147 @@ impl ScrubHistoryRing {
                     .count();
                 self.reference_chunks.clear();
             }
-            if !self.disk_client_segs.is_empty()
-                && let Some(pools) = scrub_disk_load_client_pools()
+            if !self.disk_client_segs.is_empty() || scrub_disk_has_client_pools() {
+                self.startup_pools_resolved = false;
+                self.poll_startup_disk_pools(game, false);
+            } else {
+                self.startup_pools_resolved = true;
+            }
+        } else {
+            if self.disk_index_rev != rev {
+                self.sync_disk_segs_if_changed();
+            }
+            if !self.startup_pools_resolved {
+                self.poll_startup_disk_pools(game, false);
+            }
+        }
+    }
+
+    pub fn hydrate_disk_unloaded_chunks_if_needed(&mut self) {
+        if self.pending_disk_unloaded_chunks.is_empty() {
+            return;
+        }
+        let items = std::mem::take(&mut self.pending_disk_unloaded_chunks);
+        for (dim, cx, cz, tick, cd) in items {
+            let key = (dim, cx, cz);
+            if self.superseded_disk_unloaded.contains(&key)
+                || self.unloaded_chunks.contains_key(&key)
             {
-                let mut pending = std::mem::take(&mut self.pending_disk_particles);
-                apply_disk_pools_to_ring(
-                    self,
-                    &pools,
-                    game,
-                    game.level.seed,
-                    &mut pending,
-                );
-                self.pending_disk_particles = pending;
-                if let Some(dmax) = self.disk_client_segs.last().map(|s| s.max_tick) {
-                    self.seed_entity_pool_last_tick_from_disk(dmax);
+                continue;
+            }
+            if let Some(chunk) = disk_to_pooled_chunk_lazy(
+                &cd,
+                &self.pending_disk_section_data,
+                &mut self.pending_disk_sections_decoded,
+            ) {
+                self.unloaded_chunks.insert(key, (tick, Arc::new(chunk)));
+            }
+        }
+        if self.pending_disk_dim_snapshots.is_empty() {
+            self.pending_disk_section_data.clear();
+            self.pending_disk_sections_decoded.clear();
+        }
+    }
+
+    pub fn hydrate_disk_dim_snapshot(&mut self, dim: Dim) {
+        let Some((tick, chunks)) = self.pending_disk_dim_snapshots.remove(&dim) else {
+            return;
+        };
+        if !self.dim_snapshots.contains_key(&dim) {
+            let mut map: FxHashMap<(i32, i32), Arc<Chunk>> = FxHashMap::default();
+            map.reserve(chunks.len());
+            for cd in chunks {
+                if let Some(chunk) = disk_to_pooled_chunk_lazy(
+                    &cd,
+                    &self.pending_disk_section_data,
+                    &mut self.pending_disk_sections_decoded,
+                ) {
+                    map.insert((chunk.x, chunk.z), Arc::new(chunk));
                 }
             }
-        } else if self.disk_index_rev != rev {
-            self.sync_disk_segs_if_changed();
+            self.dim_snapshots.insert(dim, map);
+            self.dim_snapshot_ticks.entry(dim).or_insert(tick);
         }
+        if self.pending_disk_dim_snapshots.is_empty()
+            && self.pending_disk_unloaded_chunks.is_empty()
+        {
+            self.pending_disk_section_data.clear();
+            self.pending_disk_sections_decoded.clear();
+        }
+    }
+
+    fn apply_disk_pools_merged(&mut self, pools: DiskClientPools, world_seed: i64) {
+        let live_mobs = std::mem::take(&mut self.entity_pool.mob_templates);
+        let live_mob_ticks = std::mem::take(&mut self.entity_pool.mob_template_ticks);
+        let live_mob_latest = std::mem::take(&mut self.entity_pool.mob_latest);
+        let live_particles = std::mem::take(&mut self.particle_templates);
+        let live_deferred = std::mem::take(&mut self.deferred_live_particles);
+        let had_live_mobs = !live_mobs.is_empty();
+        let had_live_particles = !live_particles.is_empty() || !live_deferred.is_empty();
+
+        apply_disk_pools_to_ring(self, pools, world_seed);
+
+        if had_live_mobs {
+            let mob_offset = self.entity_pool.mob_templates.len() as u32;
+            self.entity_pool.mob_templates.extend(live_mobs);
+            self.entity_pool.mob_template_ticks.extend(live_mob_ticks);
+            for (mob_id, idx) in live_mob_latest {
+                self.entity_pool.mob_latest.insert(mob_id, idx + mob_offset);
+            }
+            if mob_offset > 0 {
+                for frame in &mut self.frames {
+                    if let MobPoseFrameRef::Inline(ref mut v) = frame.mobs {
+                        for m in v.iter_mut() {
+                            m.template_idx += mob_offset;
+                        }
+                    }
+                }
+            }
+            self.pools_dirty = true;
+        }
+        if had_live_particles {
+            let disk_part_len = self.pending_disk_particles.len() as u32;
+            if disk_part_len > 0 {
+                for frame in &mut self.frames {
+                    if let ParticleFrameRef::Inline(ref mut v) = frame.particles {
+                        for p in v.iter_mut() {
+                            p.template_id += disk_part_len;
+                        }
+                    }
+                }
+                for pp in &mut self.prev_particle_positions {
+                    pp.1 += disk_part_len;
+                }
+                self.deferred_live_particles.extend(live_particles);
+                self.deferred_live_particles.extend(live_deferred);
+            } else {
+                self.particle_templates = live_particles;
+                self.deferred_live_particles = live_deferred;
+            }
+            self.pools_dirty = true;
+        }
+    }
+
+    pub fn poll_startup_disk_pools(&mut self, game: &Game<'_>, block_if_pending: bool) {
+        if self.startup_pools_resolved {
+            return;
+        }
+        let maybe_pools = if block_if_pending {
+            Some(scrub_disk_take_or_load_client_pools())
+        } else {
+            scrub_disk_try_take_client_pools()
+        };
+        let Some(opt_pools) = maybe_pools else {
+            return;
+        };
+        self.startup_pools_resolved = true;
+        if let Some(pools) = opt_pools {
+            self.apply_disk_pools_merged(pools, game.level.seed);
+            if let Some(dmax) = self.disk_client_segs.last().map(|s| s.max_tick) {
+                self.seed_entity_pool_last_tick_from_disk(dmax);
+            }
+        }
+        self.maybe_seal_client_segment();
     }
 
     pub fn hydrate_pending_particles_if_needed(&mut self, game: &mut Game<'_>) {
@@ -526,6 +675,13 @@ impl ScrubHistoryRing {
                 &mut self.pending_disk_particles,
                 &mut self.particle_templates,
             );
+            if !self.deferred_live_particles.is_empty() {
+                self.particle_templates
+                    .extend(self.deferred_live_particles.drain(..));
+            }
+        } else if !self.deferred_live_particles.is_empty() {
+            self.particle_templates
+                .extend(self.deferred_live_particles.drain(..));
         }
     }
 
@@ -533,6 +689,7 @@ impl ScrubHistoryRing {
         if !scrub_disk_is_open() || max_count == 0 {
             return false;
         }
+        self.poll_startup_disk_pools(game, true);
         let mut block_ticks: Vec<DiskClientTickBlocks> = Vec::with_capacity(max_count);
         let mut full_frames: Vec<DiskClientFrame> = Vec::with_capacity(max_count);
         let mut prev_frame: Option<&TickHistoryFrame> = None;
@@ -562,11 +719,12 @@ impl ScrubHistoryRing {
             continuity: cont,
         };
         if scrub_disk_spill_client_segment(min_t, max_t, blocks, full).is_some() {
-            if save_pools {
-                scrub_disk_save_client_pools(client_pools_to_disk(self, game));
-            }
             self.spilled_until_tick = self.spilled_until_tick.max(max_t);
             self.sync_disk_segs_if_changed();
+            if save_pools && (self.pools_dirty || !scrub_disk_has_client_pools()) {
+                scrub_disk_save_client_pools(client_pools_to_disk(self, game));
+                self.pools_dirty = false;
+            }
             true
         } else {
             false
@@ -578,12 +736,24 @@ impl ScrubHistoryRing {
             return;
         }
         self.sync_disk_client_world(game);
+        let has_unspilled = self
+            .frames
+            .iter()
+            .any(|f| f.game_time > self.spilled_until_tick);
+        if !has_unspilled && !self.pools_dirty {
+            return;
+        }
+        self.poll_startup_disk_pools(game, true);
         let mut spilled_any = false;
         while self.spill_frames_batch(game, RRTL_SEGMENT_TICKS, false) {
             spilled_any = true;
         }
-        if spilled_any || !self.disk_client_segs.is_empty() {
+        if spilled_any
+            || self.pools_dirty
+            || (!self.disk_client_segs.is_empty() && !scrub_disk_has_client_pools())
+        {
             scrub_disk_save_client_pools(client_pools_to_disk(self, game));
+            self.pools_dirty = false;
         }
     }
 
@@ -726,6 +896,7 @@ pub fn record_scrub_checkpoint_marker(tick: i64) {
     with_scrub_ring_mut(|r| {
         if r.checkpoint_markers.last().copied() != Some(tick) {
             r.checkpoint_markers.push(tick);
+            r.pools_dirty = true;
         }
     });
 }
@@ -745,7 +916,9 @@ pub fn handle_client_chunk_unload(game: &mut Game<'_>, dimension: &str, chunk: [
     with_scrub_ring_mut(|r| {
         let removed = r.reference_chunks.remove(&coord).or(live_fallback);
         if let Some(chunk_arc) = removed {
+            r.superseded_disk_unloaded.remove(&(dim, coord.0, coord.1));
             r.unloaded_chunks.insert((dim, coord.0, coord.1), (now, chunk_arc));
+            r.pools_dirty = true;
             if r.unloaded_chunks.len() > MAX_UNLOADED_PREVIEW_CHUNKS {
                 if let Some(oldest_key) = r
                     .unloaded_chunks

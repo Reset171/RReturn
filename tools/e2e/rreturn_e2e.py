@@ -213,6 +213,7 @@ from tools.e2e.tests.scrub.test_scrub_disk_buffer import (
     test_152_scrub_ram_to_disk_spill_and_hud_tint,
     test_153_scrub_disk_cross_restart_persistence_and_commit,
     test_154_scrub_disk_circular_budget_eviction,
+    test_158_scrub_instant_open_lazy_pools_and_rebase,
 )
 
 HEAVY_WORLD_GROUPS = {"chunks", "dimensions", "portals"}
@@ -412,6 +413,7 @@ def build_test_catalog():
         (155, "Test 155: Fast CoW Hot Rollback and RRCH Cold Load", "slots", test_155_fast_cow_hot_rollback_and_rrch_cold_load),
         (156, "Test 156: TNT Impulse Determinism Window", "explosions", test_156_tnt_rng_window_determinism),
         (157, "Test 157: Slots Tab UI Management and Screenshots", "slots", test_157_slots_ui_management_and_screenshots),
+        (158, "Test 158: Scrub Instant Open Lazy Pools and Rebase", "scrubbing", test_158_scrub_instant_open_lazy_pools_and_rebase),
     ]
 
 

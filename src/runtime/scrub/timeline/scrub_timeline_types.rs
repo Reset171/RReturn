@@ -22,9 +22,10 @@ use super::scrub_disk_store::{
     scrub_disk_save_client_pools, scrub_disk_spill_client_segment, scrub_disk_truncate_after,
     scrub_disk_warm_client_blocks,
 };
+use super::scrub_disk_codec::disk_full_to_mob;
 use super::scrub_disk_types::{
     DiskClientContinuityTick, DiskClientFrame, DiskClientSegBlocks, DiskClientSegFull,
-    DiskClientSegMeta, DiskClientTickBlocks, DiskParticleTemplate,
+    DiskClientSegMeta, DiskClientTickBlocks, DiskMobFull, DiskParticleTemplate,
 };
 use super::scrub_visual_fx::{capture_client_visual_fx, visual_fx_eq, ClientVisualFxSnapshot};
 use super::scrub_perf::*;
@@ -416,9 +417,14 @@ pub fn sync_mob_appearance_from_template(dst: &mut Mob, tpl: &Mob) {
     dst.extra.effect_ambient = tpl.extra.effect_ambient;
 }
 
+pub enum MobTemplateSlot {
+    Live(Mob),
+    DiskRaw(Box<DiskMobFull>),
+}
+
 #[derive(Default)]
 pub struct PreviewEntityPool {
-    pub mob_templates: Vec<Option<Mob>>,
+    pub mob_templates: Vec<Option<MobTemplateSlot>>,
     pub mob_template_ticks: Vec<(i64, i64)>,
     pub mob_latest: FxHashMap<u32, u32>,
     pub dropped: FxHashMap<u32, ItemEntity>,
@@ -455,7 +461,22 @@ impl PreviewEntityPool {
     }
 
     pub fn get_mob_template(&self, idx: u32) -> Option<&Mob> {
-        self.mob_templates.get(idx as usize).and_then(|o| o.as_ref())
+        match self.mob_templates.get(idx as usize) {
+            Some(Some(MobTemplateSlot::Live(m))) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn resolve_mob_template(&mut self, idx: u32, game: &Game<'_>) -> Option<&Mob> {
+        let slot = self.mob_templates.get_mut(idx as usize)?.as_mut()?;
+        if let MobTemplateSlot::DiskRaw(raw) = slot {
+            let decoded = disk_full_to_mob(raw, game, true)?;
+            *slot = MobTemplateSlot::Live(decoded);
+        }
+        match slot {
+            MobTemplateSlot::Live(m) => Some(m),
+            MobTemplateSlot::DiskRaw(_) => None,
+        }
     }
 
     pub fn pool_live_counts(&self) -> (usize, usize) {
@@ -565,23 +586,32 @@ impl PreviewEntityPool {
             .retain(|_, t| *t >= min_tick && *t <= max_tick);
     }
 
-    pub fn observe_mob(&mut self, m: &Mob, now_tick: i64) -> u32 {
+    pub fn observe_mob(&mut self, m: &Mob, now_tick: i64, game: &Game<'_>) -> u32 {
         if let Some(&idx) = self.mob_latest.get(&m.id)
-            && let Some(Some(existing)) = self.mob_templates.get(idx as usize)
-            && mob_template_visuals_match(existing, m)
+            && let Some(Some(slot)) = self.mob_templates.get_mut(idx as usize)
         {
-            if let Some(span) = self.mob_template_ticks.get_mut(idx as usize) {
-                if now_tick < span.0 {
-                    span.0 = now_tick;
-                }
-                if now_tick > span.1 {
-                    span.1 = now_tick;
-                }
+            if let MobTemplateSlot::DiskRaw(raw) = slot
+                && let Some(decoded) = disk_full_to_mob(raw, game, true)
+            {
+                *slot = MobTemplateSlot::Live(decoded);
             }
-            return idx;
+            if let MobTemplateSlot::Live(existing) = slot
+                && mob_template_visuals_match(existing, m)
+            {
+                if let Some(span) = self.mob_template_ticks.get_mut(idx as usize) {
+                    if now_tick < span.0 {
+                        span.0 = now_tick;
+                    }
+                    if now_tick > span.1 {
+                        span.1 = now_tick;
+                    }
+                }
+                return idx;
+            }
         }
         let idx = self.mob_templates.len() as u32;
-        self.mob_templates.push(Some(m.clone()));
+        self.mob_templates
+            .push(Some(MobTemplateSlot::Live(m.clone())));
         self.mob_template_ticks.push((now_tick, now_tick));
         self.mob_latest.insert(m.id, idx);
         idx
@@ -590,7 +620,7 @@ impl PreviewEntityPool {
     pub fn observe(&mut self, game: &Game<'_>, now_tick: i64) {
         for m in game.mobs.iter() {
             if !m.removed {
-                self.observe_mob(m, now_tick);
+                self.observe_mob(m, now_tick, game);
             }
         }
         for d in game.dropped.iter() {

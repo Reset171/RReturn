@@ -421,7 +421,8 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
     };
 
     if chosen_frame.dim != game.dim {
-        let (target_chunks, target_visual) = with_scrub_ring(|ring| {
+        let (target_chunks, target_visual) = with_scrub_ring_mut(|ring| {
+            ring.hydrate_disk_dim_snapshot(chosen_frame.dim);
             (
                 ring.dim_snapshots.get(&chosen_frame.dim).cloned(),
                 ring.dim_visuals.get(&chosen_frame.dim).cloned(),

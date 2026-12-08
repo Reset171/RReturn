@@ -395,3 +395,107 @@ def test_154_scrub_disk_circular_budget_eviction(h):
         h.rreturn("scrub clear")
         h.rreturn("scrub off")
         h.wait(2)
+
+
+def test_158_scrub_instant_open_lazy_pools_and_rebase(h):
+    """Reopening a world with disk scrub pools must defer heavy pool decode until needed and rebase early live templates cleanly."""
+    w_test = f"rreturn_e2e_lazy_open_{int(time.time())}"
+    try:
+        h.open_world(w_test, seed=54321, mode="creative")
+        h.rreturn("dev on")
+        h.rreturn("scrub on")
+        h.command("gamerule send_command_feedback true")
+
+        h.tp(500.5, 80.0, 500.5)
+        h.ensure_loaded(500, 64, 500)
+        h.command("setblock 500 64 500 minecraft:gold_block")
+        h.wait(6)
+        h.tp(0.5, 65.0, 0.5)
+        h.wait(20)
+
+        h.command("setblock 0 64 0 minecraft:diamond_block")
+        h.command(
+            'summon minecraft:villager 4.5 65.0 4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["lazy_disk_mob"],VillagerData:{profession:"minecraft:librarian",level:2}}'
+        )
+        h.command("particle minecraft:flame 2 66 2 0.1 0.1 0.1 0 5")
+        h.wait(15)
+        assert h.has_entity("@e[tag=lazy_disk_mob]"), "LazyDiskMob not spawned before reopen"
+        t_disk = _query_gametime(h)
+
+        # Mutate (500, 64, 500) and unload it before closing so s_unloaded.zseg holds history across restart.
+        h.tp(500.5, 80.0, 500.5)
+        h.ensure_loaded(500, 64, 500)
+        h.command("setblock 500 64 500 minecraft:redstone_block")
+        h.wait(6)
+        h.tp(0.5, 65.0, 0.5)
+        h.wait(20)
+
+        h.command("setblock 0 64 0 minecraft:obsidian")
+        h.wait(10)
+        assert h.exit_to_title(timeout=30), "Failed to exit world to title"
+
+        scrub_dir = default_saves_dir(h.instance) / w_test / "rreturn" / "scrub_timeline"
+        assert (scrub_dir / "c_pool.zseg").is_file(), f"c_pool.zseg missing in {scrub_dir}"
+
+        t0 = time.monotonic()
+        h.open_world(w_test, seed=54321, mode="creative")
+        open_elapsed = time.monotonic() - t0
+        assert open_elapsed < 20.0, f"World reopen unexpectedly slow: {open_elapsed:.2f}s"
+
+        # Immediately spawn live mob and particles before/during async pool load to exercise template rebasing.
+        h.command(
+            'summon minecraft:villager -4.5 65.0 -4.5 {NoAI:1b,PersistenceRequired:1b,Tags:["lazy_live_mob"],VillagerData:{profession:"minecraft:farmer",level:1}}'
+        )
+        h.command("particle minecraft:heart 0 66 0 0.1 0.1 0.1 0 5")
+        h.wait(8)
+        assert h.has_entity("@e[tag=lazy_live_mob]"), "LazyLiveMob not spawned after reopen"
+        t_after_live = _query_gametime(h)
+
+        h.command("setblock 0 64 0 minecraft:emerald_block")
+        h.wait(15)
+
+        res_s = h.rreturn("scrub start")
+        assert "started" in str(res_s).lower(), f"Failed to start scrub after reopen: {res_s}"
+
+        # Preview post-reopen tick: both disk-era and early-rebased live villagers must be visible cleanly.
+        _scrub_seek_to_tick(h, t_after_live)
+        h.wait(2)
+        ents_live = h.entities(radius=32, entity_type="minecraft:villager")
+        assert len(ents_live.get("entities", [])) >= 2, (
+            f"Expected both disk and rebased live villagers in preview at t_after_live={t_after_live}: {ents_live}"
+        )
+
+        # Preview pre-reopen disk tick: DiskRaw mob template must hydrate lazily on seek.
+        _scrub_seek_to_tick(h, t_disk)
+        h.wait(2)
+        blk_prev = h.block(0, 64, 0).get("block", "")
+        assert "diamond_block" in blk_prev, f"Expected diamond_block preview at t_disk={t_disk}, got {blk_prev}"
+        ents_disk = h.entities(radius=32, entity_type="minecraft:villager")
+        assert len(ents_disk.get("entities", [])) == 1, (
+            f"Expected only LazyDiskMob preview at t_disk={t_disk}: {ents_disk}"
+        )
+
+        res_c = h.rreturn("scrub commit")
+        assert "committed" in str(res_c).lower(), f"Commit to disk tick failed: {res_c}"
+        h.wait(6)
+        assert "diamond_block" in h.block(0, 64, 0).get("block", ""), "Block mismatch after commit"
+        assert h.has_entity("@e[tag=lazy_disk_mob]"), "LazyDiskMob missing after commit"
+        assert not h.has_entity("@e[tag=lazy_live_mob]"), "LazyLiveMob survived commit before its spawn"
+        h.tp(500.5, 80.0, 500.5)
+        h.ensure_loaded(500, 64, 500)
+        assert "gold_block" in h.block(500, 64, 500).get("block", ""), (
+            "Unloaded disk chunk at (500,64,500) lost after lazy commit"
+        )
+    finally:
+        try:
+            h.rreturn("scrub off")
+        except Exception:
+            pass
+        h.exit_to_title(timeout=30)
+        try:
+            h.raw_send(f"world-delete {w_test} --confirm")
+        except Exception:
+            pass
+        world_dir = default_saves_dir(h.instance) / w_test
+        if world_dir.is_dir():
+            shutil.rmtree(world_dir, ignore_errors=True)

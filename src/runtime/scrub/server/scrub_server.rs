@@ -5,10 +5,11 @@ use super::rrtl::*;
 use super::scrub::is_scrubbing;
 use super::scrub_disk_store::{
     SCRUB_DISK_INDEX_REV, SCRUB_DISK_SERVER_MIN_TICK, SCRUB_DISK_WORLD_GEN,
-    scrub_disk_get_server_chain, scrub_disk_is_open, scrub_disk_list_server_segs,
-    scrub_disk_load_server_unloaded, scrub_disk_prefetch_server,
+    scrub_disk_get_server_chain, scrub_disk_has_server_unloaded, scrub_disk_is_open,
+    scrub_disk_list_server_segs, scrub_disk_load_server_unloaded, scrub_disk_prefetch_server,
     scrub_disk_save_server_unloaded, scrub_disk_should_force_keyframe_per_seg,
-    scrub_disk_spill_server_segment, scrub_disk_truncate_after,
+    scrub_disk_spill_server_segment, scrub_disk_take_or_load_server_unloaded,
+    scrub_disk_truncate_after,
 };
 use super::scrub_disk_types::DiskServerSegMeta;
 use super::scrub_perf::*;
@@ -59,6 +60,9 @@ pub struct ServerScrubJournal {
     cow_prev: CowGlobalPrev,
     pub unloaded: UnloadedChunkJournal,
     unloaded_saved_rev: u64,
+    pub pending_disk_unloaded: bool,
+    pub pending_disk_unloaded_min_tick: Option<i64>,
+    pub pending_disk_unloaded_max_tick: Option<i64>,
     disk_world_gen: u64,
     disk_index_rev: u64,
     disk_segments: Vec<DiskServerSegMeta>,
@@ -79,6 +83,9 @@ impl Default for ServerScrubJournal {
             cow_prev: CowGlobalPrev::default(),
             unloaded: UnloadedChunkJournal::default(),
             unloaded_saved_rev: 0,
+            pending_disk_unloaded: false,
+            pending_disk_unloaded_min_tick: None,
+            pending_disk_unloaded_max_tick: None,
             disk_world_gen: 0,
             disk_index_rev: 0,
             disk_segments: Vec::new(),
@@ -107,12 +114,32 @@ impl ServerScrubJournal {
             self.disk_segments.clear();
             return;
         }
+        let gen_changed = self.disk_world_gen != g;
         if self.next_seg_id <= max_id {
             self.next_seg_id = max_id.saturating_add(1);
         }
         self.disk_segments = segs;
         self.disk_world_gen = g;
         self.disk_index_rev = rev;
+        if gen_changed {
+            if !self.disk_segments.is_empty() && scrub_disk_has_server_unloaded() {
+                self.pending_disk_unloaded = true;
+                self.pending_disk_unloaded_min_tick =
+                    self.disk_segments.first().map(|s| s.min_tick);
+                self.pending_disk_unloaded_max_tick =
+                    self.disk_segments.last().map(|s| s.max_tick);
+            } else {
+                self.pending_disk_unloaded = false;
+                self.pending_disk_unloaded_min_tick = None;
+                self.pending_disk_unloaded_max_tick = None;
+            }
+            if let Some(last_disk) = self.disk_segments.last()
+                && self.last_recorded_tick.is_none_or(|t| t < last_disk.max_tick)
+            {
+                self.last_recorded_tick = Some(last_disk.max_tick);
+                self.force_new_keyframe_segment = true;
+            }
+        }
     }
 
     fn spill_segment_to_disk(&mut self, game: &Game<'_>, seg_idx: usize, force_overwrite: bool) {
@@ -717,9 +744,16 @@ impl ServerScrubJournal {
             if let Some(oldest) = self.segments.front() {
                 let keep_after = self.time_range().map(|(m, _)| m).unwrap_or(oldest.start_tick);
                 self.unloaded.evict_before(keep_after);
+                if self.pending_disk_unloaded {
+                    self.pending_disk_unloaded_min_tick = Some(
+                        self.pending_disk_unloaded_min_tick
+                            .map_or(keep_after, |m| m.max(keep_after)),
+                    );
+                }
             }
         }
         if spilled_on_evict && self.unloaded.dirty_rev != self.unloaded_saved_rev {
+            self.ensure_disk_unloaded_loaded(game);
             scrub_disk_save_server_unloaded(game, &self.unloaded);
             self.unloaded_saved_rev = self.unloaded.dirty_rev;
         }

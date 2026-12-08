@@ -149,6 +149,7 @@ pub fn start_scrub(game: &mut Game<'_>) {
 
     with_scrub_ring_mut(|r| {
         r.sync_disk_client_world(game);
+        r.poll_startup_disk_pools(game, true);
         r.hydrate_pending_particles_if_needed(game);
         r.flush_pending_deltas_for_scrub_start(game);
         if let Some(last) = r.disk_client_segs.last() {
@@ -202,8 +203,10 @@ pub fn start_scrub(game: &mut Game<'_>) {
 
     let anchor_snapshot = capture_anchor_client_state(game);
     with_scrub_ring_mut(|r| {
+        r.pending_disk_dim_snapshots.remove(&anchor_snapshot.dim);
         r.dim_snapshots
             .insert(anchor_snapshot.dim, anchor_snapshot.chunks.clone());
+        r.pools_dirty = true;
         r.dim_visuals
             .insert(anchor_snapshot.dim, anchor_snapshot.dim_visual.clone());
         r.dim_snapshot_ticks

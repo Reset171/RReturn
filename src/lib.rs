@@ -8,13 +8,10 @@ pub const MOD_ID: &str = "rreturn";
 pub const MOD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod api;
+pub mod vcs;
 
 pub fn is_valid_slot_name(name: &str) -> bool {
-    let len = name.len();
-    (1..=32).contains(&len)
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    vcs::is_valid_branch_name(name)
 }
 
 pub fn atomic_write_json(target_dir: &Path, filename: &str, content: &[u8]) -> std::io::Result<()> {

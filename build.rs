@@ -314,6 +314,7 @@ use horizon_world::{
     registry::BlockStateId,
 };
 use rreturn::api as rr_api;
+use rreturn::vcs as rr_vcs;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},

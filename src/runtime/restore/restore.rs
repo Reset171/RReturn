@@ -806,7 +806,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
         RollbackOrigin::ScrubSnapshot { .. } => "scrub",
     };
 
-    let active_chunks_arc = if plan.needs_selective_chunk_blocks() {
+    let active_chunks_arc = if plan.needs_selective_chunk_blocks() || !policy.blocks || !policy.biomes {
         Arc::new((&*game.world.chunks).clone())
     } else {
         snap.levels

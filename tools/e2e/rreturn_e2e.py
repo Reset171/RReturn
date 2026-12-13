@@ -49,6 +49,12 @@ from tools.e2e.tests.gameplay.test_slots import (
     test_157_slots_ui_management_and_screenshots,
 )
 from tools.e2e.tests.gameplay.test_policies import test_12_policy_selective_inventory
+from tools.e2e.tests.gameplay.test_mod_api import (
+    test_160_api_status_plan_slots_and_selective_blocks_and_be,
+    test_161_api_selective_entities_and_overrides,
+    test_162_api_selective_player_and_globals,
+    test_163_api_scrub_cli_and_scrub_only_rules,
+)
 from tools.e2e.tests.gameplay.test_containers import (
     test_14_chest_container_rollback,
     test_15_piston_redstone_machine,
@@ -416,6 +422,10 @@ def build_test_catalog():
         (157, "Test 157: Slots Tab UI Management and Screenshots", "slots", test_157_slots_ui_management_and_screenshots),
         (158, "Test 158: Scrub Instant Open Lazy Pools and Rebase", "scrubbing", test_158_scrub_instant_open_lazy_pools_and_rebase),
         (159, "Test 159: Scrub Compact Tail and Realtime Spillover", "scrubbing", test_159_scrub_compact_tail_and_realtime_spillover),
+        (160, "Test 160: Mod API Status, Plan, Slots, Blocks and BlockEntities", "mod_api", test_160_api_status_plan_slots_and_selective_blocks_and_be),
+        (161, "Test 161: Mod API Selective Entities and Rollback Overrides", "mod_api", test_161_api_selective_entities_and_overrides),
+        (162, "Test 162: Mod API Selective Player Merge and World Globals", "mod_api", test_162_api_selective_player_and_globals),
+        (163, "Test 163: Mod API Scrub CLI and Scrub-Only Rules", "mod_api", test_163_api_scrub_cli_and_scrub_only_rules),
     ]
 
 

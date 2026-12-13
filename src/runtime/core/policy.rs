@@ -130,7 +130,7 @@ impl RollbackPolicy {
     pub fn set_field(&mut self, key: &str, val: bool) -> bool {
         let norm = key.trim().to_ascii_lowercase().replace('.', "_");
         match norm.as_str() {
-            "blocks" => self.blocks = val,
+            "blocks" | "world_blocks" => self.blocks = val,
             "biomes" => self.biomes = val,
             "block_entities" => self.block_entities = val,
             "block_ticks" => self.block_ticks = val,

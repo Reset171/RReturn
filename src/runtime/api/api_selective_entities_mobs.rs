@@ -149,11 +149,16 @@ pub(super) fn api_apply_selective_mobs(
             }
             continue;
         }
+        let l_eff = if matches!(act, Some(rr_api::EntityAction::RestoreMissingOnly)) {
+            l.filter(|m| m.alive() && m.death_time == 0)
+        } else {
+            l
+        };
         let (choice, is_live_choice) = decide_generic(
             plan,
             dim_id,
             id,
-            l,
+            l_eff,
             s,
             lm,
             sm,

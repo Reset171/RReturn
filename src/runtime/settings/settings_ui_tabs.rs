@@ -97,7 +97,8 @@ pub fn draw_compact_slider_row<C: UiCanvas>(
     let minus_rect = [track_x - 19.0, plus_rect[1], 14.0, 14.0];
 
     let tmax = (minus_rect[0] - x - 20.0).max(40.0);
-    canvas.text(draw, &fit_text(canvas, draw, &tr(spec.label_key), tmax), [x + 12.0, y + 5.5], UI_TEXT_PRI, false);
+    let label_y = if spec.desc_key.is_empty() { y + (h - 8.0) * 0.5 } else { y + 5.5 };
+    canvas.text(draw, &fit_text(canvas, draw, &tr(spec.label_key), tmax), [x + 12.0, label_y], UI_TEXT_PRI, false);
     if !spec.desc_key.is_empty() {
         canvas.text(draw, &fit_text(canvas, draw, &tr(spec.desc_key), tmax), [x + 12.0, y + 18.0], UI_TEXT_MUTED, false);
     }
@@ -146,8 +147,9 @@ pub fn draw_compact_slider_cell<C: UiCanvas>(
     let val_x = plus_rect[0] - vw - 5.0;
     let minus_rect = [val_x - 18.0, y + 5.0, 13.0, 13.0];
     let tmax = (minus_rect[0] - x - 16.0).max(20.0);
+    let label_y = if spec.desc_key.is_empty() { y + (h - 8.0) * 0.5 } else { y + 7.5 };
 
-    canvas.text(draw, &fit_text(canvas, draw, &tr(spec.label_key), tmax), [x + 10.0, y + 7.5], UI_TEXT_PRI, false);
+    canvas.text(draw, &fit_text(canvas, draw, &tr(spec.label_key), tmax), [x + 10.0, label_y], UI_TEXT_PRI, false);
     draw_pill(canvas, draw, minus_rect, "-", if in_list && hit_in_rect(mx, my, minus_rect) { UI_PILL_HOV } else { UI_PILL_BG }, UI_TEXT_PRI);
     canvas.text(draw, &val_str, [val_x, y + 7.5], UI_BLUE, false);
     draw_pill(canvas, draw, plus_rect, "+", if in_list && hit_in_rect(mx, my, plus_rect) { UI_PILL_HOV } else { UI_PILL_BG }, UI_TEXT_PRI);

@@ -35,9 +35,10 @@ pub mod prelude {
         RuntimeStatusSnapshot, SaveReason, SaveRequestOptions, Scope, ScrubCancelContext,
         ScrubSeekContext, ScrubStartContext, StateProvider, TimelineInterceptor, TimelineMode,
         clear_rules, list_rules, preview_plan, register_interceptor, register_rule,
-        register_state_provider, request_rollback, request_save, request_scrub_cancel,
-        request_scrub_commit, request_scrub_seek, request_scrub_start, request_slot_copy,
-        request_slot_delete, runtime_status, set_rule_enabled, unregister_interceptor,
-        unregister_mod_rules, unregister_rule, unregister_state_provider,
+        register_state_provider, request_checkout, request_commit, request_rollback, request_save,
+        request_scrub_cancel, request_scrub_commit, request_scrub_seek, request_scrub_start,
+        request_slot_copy, request_slot_delete, request_switch_branch, runtime_status,
+        set_rule_enabled, unregister_interceptor, unregister_mod_rules, unregister_rule,
+        unregister_state_provider,
     };
 }

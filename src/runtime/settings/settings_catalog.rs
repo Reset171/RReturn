@@ -131,6 +131,7 @@ pub enum SliderUnit {
     Pct,
     TenthsX,
     SizeMB,
+    CountOrUnlim,
 }
 
 #[derive(Clone, Copy)]
@@ -234,6 +235,7 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_s("min_save_gap_sec", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.min_save_gap_sec", "rreturn.ui.opt.min_save_gap_sec.desc", 5, 120, 5, SliderUnit::Sec),
     opt_s("relax_time_sec", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.relax_time_sec", "rreturn.ui.opt.relax_time_sec.desc", 1, 30, 1, SliderUnit::Sec),
     opt_s("post_combat_save_pct", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.post_combat_save_pct", "rreturn.ui.opt.post_combat_save_pct.desc", 0, 100, 5, SliderUnit::Pct),
+    opt_s("autosave_max_commits", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.autosave_max_commits", "rreturn.ui.opt.autosave_max_commits.desc", 0, 50, 1, SliderUnit::CountOrUnlim),
     opt_s("tnt_rng_window_sec", UiTab::Rollback, UiGroup::RbDet, "rreturn.ui.opt.tnt_rng_window_sec", "rreturn.ui.opt.tnt_rng_window_sec.desc", 0, 10, 1, SliderUnit::SecOrOff),
     opt_s("rollback_cooldown_sec", UiTab::Players, UiGroup::RbAuto, "rreturn.ui.opt.rollback_cooldown_sec", "rreturn.ui.opt.rollback_cooldown_sec.desc", 0, 60, 1, SliderUnit::Sec),
     opt_b("blocks", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[0].1, POLICY_SPECS[0].2),
@@ -413,6 +415,7 @@ pub fn read_slider_setting(st: &RReturnState, id: &str) -> i32 {
         "min_save_gap_sec" => st.min_save_gap_sec,
         "relax_time_sec" => st.relax_time_sec,
         "post_combat_save_pct" => st.post_combat_save_pct,
+        "autosave_max_commits" => st.autosave_max_commits,
         "anchor_rotation_sec" => st.anchor.rotation_seconds,
         "rollback_cooldown_sec" => st.anchor.rollback_cooldown_seconds,
         "tnt_rng_window_sec" => st.tnt_rng_window_sec,
@@ -440,6 +443,7 @@ pub fn write_slider_setting(st: &mut RReturnState, id: &str, val: i32) {
         "min_save_gap_sec" => st.min_save_gap_sec = val.clamp(5, 120),
         "relax_time_sec" => st.relax_time_sec = val.clamp(1, 30),
         "post_combat_save_pct" => st.post_combat_save_pct = val.clamp(0, 100),
+        "autosave_max_commits" => st.autosave_max_commits = val.clamp(0, 50),
         "anchor_rotation_sec" => st.anchor.rotation_seconds = val.clamp(10, 900),
         "rollback_cooldown_sec" => {
             st.anchor.rollback_cooldown_seconds = val.clamp(0, 60);
@@ -476,6 +480,13 @@ pub fn format_slider_value(val: i32, unit: SliderUnit) -> String {
                 format!("{:.1} {}", val as f32 / 1024.0, tr("rreturn.ui.gb_unit"))
             } else {
                 format!("{} {}", val, tr("rreturn.ui.mb_unit"))
+            }
+        }
+        SliderUnit::CountOrUnlim => {
+            if val <= 0 {
+                tr("rreturn.ui.unlimited")
+            } else {
+                format!("{}", val)
             }
         }
     }

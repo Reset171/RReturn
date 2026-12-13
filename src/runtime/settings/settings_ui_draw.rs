@@ -28,6 +28,9 @@ pub const UI_SEARCH_BG: u32 = 0xFF191B23;
 pub const UI_BLUE: u32 = 0xFF3E8AFF;
 pub const UI_BLUE_SOFT: u32 = 0x2B3E8AFF;
 pub const UI_GREEN: u32 = 0xFF34C759;
+pub const UI_GREEN_SOFT: u32 = 0x2A34C759;
+pub const UI_AMBER: u32 = 0xFFFF9F0A;
+pub const UI_AMBER_SOFT: u32 = 0x2BFF9F0A;
 pub const UI_RED: u32 = 0xFFFF5C5C;
 pub const UI_RED_SOFT: u32 = 0x28FF5C5C;
 pub const UI_SWITCH_OFF: u32 = 0xFF424552;
@@ -46,12 +49,25 @@ pub enum AutoSaveScheduleMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiConfirmAction {
+    DeleteBranch(String),
+    DeleteCommit(String),
+    ResetBranch(String, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingSlotOp {
     Refresh,
-    Save(String),
-    Load(String),
-    Select(String),
-    Delete(String),
+    CommitHead(String),
+    CommitBranch(String, String),
+    CreateBranch(String, Option<String>),
+    SwitchBranch(String),
+    CheckoutCommit(Option<String>, String),
+    RenameBranch(String, String),
+    DeleteBranch(String),
+    DeleteCommit(String),
+    ResetBranch(String, String),
+    ExpandBranch(String),
 }
 
 #[derive(Clone)]
@@ -64,11 +80,19 @@ pub enum HitAction {
     RefreshSlots,
     FocusSlotInput,
     ClearSlotInput,
-    CreateSlotFromInput,
-    SaveSlot(String),
-    LoadSlot(String),
-    SelectSlot(String),
-    DeleteSlot(String),
+    CommitFromInput,
+    CreateBranchFromInput,
+    ApplyRenameFromInput,
+    CancelRename,
+    SwitchBranch(String),
+    CommitBranch(String),
+    ToggleBranchHistory(String),
+    StartRenameBranch(String),
+    DeleteBranch(String),
+    CheckoutCommit(Option<String>, String),
+    ForkBranchFromCommit(String),
+    ResetBranchToCommit(String, String),
+    DeleteCommit(String),
     ToggleBool(&'static str),
     SetAutoSaveMode(AutoSaveScheduleMode),
     SliderStep(&'static str, i32),
@@ -333,12 +357,18 @@ pub struct SettingsUiState {
     pub pending_save: bool,
     pub pending_scrub_sync: Option<bool>,
     pub slots: Vec<SlotUiEntry>,
+    pub head_state: rr_vcs::HeadState,
+    pub head_commit: Option<String>,
+    pub branches: Vec<rr_vcs::BranchInfo>,
+    pub expanded_branch: Option<String>,
+    pub expanded_commits: Vec<rr_vcs::CommitLogEntry>,
+    pub renaming_branch: Option<String>,
     pub slots_can_admin: bool,
     pub slots_can_save: bool,
     pub slots_loaded: bool,
     pub slot_input: String,
     pub slot_input_focused: bool,
-    pub slot_confirm_delete: Option<String>,
+    pub slot_confirm_action: Option<UiConfirmAction>,
     pub slot_feedback: Option<(String, bool)>,
     pub pending_slot_op: Option<PendingSlotOp>,
 }
@@ -371,12 +401,18 @@ impl Default for SettingsUiState {
             pending_save: false,
             pending_scrub_sync: None,
             slots: Vec::new(),
+            head_state: rr_vcs::HeadState::default(),
+            head_commit: None,
+            branches: Vec::new(),
+            expanded_branch: None,
+            expanded_commits: Vec::new(),
+            renaming_branch: None,
             slots_can_admin: true,
             slots_can_save: true,
             slots_loaded: false,
             slot_input: String::new(),
             slot_input_focused: false,
-            slot_confirm_delete: None,
+            slot_confirm_action: None,
             slot_feedback: None,
             pending_slot_op: None,
         }

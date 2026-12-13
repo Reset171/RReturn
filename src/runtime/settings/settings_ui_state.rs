@@ -11,7 +11,7 @@ use super::settings_catalog::{
 use super::settings_ui_draw::*;
 use super::settings_ui_icons::{draw_ui_icon, draw_ui_icon_sized, UiIcon};
 use super::settings_ui_players::{collect_listed_uuids, draw_players_tab};
-use super::settings_ui_slots::{flush_slot_ui_ops, refresh_slots_from_server};
+use super::settings_ui_branch_ops::{flush_slot_ui_ops, refresh_slots_from_server};
 use super::settings_ui_tabs::{draw_grouped_tab, draw_search_tab, draw_system_tab};
 use super::types::*;
 use super::ui::{load_global_settings, save_current_settings, save_global_settings, sync_scrub_runtime};
@@ -61,7 +61,8 @@ pub fn open_global_settings_modal() {
         ui.search_query.clear();
         ui.search_focused = false;
         ui.slot_input_focused = false;
-        ui.slot_confirm_delete = None;
+        ui.slot_confirm_action = None;
+        ui.renaming_branch = None;
         ui.slot_feedback = None;
         ui.pending_slot_op = None;
         ui.scroll_y = 0.0;
@@ -84,7 +85,8 @@ pub fn close_global_settings_modal() {
         ui.search_query.clear();
         ui.search_focused = false;
         ui.slot_input_focused = false;
-        ui.slot_confirm_delete = None;
+        ui.slot_confirm_action = None;
+        ui.renaming_branch = None;
         ui.pending_slot_op = None;
         ui.dragging_slider = None;
         ui.dragging_scroll = None;
@@ -126,7 +128,8 @@ pub fn request_open_settings_tab(game: &mut Game<'_>, tab: Option<UiTab>) {
         ui.target_scroll_y = 0.0;
         ui.search_focused = false;
         ui.slot_input_focused = false;
-        ui.slot_confirm_delete = None;
+        ui.slot_confirm_action = None;
+        ui.renaming_branch = None;
         ui.slot_feedback = None;
         ui.slots_loaded = false;
         ui.pending_slot_op = None;
@@ -176,27 +179,108 @@ pub fn settings_ui_bounds_json() -> String {
                 })
             })
             .collect();
-        serde_json::json!({
-            "mode": mode_name,
-            "global_open": ui.global_modal_open,
-            "window": ui.window_bounds,
-            "active_tab": tab_name,
-            "header_sub": ui.header_sub,
-            "scroll_y": ui.scroll_y,
-            "target_scroll_y": ui.target_scroll_y,
-            "max_scroll_y": ui.max_scroll_y,
-            "selected_player": ui.selected_player.map(|u| format!("{:032x}", u)),
-            "player_scope_scrub": ui.player_scope_scrub,
-            "player_heads": snapshot_player_head_skins(),
-            "hotkeys": ui.bound_hotkeys,
-            "slot_input": ui.slot_input,
-            "slot_input_focused": ui.slot_input_focused,
-            "slots_can_admin": ui.slots_can_admin,
-            "slots_can_save": ui.slots_can_save,
-            "slots": slots_json,
-            "controls": controls,
-        })
-        .to_string()
+        let branches_json: Vec<serde_json::Value> = ui
+            .branches
+            .iter()
+            .map(|b| {
+                serde_json::json!({
+                    "name": b.name,
+                    "tip_commit": b.tip_commit,
+                    "commit_count": b.commit_count,
+                    "is_active": b.is_active,
+                    "is_autosave": b.is_autosave,
+                    "last_message": b.last_message,
+                    "last_kind": b.last_kind.map(rr_vcs::CommitKind::as_str),
+                    "game_time": b.game_time,
+                    "saved_at_unix": b.saved_at_unix,
+                    "guests_count": b.guests_count,
+                })
+            })
+            .collect();
+        let commits_json: Vec<serde_json::Value> = ui
+            .expanded_commits
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "id": c.id,
+                    "short_id": c.short_id,
+                    "parent": c.parent,
+                    "message": c.message,
+                    "kind": c.kind.as_str(),
+                    "game_time": c.game_time,
+                    "saved_at_unix": c.saved_at_unix,
+                    "guests_count": c.guests_count,
+                    "is_head": c.is_head,
+                    "branches_here": c.branches_here,
+                })
+            })
+            .collect();
+        let mut out = serde_json::Map::new();
+        out.insert("mode".to_owned(), serde_json::Value::String(mode_name.to_owned()));
+        out.insert("global_open".to_owned(), serde_json::Value::Bool(ui.global_modal_open));
+        out.insert("window".to_owned(), serde_json::json!(ui.window_bounds));
+        out.insert("active_tab".to_owned(), serde_json::Value::String(tab_name.to_owned()));
+        out.insert("header_sub".to_owned(), serde_json::Value::String(ui.header_sub.clone()));
+        out.insert("scroll_y".to_owned(), serde_json::json!(ui.scroll_y));
+        out.insert("target_scroll_y".to_owned(), serde_json::json!(ui.target_scroll_y));
+        out.insert("max_scroll_y".to_owned(), serde_json::json!(ui.max_scroll_y));
+        out.insert(
+            "selected_player".to_owned(),
+            serde_json::json!(ui.selected_player.map(|u| format!("{:032x}", u))),
+        );
+        out.insert("player_scope_scrub".to_owned(), serde_json::Value::Bool(ui.player_scope_scrub));
+        out.insert("player_heads".to_owned(), serde_json::json!(snapshot_player_head_skins()));
+        out.insert("hotkeys".to_owned(), serde_json::json!(ui.bound_hotkeys));
+        out.insert("slot_input".to_owned(), serde_json::Value::String(ui.slot_input.clone()));
+        out.insert("slot_input_focused".to_owned(), serde_json::Value::Bool(ui.slot_input_focused));
+        out.insert("slots_can_admin".to_owned(), serde_json::Value::Bool(ui.slots_can_admin));
+        out.insert("slots_can_save".to_owned(), serde_json::Value::Bool(ui.slots_can_save));
+        out.insert("slots".to_owned(), serde_json::Value::Array(slots_json));
+        out.insert(
+            "head_state".to_owned(),
+            serde_json::Value::String(
+                match &ui.head_state {
+                    rr_vcs::HeadState::Branch { .. } => "branch",
+                    rr_vcs::HeadState::Detached { .. } => "detached",
+                    rr_vcs::HeadState::None => "none",
+                }
+                .to_owned(),
+            ),
+        );
+        out.insert(
+            "current_branch".to_owned(),
+            ui.head_state
+                .branch_name()
+                .map_or(serde_json::Value::Null, |s| serde_json::Value::String(s.to_owned())),
+        );
+        out.insert(
+            "head_commit".to_owned(),
+            ui.head_commit
+                .clone()
+                .map_or(serde_json::Value::Null, serde_json::Value::String),
+        );
+        out.insert(
+            "detached_commit".to_owned(),
+            ui.head_state
+                .detached_commit()
+                .map_or(serde_json::Value::Null, |s| serde_json::Value::String(s.to_owned())),
+        );
+        out.insert("branches".to_owned(), serde_json::Value::Array(branches_json));
+        out.insert(
+            "expanded_branch".to_owned(),
+            ui.expanded_branch
+                .clone()
+                .map_or(serde_json::Value::Null, serde_json::Value::String),
+        );
+        out.insert("expanded_commits".to_owned(), serde_json::Value::Array(commits_json));
+        out.insert(
+            "renaming_branch".to_owned(),
+            ui.renaming_branch
+                .clone()
+                .map_or(serde_json::Value::Null, serde_json::Value::String),
+        );
+        out.insert("controls".to_owned(), serde_json::Value::Object(controls));
+        serde_json::Value::Object(out).to_string()
     })
 }
 

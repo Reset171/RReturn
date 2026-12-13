@@ -25,7 +25,23 @@ fn status_to_json(status: &rr_api::RuntimeStatusSnapshot, ext_policy: &BTreeMapJ
     m.insert("day_time".to_owned(), serde_json::Value::from(status.day_time));
     m.insert("active_dim".to_owned(), serde_json::Value::String(status.active_dim.clone()));
     m.insert("current_slot".to_owned(), serde_json::Value::String(status.current_slot.clone()));
+    m.insert("head_state".to_owned(), serde_json::Value::String(status.head_state.clone()));
+    m.insert(
+        "current_branch".to_owned(),
+        status
+            .current_branch
+            .clone()
+            .map_or(serde_json::Value::Null, serde_json::Value::String),
+    );
+    m.insert(
+        "head_commit".to_owned(),
+        status
+            .head_commit
+            .clone()
+            .map_or(serde_json::Value::Null, serde_json::Value::String),
+    );
     m.insert("has_checkpoint".to_owned(), serde_json::Value::Bool(status.has_checkpoint));
+    m.insert("has_autosave".to_owned(), serde_json::Value::Bool(status.has_autosave));
     m.insert(
         "memory_slots".to_owned(),
         serde_json::Value::Array(

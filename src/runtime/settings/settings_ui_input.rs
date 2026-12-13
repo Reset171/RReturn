@@ -12,7 +12,10 @@ use super::settings_catalog::{
 use super::settings_ui_draw::*;
 use super::settings_ui_icons::{draw_ui_icon, draw_ui_icon_sized, UiIcon};
 use super::settings_ui_players::{collect_listed_uuids, draw_players_tab};
-use super::settings_ui_slots::queue_create_slot_from_input;
+use super::settings_ui_branch_ops::{
+    queue_apply_rename_from_input, queue_commit_from_input, queue_create_branch_from_input,
+    queue_fork_from_commit,
+};
 use super::settings_ui_tabs::{draw_grouped_tab, draw_search_tab, draw_system_tab};
 use super::types::*;
 use super::ui::{load_global_settings, save_current_settings, save_global_settings, sync_scrub_runtime};
@@ -33,8 +36,15 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
         ui.search_focused = false;
         ui.slot_input_focused = false;
         let found = ui.hit_regions.iter().rev().find(|r| hit_in_rect(mx, my, r.rect)).map(|r| r.action.clone());
-        if !matches!(found, Some(HitAction::DeleteSlot(_))) {
-            ui.slot_confirm_delete = None;
+        if !matches!(
+            found,
+            Some(
+                HitAction::DeleteBranch(_)
+                    | HitAction::DeleteCommit(_)
+                    | HitAction::ResetBranchToCommit(_, _)
+            )
+        ) {
+            ui.slot_confirm_action = None;
         }
         (ui.mode, found, ui.window_bounds)
     });
@@ -84,7 +94,7 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
             ui.search_query.clear();
             ui.search_focused = false;
             ui.slot_input_focused = false;
-            ui.slot_confirm_delete = None;
+            ui.slot_confirm_action = None;
             ui.scroll_y = 0.0;
             ui.target_scroll_y = 0.0;
             ui.pending_jump_section = None;
@@ -131,39 +141,111 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
             ui.slot_input_focused = true;
             ui.slot_feedback = None;
         }),
-        HitAction::CreateSlotFromInput => with_ui_state_cell(|cell| {
-            queue_create_slot_from_input(&mut cell.borrow_mut());
+        HitAction::CommitFromInput => with_ui_state_cell(|cell| {
+            queue_commit_from_input(&mut cell.borrow_mut());
         }),
-        HitAction::SaveSlot(name) => with_ui_state_cell(|cell| {
+        HitAction::CreateBranchFromInput => with_ui_state_cell(|cell| {
+            queue_create_branch_from_input(&mut cell.borrow_mut());
+        }),
+        HitAction::ApplyRenameFromInput => with_ui_state_cell(|cell| {
+            queue_apply_rename_from_input(&mut cell.borrow_mut());
+        }),
+        HitAction::CancelRename => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.renaming_branch = None;
+            ui.slot_input.clear();
+            ui.slot_input_focused = false;
+            ui.slot_feedback = None;
+        }),
+        HitAction::SwitchBranch(name) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            let empty_branch = ui
+                .branches
+                .iter()
+                .find(|b| b.name == name)
+                .is_some_and(|b| b.tip_commit.is_none());
+            if !ui.slots_can_admin && !empty_branch {
+                ui.slot_feedback = Some((tr("command.rreturn.no_permission"), true));
+            } else {
+                ui.pending_slot_op = Some(PendingSlotOp::SwitchBranch(name));
+            }
+        }),
+        HitAction::CommitBranch(name) => with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
             if !ui.slots_can_save {
                 ui.slot_feedback = Some((tr("command.rreturn.no_permission"), true));
             } else {
-                ui.pending_slot_op = Some(PendingSlotOp::Save(name));
+                let msg = ui.slot_input.trim().to_owned();
+                ui.pending_slot_op = Some(PendingSlotOp::CommitBranch(name, msg));
             }
         }),
-        HitAction::LoadSlot(name) => with_ui_state_cell(|cell| {
+        HitAction::ToggleBranchHistory(name) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.slot_confirm_action = None;
+            if ui.expanded_branch.as_deref() == Some(name.as_str()) {
+                ui.expanded_branch = None;
+                ui.expanded_commits.clear();
+            } else {
+                ui.expanded_branch = Some(name.clone());
+                ui.pending_slot_op = Some(PendingSlotOp::ExpandBranch(name));
+            }
+        }),
+        HitAction::StartRenameBranch(name) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.slot_confirm_action = None;
+            ui.renaming_branch = Some(name.clone());
+            ui.slot_input = name;
+            ui.slot_input_focused = true;
+            ui.search_focused = false;
+            ui.slot_feedback = None;
+        }),
+        HitAction::DeleteBranch(name) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            if !ui.slots_can_admin {
+                ui.slot_feedback = Some((tr("command.rreturn.no_permission"), true));
+            } else if matches!(&ui.slot_confirm_action, Some(UiConfirmAction::DeleteBranch(b)) if b == &name)
+            {
+                ui.slot_confirm_action = None;
+                ui.pending_slot_op = Some(PendingSlotOp::DeleteBranch(name));
+            } else {
+                ui.slot_confirm_action = Some(UiConfirmAction::DeleteBranch(name));
+            }
+        }),
+        HitAction::CheckoutCommit(branch_hint, cid) => with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
             if !ui.slots_can_admin {
                 ui.slot_feedback = Some((tr("command.rreturn.no_permission"), true));
             } else {
-                ui.pending_slot_op = Some(PendingSlotOp::Load(name));
+                ui.pending_slot_op = Some(PendingSlotOp::CheckoutCommit(branch_hint, cid));
             }
         }),
-        HitAction::SelectSlot(name) => with_ui_state_cell(|cell| {
-            cell.borrow_mut().pending_slot_op = Some(PendingSlotOp::Select(name));
+        HitAction::ForkBranchFromCommit(cid) => with_ui_state_cell(|cell| {
+            queue_fork_from_commit(&mut cell.borrow_mut(), cid);
         }),
-        HitAction::DeleteSlot(name) => with_ui_state_cell(|cell| {
+        HitAction::ResetBranchToCommit(branch, cid) => with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
-            if name == "default" {
-                ui.slot_feedback = Some((tr("rreturn.ui.slots.cannot_delete_default"), true));
-            } else if !ui.slots_can_admin {
+            if !ui.slots_can_admin {
                 ui.slot_feedback = Some((tr("command.rreturn.no_permission"), true));
-            } else if ui.slot_confirm_delete.as_deref() == Some(name.as_str()) {
-                ui.slot_confirm_delete = None;
-                ui.pending_slot_op = Some(PendingSlotOp::Delete(name));
+            } else if matches!(
+                &ui.slot_confirm_action,
+                Some(UiConfirmAction::ResetBranch(b, c)) if b == &branch && c == &cid
+            ) {
+                ui.slot_confirm_action = None;
+                ui.pending_slot_op = Some(PendingSlotOp::ResetBranch(branch, cid));
             } else {
-                ui.slot_confirm_delete = Some(name);
+                ui.slot_confirm_action = Some(UiConfirmAction::ResetBranch(branch, cid));
+            }
+        }),
+        HitAction::DeleteCommit(cid) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            if !ui.slots_can_admin {
+                ui.slot_feedback = Some((tr("command.rreturn.no_permission"), true));
+            } else if matches!(&ui.slot_confirm_action, Some(UiConfirmAction::DeleteCommit(c)) if c == &cid)
+            {
+                ui.slot_confirm_action = None;
+                ui.pending_slot_op = Some(PendingSlotOp::DeleteCommit(cid));
+            } else {
+                ui.slot_confirm_action = Some(UiConfirmAction::DeleteCommit(cid));
             }
         }),
         HitAction::SetAutoSaveMode(sched_mode) => {
@@ -308,13 +390,14 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
         }
         HitAction::ResetDefaults => {
             with_mode_state_mut(mode, |st| {
-                let slot = st.current_slot.clone();
-                let has_cp = st.has_checkpoint;
+                let head_state = st.head_state.clone();
+                let head_commit = st.head_commit.clone();
+                let has_auto = st.has_autosave;
                 let last_save = st.last_save_tick;
                 let players = st.online_players.clone();
                 *st = RReturnState::default();
-                st.current_slot = slot;
-                st.has_checkpoint = has_cp;
+                st.sync_head(head_state, head_commit);
+                st.has_autosave = has_auto;
                 st.last_save_tick = last_save;
                 st.online_players = players;
                 if mode == SettingsUiMode::World {
@@ -371,8 +454,13 @@ pub fn handle_settings_key_core(
     if key == "key.keyboard.escape" {
         let cleared = with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
-            ui.slot_confirm_delete = None;
-            if ui.slot_input_focused && !ui.slot_input.is_empty() {
+            ui.slot_confirm_action = None;
+            if ui.renaming_branch.is_some() {
+                ui.renaming_branch = None;
+                ui.slot_input.clear();
+                ui.slot_input_focused = false;
+                true
+            } else if ui.slot_input_focused && !ui.slot_input.is_empty() {
                 ui.slot_input.clear();
                 true
             } else if ui.slot_input_focused {
@@ -414,7 +502,14 @@ pub fn handle_settings_key_core(
                 ui.slot_feedback = None;
             });
         } else if key == "key.keyboard.enter" || key == "key.keyboard.keypad_enter" {
-            with_ui_state_cell(|cell| queue_create_slot_from_input(&mut cell.borrow_mut()));
+            with_ui_state_cell(|cell| {
+                let mut ui = cell.borrow_mut();
+                if ui.renaming_branch.is_some() {
+                    queue_apply_rename_from_input(&mut ui);
+                } else {
+                    queue_commit_from_input(&mut ui);
+                }
+            });
         }
         return true;
     }
@@ -473,7 +568,8 @@ pub fn handle_settings_char_core(ch: char, modifiers: u32) {
     with_ui_state_cell(|cell| {
         let mut ui = cell.borrow_mut();
         if ui.slot_input_focused {
-            if ui.slot_input.chars().count() < 32 {
+            let limit = if ui.renaming_branch.is_some() { 32 } else { 80 };
+            if ui.slot_input.chars().count() < limit {
                 ui.slot_input.push(ch);
                 ui.slot_feedback = None;
             }

@@ -68,6 +68,24 @@ pub enum PendingServerAction {
         to: String,
         on_done: Option<ActionCompletion>,
     },
+    Commit {
+        request_id: u64,
+        branch: Option<String>,
+        message: String,
+        queue_disk: bool,
+        on_done: Option<ActionCompletion>,
+    },
+    SwitchBranch {
+        request_id: u64,
+        branch: String,
+        create: bool,
+        on_done: Option<ActionCompletion>,
+    },
+    CheckoutRevision {
+        request_id: u64,
+        revision: String,
+        on_done: Option<ActionCompletion>,
+    },
 }
 
 pub enum PendingClientAction {
@@ -448,6 +466,63 @@ pub fn request_slot_copy(
             request_id,
             from: from.into(),
             to: to.into(),
+            on_done,
+        });
+        sync_fast_flags(&st);
+    }
+    request_id
+}
+
+/// Queue a commit on `branch` (or current HEAD when `branch` is `None`).
+pub fn request_commit(
+    branch: Option<impl Into<String>>,
+    message: impl Into<String>,
+    queue_disk: bool,
+    on_done: Option<ActionCompletion>,
+) -> u64 {
+    let request_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut st) = hub().lock() {
+        st.server_actions.push(PendingServerAction::Commit {
+            request_id,
+            branch: branch.map(Into::into),
+            message: message.into(),
+            queue_disk,
+            on_done,
+        });
+        sync_fast_flags(&st);
+    }
+    request_id
+}
+
+/// Queue switching to an existing branch (with rollback) or creating+switching (`create = true`, no rollback).
+pub fn request_switch_branch(
+    branch: impl Into<String>,
+    create: bool,
+    on_done: Option<ActionCompletion>,
+) -> u64 {
+    let request_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut st) = hub().lock() {
+        st.server_actions.push(PendingServerAction::SwitchBranch {
+            request_id,
+            branch: branch.into(),
+            create,
+            on_done,
+        });
+        sync_fast_flags(&st);
+    }
+    request_id
+}
+
+/// Queue checking out a branch, `HEAD~N` revision, or commit ID (and rolling back).
+pub fn request_checkout(
+    revision: impl Into<String>,
+    on_done: Option<ActionCompletion>,
+) -> u64 {
+    let request_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut st) = hub().lock() {
+        st.server_actions.push(PendingServerAction::CheckoutRevision {
+            request_id,
+            revision: revision.into(),
             on_done,
         });
         sync_fast_flags(&st);

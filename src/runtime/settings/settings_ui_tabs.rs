@@ -226,7 +226,7 @@ fn draw_autosave_card<C: UiCanvas>(
             AutoSaveScheduleMode::Random => if grid { 38.0 } else { 68.0 },
             AutoSaveScheduleMode::Adaptive => if grid { 76.0 } else { 136.0 },
         };
-        sched_h + sliders_h
+        sched_h + sliders_h + 34.0
     };
     let total_h = 93.0 + mode_rows_h;
     let visible = y + total_h >= list_bounds[1] - 4.0 && y <= list_bounds[1] + list_bounds[3] + 4.0;
@@ -313,20 +313,26 @@ fn draw_autosave_card<C: UiCanvas>(
         }
     };
 
-    match mode {
+    let next_y = match mode {
         AutoSaveScheduleMode::Fixed => {
             if let Some(sp) = find_slider_spec("fixed_interval_sec") {
                 canvas.fill(draw, [x + 12.0, y, w - 24.0, 1.0], UI_DIVIDER);
                 draw_compact_slider_row(canvas, draw, ui_mode, sp, [x, y, w, 34.0], list_bounds, mouse, regions);
             }
+            y + 34.0
         }
         AutoSaveScheduleMode::Random => {
-            let _ = draw_pair_or_rows("random_min_sec", "random_max_sec", y, regions);
+            y + draw_pair_or_rows("random_min_sec", "random_max_sec", y, regions)
         }
         AutoSaveScheduleMode::Adaptive => {
             let h1 = draw_pair_or_rows("adaptive_interval_sec", "min_save_gap_sec", y, regions);
-            let _ = draw_pair_or_rows("relax_time_sec", "post_combat_save_pct", y + h1, regions);
+            let h2 = draw_pair_or_rows("relax_time_sec", "post_combat_save_pct", y + h1, regions);
+            y + h1 + h2
         }
+    };
+    if let Some(sp) = find_slider_spec("autosave_max_commits") {
+        canvas.fill(draw, [x + 12.0, next_y, w - 24.0, 1.0], UI_DIVIDER);
+        draw_compact_slider_row(canvas, draw, ui_mode, sp, [x, next_y, w, 34.0], list_bounds, mouse, regions);
     }
     total_h
 }

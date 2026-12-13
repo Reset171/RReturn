@@ -5,8 +5,10 @@ use super::api_bridge::{
     queue_client_rollback_sync,
 };
 use super::api_eval::{ApiExecutionPlan, ApiExtendedPolicy};
-use super::capture_timeline::create_slot_checkpoint_on_server_opts;
-use super::commands_vcs::delete_slot_on_server;
+use super::capture_timeline::{
+    create_commit_on_server_opts, create_slot_checkpoint_on_server_opts,
+};
+use super::commands_vcs::{delete_slot_on_server, sync_head_state_from_disk};
 use super::disk_persist::{
     discard_or_wait_slot_disk_persist, dispatch_pending_disk_persists,
     flush_and_wait_disk_persists,
@@ -100,16 +102,33 @@ pub fn api_build_runtime_status(
     game: &Game<'_>,
     is_server: bool,
 ) -> rr_api::RuntimeStatusSnapshot {
-    let (current_slot, has_checkpoint, scrub_enabled, last_rb_ms, last_save_ms) =
-        with_state(|st| {
-            (
-                st.current_slot.clone(),
-                st.has_checkpoint,
-                st.scrub_enabled,
-                st.last_benchmark.as_ref().map(|b| b.total_ms),
-                st.last_save_benchmark.as_ref().map(|b| b.total_ms),
-            )
-        });
+    let (
+        current_slot,
+        head_state_enum,
+        head_commit,
+        has_checkpoint,
+        has_autosave,
+        scrub_enabled,
+        last_rb_ms,
+        last_save_ms,
+    ) = with_state(|st| {
+        (
+            st.active_ref_label(),
+            st.head_state.clone(),
+            st.head_commit.clone(),
+            st.has_checkpoint,
+            st.has_autosave,
+            st.scrub_enabled,
+            st.last_benchmark.as_ref().map(|b| b.total_ms),
+            st.last_save_benchmark.as_ref().map(|b| b.total_ms),
+        )
+    });
+    let head_state = match &head_state_enum {
+        rr_vcs::HeadState::Branch { .. } => "branch".to_owned(),
+        rr_vcs::HeadState::Detached { .. } => "detached".to_owned(),
+        rr_vcs::HeadState::None => "none".to_owned(),
+    };
+    let current_branch = head_state_enum.branch_name().map(str::to_owned);
     let scrub_range = if is_server {
         server_scrub_time_range()
     } else {
@@ -134,7 +153,11 @@ pub fn api_build_runtime_status(
         day_time: game.world.day_time,
         active_dim: game.dim.id().to_owned(),
         current_slot,
+        head_state,
+        current_branch,
+        head_commit,
         has_checkpoint,
+        has_autosave,
         memory_slots: mem_slots,
         scrub_enabled,
         is_scrubbing: is_scrubbing_now,
@@ -285,6 +308,114 @@ pub fn api_process_pending_server_actions(game: &mut Game<'_>) {
                         ok,
                         message,
                         target_tick: None,
+                    });
+                }
+            }
+            rr_api::PendingServerAction::Commit {
+                request_id,
+                branch,
+                message,
+                queue_disk,
+                on_done,
+            } => {
+                let _guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Api {
+                    caller_mod: "api".to_owned(),
+                    tag: "commit".to_owned(),
+                });
+                let cid = create_commit_on_server_opts(
+                    game,
+                    None,
+                    branch.as_deref(),
+                    rr_vcs::CommitKind::Api,
+                    &message,
+                    queue_disk,
+                    None,
+                );
+                let ok = cid.is_some();
+                if ok && queue_disk {
+                    dispatch_pending_disk_persists(game);
+                }
+                if let Some(cb) = on_done {
+                    cb(rr_api::ActionOutcome {
+                        request_id,
+                        ok,
+                        message: cid
+                            .as_deref()
+                            .map(|c| format!("Committed #{}.", rr_vcs::short_commit_id(c)))
+                            .unwrap_or_else(|| "Failed to create commit.".to_owned()),
+                        target_tick: ok.then_some(game.world.game_time),
+                    });
+                }
+            }
+            rr_api::PendingServerAction::SwitchBranch {
+                request_id,
+                branch,
+                create,
+                on_done,
+            } => {
+                let (ok, message, target_tick) = if create {
+                    match rr_vcs::create_branch(&game.world_root, &branch, None, true, false) {
+                        Ok(_) => {
+                            sync_head_state_from_disk(&game.world_root);
+                            (true, format!("Switched to new branch '{branch}'."), Some(game.world.game_time))
+                        }
+                        Err(e) => (false, e, None),
+                    }
+                } else {
+                    let epoch_before = get_rollback_epoch();
+                    match checkout_and_rollback_on_server(game, &branch, Some(&branch), true) {
+                        Ok((_, cid)) => {
+                            if get_rollback_epoch() != epoch_before && !game.native_window() {
+                                let hint: ClientPolicyHint = publish_client_hint_from_last()
+                                    .unwrap_or_else(|| current_client_policy_hint(game, false));
+                                queue_client_rollback_sync(&cid, hint);
+                            }
+                            (
+                                true,
+                                format!("Switched to branch '{branch}' (#{}).", rr_vcs::short_commit_id(&cid)),
+                                Some(game.world.game_time),
+                            )
+                        }
+                        Err(e) => (false, e, None),
+                    }
+                };
+                if let Some(cb) = on_done {
+                    cb(rr_api::ActionOutcome {
+                        request_id,
+                        ok,
+                        message,
+                        target_tick,
+                    });
+                }
+            }
+            rr_api::PendingServerAction::CheckoutRevision {
+                request_id,
+                revision,
+                on_done,
+            } => {
+                let epoch_before = get_rollback_epoch();
+                let (ok, message, target_tick) =
+                    match checkout_and_rollback_on_server(game, &revision, None, true) {
+                        Ok((_, cid)) => {
+                            if get_rollback_epoch() != epoch_before && !game.native_window() {
+                                let hint: ClientPolicyHint = publish_client_hint_from_last()
+                                    .unwrap_or_else(|| current_client_policy_hint(game, false));
+                                queue_client_rollback_sync(&cid, hint);
+                            }
+                            (
+                                true,
+                                format!("Checked out #{}.", rr_vcs::short_commit_id(&cid)),
+                                Some(game.world.game_time),
+                            )
+                        }
+                        Err(e) => (false, e, None),
+                    };
+                if let Some(cb) = on_done {
+                    cb(rr_api::ActionOutcome {
+                        request_id,
+                        ok,
+                        message,
+                        target_tick,
                     });
                 }
             }

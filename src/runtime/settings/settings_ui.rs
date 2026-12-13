@@ -11,7 +11,7 @@ use super::settings_catalog::{
 use super::settings_ui_draw::*;
 use super::settings_ui_icons::{draw_ui_icon, draw_ui_icon_sized, UiIcon};
 use super::settings_ui_players::{collect_listed_uuids, draw_players_tab};
-use super::settings_ui_slots::draw_slots_tab;
+use super::settings_ui_branches::draw_slots_tab;
 use super::settings_ui_tabs::{draw_grouped_tab, draw_search_tab, draw_system_tab};
 use super::types::*;
 use super::ui::{load_global_settings, save_current_settings, save_global_settings, sync_scrub_runtime};
@@ -95,7 +95,7 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
                 st.online_players.len().max(st.player_overrides.len()),
             )
         });
-        let sl_c = ui.slots.iter().filter(|s| s.exists).count();
+        let sl_c = ui.branches.len().max(ui.slots.iter().filter(|s| s.exists).count());
         (
             m,
             rb_c,

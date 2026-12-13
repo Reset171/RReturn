@@ -806,11 +806,14 @@ pub fn apply_timeline_snapshot_on_server_opts(
         RollbackOrigin::ScrubSnapshot { .. } => "scrub",
     };
 
-    let active_chunks_arc = snap
-        .levels
-        .get(&game.dim)
-        .map(|l| Arc::clone(&l.chunks))
-        .unwrap_or_else(|| Arc::new((&*game.world.chunks).clone()));
+    let active_chunks_arc = if plan.needs_selective_chunk_blocks() {
+        Arc::new((&*game.world.chunks).clone())
+    } else {
+        snap.levels
+            .get(&game.dim)
+            .map(|l| Arc::clone(&l.chunks))
+            .unwrap_or_else(|| Arc::new((&*game.world.chunks).clone()))
+    };
     let (changed_hint, removed_hint, chunks_changed, sections_changed) = match active_diff {
         Some(diff) => {
             let cc = diff.changed_chunks.len();

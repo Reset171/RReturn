@@ -43,6 +43,19 @@ pub fn restore_level_be_and_ticks(
     let full_rescan = chunks.full_rescan;
     let scrub_dirty_chunks = &mut chunks.scrub_dirty_chunks;
     let t_containers = std::time::Instant::now();
+    let need_selective_be = with_active_api_plan(|p| {
+        p.is_some_and(|plan| {
+            plan.has_block_entities
+                || plan.has_blocks
+                || plan.has_attachments
+                || !plan.ext_policy.be_attachments
+        })
+    });
+    let live_be_backup = if need_selective_be {
+        Some(api_capture_live_be_state(game))
+    } else {
+        None
+    };
     if policy.block_entities {
         let both_bes_empty = !is_scrub
             && game.world.block_entities.is_empty()
@@ -130,6 +143,23 @@ pub fn restore_level_be_and_ticks(
         }
         bench_accum(Phase::ChunkBeLoad, t_containers);
     }
+    if let Some((ref live_bes, ref live_be_att)) = live_be_backup {
+        let dim_str = game.dim.id().to_owned();
+        with_active_api_plan(|p| {
+            if let Some(plan) = p {
+                api_apply_selective_block_entities(
+                    game,
+                    &dim_str,
+                    snap,
+                    live_bes,
+                    live_be_att,
+                    plan,
+                    is_scrub,
+                    scrub_dirty_chunks,
+                );
+            }
+        });
+    }
     let containers_ms = (std::time::Instant::now() - t_containers).as_secs_f64() * 1000.0;
     let t_entities = std::time::Instant::now();
 
@@ -146,6 +176,10 @@ pub fn restore_level_be_and_ticks(
     }
 
     let t_ticks = std::time::Instant::now();
+    let selective_live_ticks = with_active_api_plan(|p| {
+        p.filter(|plan| plan.has_block_tick_rules())
+            .map(|plan| api_capture_live_chunk_ticks(game, game.dim.id(), plan))
+    });
     if policy.block_ticks || policy.fluid_ticks {
         if !is_scrub && !full_rescan && policy.block_ticks && policy.fluid_ticks {
             for &(cx, cz) in removed_chunks {
@@ -286,6 +320,21 @@ pub fn restore_level_be_and_ticks(
         } else {
             game.block_ticks.retain_block_events(|_| false);
         }
+    }
+    if let Some(ref live_ticks) = selective_live_ticks {
+        let dim_str = game.dim.id().to_owned();
+        with_active_api_plan(|p| {
+            if let Some(plan) = p {
+                api_apply_selective_chunk_ticks(
+                    game,
+                    &dim_str,
+                    live_ticks,
+                    plan,
+                    is_scrub,
+                    scrub_dirty_chunks,
+                );
+            }
+        });
     }
     bench_accum(Phase::BlockTicks, t_ticks);
 

@@ -260,7 +260,10 @@ pub fn restore_players_on_rollback(
             host.waypoint_dead.clear();
             host.idle_states = Default::default();
         }
-        host.hub.native_advancement_grants.clear();
+        let allow_adv = with_active_api_plan(|p| p.is_none_or(|plan| plan.ext_policy.advancements));
+        if allow_adv {
+            host.hub.native_advancement_grants.clear();
+        }
 
         let seamless_dim_moves = restore_lan_guests_on_rollback(
             game, &mut host, snap, policy, prev_dim, target_dim, is_scrub,
@@ -333,30 +336,114 @@ pub fn restore_players_on_rollback(
         .or_else(|| snap.guests.values().next());
     if let Some(gs) = local_gs {
         let local_policy = resolve_local_client_policy(game, is_scrub);
-        if local_policy.player_abilities {
+        let (local_uuid, local_name) = local_ident
+            .clone()
+            .unwrap_or((gs.uuid, String::new()));
+        let api_details = with_active_api_plan(|p| {
+            let owned_plan;
+            let plan_opt = if let Some(plan) = p {
+                Some(plan)
+            } else if rreturn::api::has_active_rules() {
+                owned_plan = ApiExecutionPlan::build(*policy, is_scrub, false, None);
+                Some(&owned_plan)
+            } else {
+                None
+            };
+            plan_opt.map(|plan| {
+                let (hp_act, _, _) =
+                    api_player_field_actions(plan, local_uuid, Some(&local_name), true);
+                let (_, _, eff_mode) =
+                    api_player_inv_modes(plan, local_uuid, Some(&local_name), true);
+                let custom = game.player.as_ref().and_then(|p| {
+                    let ctx = rreturn::api::PlayerEvalCtx {
+                        uuid: local_uuid,
+                        name: &local_name,
+                        is_anchor: true,
+                        is_death_rollback: plan.is_death_rollback,
+                        is_scrub,
+                        live_dim: game.dim.id(),
+                        snapshot_dim: &gs.dimension,
+                        live_pos: [p.position.x, p.position.y, p.position.z],
+                        snapshot_pos: gs.position,
+                        live_health: p.health.health(),
+                        snapshot_health: gs.health,
+                        live_xp_total: game.experience.total,
+                        snapshot_xp_total: gs.xp_total,
+                    };
+                    api_eval_player_custom(plan, &ctx)
+                });
+                (hp_act, eff_mode, plan.is_death_rollback, custom)
+            })
+        });
+        let mut eff_policy = local_policy;
+        if let Some((_, _, _, Some(ref cr))) = api_details {
+            if let Some(v) = cr.restore_position { eff_policy.player_position = v; }
+            if let Some(v) = cr.restore_motion { eff_policy.player_motion = v; }
+            if let Some(v) = cr.restore_inventory { eff_policy.player_inventory = v; }
+            if let Some(v) = cr.restore_ender_chest { eff_policy.player_ender_chest = v; }
+            if let Some(v) = cr.restore_effects { eff_policy.player_potion_effects = v; }
+            if let Some(v) = cr.restore_experience { eff_policy.player_experience = v; }
+        }
+        if eff_policy.player_abilities {
             game.set_mode_id(gs.game_mode);
         }
-        if local_policy.player_cooldowns {
+        if eff_policy.player_cooldowns {
             game.shield_cooldown = gs.shield_cooldown;
             game.cooldowns = gs.cooldowns.clone();
         }
         if let Some(p) = game.player.as_mut() {
-            restore_player_motion(p, gs, &local_policy, snap.game_time, is_scrub);
+            let live_hp_before = p.health.health();
+            restore_player_motion(p, gs, &eff_policy, snap.game_time, is_scrub);
+            if let Some((hp_act, _, is_death, ref custom_opt)) = api_details {
+                if let Some(ov_hp) = custom_opt.as_ref().and_then(|c| c.override_health) {
+                    let _ = p.set_health(ov_hp.max(1.0), false);
+                } else if hp_act != rreturn::api::PlayerFieldAction::Default {
+                    let target_hp = api_resolve_f32(
+                        hp_act,
+                        live_hp_before,
+                        gs.health,
+                        eff_policy.player_health,
+                        is_death,
+                    );
+                    let _ = p.set_health(target_hp.max(1.0), false);
+                }
+                if let Some(ov_pos) = custom_opt.as_ref().and_then(|c| c.override_pos) {
+                    let v = Vec3::new(ov_pos[0], ov_pos[1], ov_pos[2]);
+                    p.position = v;
+                    p.old_position = v;
+                }
+            }
             p.client_side = true;
         }
-        if local_policy.player_inventory {
+        if eff_policy.player_inventory {
             game.location_armor = game.armor.clone();
             game.apply_enchantment_attributes();
         }
-        if local_policy.player_potion_effects {
-            game.potions.effects.list = gs.effects.clone();
+        if let Some((_, ref eff_mode, _, _)) = api_details
+            && !matches!(eff_mode, rreturn::api::EffectsRestoreMode::Default)
+        {
+            game.potions.effects.list = api_merge_potion_effects(
+                eff_mode,
+                &game.potions.effects.list,
+                &gs.effects,
+                eff_policy.player_potion_effects,
+            );
             game.potions.effects.tick_count = gs.effects_tick_count;
             game.potions.effects.changes = gs.effects_changes;
             game.level.active_effects = game.potions.effects.saved();
-        }
-        if local_policy.player_potion_effects || local_policy.player_inventory {
             game.potions.applied.clear();
             game.apply_effect_status();
+        } else {
+            if eff_policy.player_potion_effects {
+                game.potions.effects.list = gs.effects.clone();
+                game.potions.effects.tick_count = gs.effects_tick_count;
+                game.potions.effects.changes = gs.effects_changes;
+                game.level.active_effects = game.potions.effects.saved();
+            }
+            if eff_policy.player_potion_effects || eff_policy.player_inventory {
+                game.potions.applied.clear();
+                game.apply_effect_status();
+            }
         }
     }
 

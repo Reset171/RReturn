@@ -119,6 +119,10 @@ pub fn apply_level_snapshot_in_place_opts(
 
     let mut any_entity_changed = !changed_chunks.is_empty() || !removed_chunks.is_empty();
     let t_ent_only = std::time::Instant::now();
+    let live_entities_backup = with_active_api_plan(|p| {
+        p.filter(|plan| plan.has_entities)
+            .map(|_| LiveEntitiesBackup::capture(game))
+    });
     if policy.entities_presence {
         if !game.fangs.list.is_empty() || !snap.fangs.is_empty() {
             game.fangs.list.clone_from(&snap.fangs);
@@ -355,6 +359,19 @@ pub fn apply_level_snapshot_in_place_opts(
         }
         game.potions.rreturn_restore_thrown(&snap.thrown_potions);
         game.potions.clouds.clear();
+    }
+    if let Some(ref backup) = live_entities_backup {
+        let merged = with_active_api_plan(|p| {
+            p.is_some_and(|plan| {
+                api_apply_selective_entities(game, dim.id(), snap, backup, plan, is_scrub)
+            })
+        });
+        if merged {
+            RESTORE_COW_CACHE.with(|cell| {
+                cell.borrow_mut().remove(&dim);
+            });
+            any_entity_changed = true;
+        }
     }
 
     restore_level_raids(game, dim, snap, policy, write_raids_to_disk);

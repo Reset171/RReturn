@@ -652,19 +652,32 @@ pub fn find_local_player_identity(game: &Game<'_>) -> Option<(u128, String)> {
 
 pub fn resolve_local_client_policy(game: &Game<'_>, is_scrub: bool) -> RollbackPolicy {
     let ident = find_local_player_identity(game);
-    with_state(|st| {
-        let base = if is_scrub { st.scrub_policy } else { st.policy };
-        if let Some((uuid, name)) = ident {
-            resolve_policy_via_online(st, &base, is_scrub, uuid, Some(&name))
+    let (base, uid, uname) = with_state(|st| {
+        let b = if is_scrub { st.scrub_policy } else { st.policy };
+        if let Some((uuid, name)) = &ident {
+            let eff = resolve_policy_via_online(st, &b, is_scrub, *uuid, Some(name.as_str()));
+            (eff, *uuid, Some(name.clone()))
         } else if let Some(owner) = st
             .online_players
             .iter()
             .find(|p| p.is_owner)
             .or_else(|| st.online_players.first())
         {
-            resolve_player_effective_policy(st, &base, is_scrub, owner.uuid, Some(&owner.name))
+            let eff = resolve_player_effective_policy(st, &b, is_scrub, owner.uuid, Some(&owner.name));
+            (eff, owner.uuid, Some(owner.name.clone()))
         } else {
-            base
+            (b, 0, None)
+        }
+    });
+    if !rreturn::api::has_active_rules() && with_active_api_plan(|p| p.is_none()) {
+        return base;
+    }
+    with_active_api_plan(|p| {
+        if let Some(plan) = p {
+            api_effective_player_policy(base, uid, uname.as_deref(), true, plan)
+        } else {
+            let temp = ApiExecutionPlan::build(base, is_scrub, false, None);
+            api_effective_player_policy(base, uid, uname.as_deref(), true, &temp)
         }
     })
 }

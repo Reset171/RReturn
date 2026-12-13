@@ -29,7 +29,7 @@ pub fn resolve_rollback_target_dim(
     is_scrub: bool,
 ) -> Dim {
     let primary_ident = find_local_player_identity(game);
-    let primary_keeps_pos = with_state(|st| {
+    let primary_keeps_pos_raw = with_state(|st| {
         if let Some((u, n)) = &primary_ident {
             !resolve_player_effective_policy(st, live_policy, is_scrub, *u, Some(n.as_str()))
                 .player_position
@@ -37,7 +37,17 @@ pub fn resolve_rollback_target_dim(
             !live_policy.player_position
         }
     });
-    if primary_keeps_pos {
+    let allow_dim = with_active_api_plan(|p| match p {
+        Some(plan) if plan.has_players => {
+            if let Some((u, n)) = &primary_ident {
+                api_player_dimension_allowed(plan, *u, Some(n.as_str()), true, !primary_keeps_pos_raw)
+            } else {
+                !primary_keeps_pos_raw
+            }
+        }
+        _ => !primary_keeps_pos_raw,
+    });
+    if !allow_dim {
         game.dim
     } else {
         snap.guests

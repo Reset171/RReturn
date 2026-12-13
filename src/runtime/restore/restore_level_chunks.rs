@@ -49,6 +49,10 @@ pub fn restore_level_chunks_and_biomes(
     full_rescan_hint: bool,
 ) -> LevelChunkRestoreState {
     let hot_fast_chunks = !is_scrub && policy.blocks && policy.biomes;
+    let selective_live_chunks = with_active_api_plan(|p| {
+        p.filter(|plan| plan.needs_selective_chunk_blocks())
+            .map(|plan| api_capture_live_chunks_for_rules(game, dim.id(), plan))
+    });
     let old_chunks: FxHashMap<(i32, i32), Arc<Chunk>> = if !hot_fast_chunks {
         (&*game.world.chunks).clone()
     } else {
@@ -434,7 +438,7 @@ pub fn restore_level_chunks_and_biomes(
 
     let blocks_ms = (std::time::Instant::now() - t_blocks).as_secs_f64() * 1000.0;
 
-    LevelChunkRestoreState {
+    let mut out_state = LevelChunkRestoreState {
         hot_fast_chunks,
         old_chunks,
         scrub_dirty_chunks,
@@ -446,5 +450,27 @@ pub fn restore_level_chunks_and_biomes(
         sections_changed_count,
         full_rescan,
         blocks_ms,
+    };
+    if let Some(ref live_map) = selective_live_chunks {
+        with_active_api_plan(|p| {
+            if let Some(plan) = p {
+                api_apply_selective_blocks(
+                    game,
+                    dim.id(),
+                    live_map,
+                    plan,
+                    is_scrub,
+                    &mut out_state,
+                );
+            }
+        });
+        out_state.full_rescan = true;
+        RESTORE_COW_CACHE.with(|c| {
+            c.borrow_mut().remove(&dim);
+        });
+        CAPTURE_COW_CACHE.with(|c| {
+            c.borrow_mut().remove(&dim);
+        });
     }
+    out_state
 }

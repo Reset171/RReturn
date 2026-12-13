@@ -1,6 +1,9 @@
 use super::super::{Game, LanHost};
 use super::capture::*;
+use super::capture_timeline::create_commit_on_server_opts;
+use super::commands_vcs::*;
 use super::disk_persist::*;
+use super::disk_schema_entities::DiskUiSnapshot;
 use super::policy::*;
 use super::restore::*;
 use super::restore_client::*;
@@ -46,32 +49,98 @@ pub fn execute_rreturn_command(
                 report_status(game)
             }
         }
-        "set" | "save" => {
-            let slot = words.get(2).copied().unwrap_or("default");
-            if !is_valid_slot_name(slot) {
-                "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
-            } else if create_slot_checkpoint_on_server(game, requester, slot) {
-                with_state_mut(|st| st.current_slot = slot.to_owned());
-                tr_args("command.rreturn.set.slot_success", &[slot])
+        "commit" => {
+            let msg = if words.len() > 2 && words[2] == "-m" {
+                words[3..].join(" ")
             } else {
-                tr_args("command.rreturn.set.slot_failed", &[slot])
+                words[2..].join(" ")
+            };
+            let _guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Command);
+            if let Some(cid) = create_commit_on_server_opts(
+                game,
+                requester,
+                None,
+                rr_vcs::CommitKind::Manual,
+                &msg,
+                true,
+                None,
+            ) {
+                let lbl = with_state(|st| st.active_ref_label());
+                format!(
+                    "[RReturn] Committed #{} on '{}'.",
+                    rr_vcs::short_commit_id(&cid),
+                    lbl
+                )
+            } else {
+                tr("command.rreturn.set.failed")
+            }
+        }
+        "branch" | "branches" => handle_branch_subcommand(game, &words[2..], requester),
+        "switch" => handle_switch_subcommand(game, &words[2..], requester),
+        "checkout" => handle_checkout_subcommand(game, &words[2..], requester),
+        "reset" => handle_reset_subcommand(game, &words[2..], requester),
+        "log" => handle_log_subcommand(game, &words[2..]),
+        "commit-delete" | "delete_commit" => {
+            handle_commit_delete_subcommand(game, &words[2..], requester)
+        }
+        "gc" => handle_gc_subcommand(game, requester),
+        "set" | "save" => {
+            if words.len() <= 2 || words[2] == "default" {
+                if create_checkpoint_on_server(game, requester) {
+                    tr("command.rreturn.set.success")
+                } else {
+                    tr("command.rreturn.set.failed")
+                }
+            } else if words[2] == "-m" {
+                let msg = words[3..].join(" ");
+                let _guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Command);
+                if let Some(cid) = create_commit_on_server_opts(
+                    game,
+                    requester,
+                    None,
+                    rr_vcs::CommitKind::Manual,
+                    &msg,
+                    true,
+                    None,
+                ) {
+                    format!("[RReturn] Committed #{}.", rr_vcs::short_commit_id(&cid))
+                } else {
+                    tr("command.rreturn.set.failed")
+                }
+            } else {
+                let branch = words[2];
+                if !rr_vcs::is_valid_branch_name(branch) {
+                    "[RReturn] Invalid branch name: use 1-32 characters of [A-Za-z0-9_-]."
+                        .to_owned()
+                } else if create_slot_checkpoint_on_server(game, requester, branch) {
+                    tr_args("command.rreturn.set.slot_success", &[branch])
+                } else {
+                    tr_args("command.rreturn.set.slot_failed", &[branch])
+                }
             }
         }
         "load" | "rollback" => {
             if !has_level_4_permission(game, requester) {
                 tr("command.rreturn.no_permission")
-            } else {
-                let slot = words.get(2).copied().unwrap_or("default");
-                if !is_valid_slot_name(slot) {
-                    "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
-                } else if rollback_slot_checkpoint_on_server(game, slot) {
-                    with_state_mut(|st| st.current_slot = slot.to_owned());
+            } else if words.len() <= 2 || words[2] == "default" || words[2] == "HEAD" {
+                if rollback_checkpoint_on_server(game) {
                     tr_args(
-                        "command.rreturn.load.slot_success",
-                        &[slot, &game.world.game_time.to_string()],
+                        "command.rreturn.load.success",
+                        &[&game.world.game_time.to_string()],
                     )
                 } else {
-                    tr_args("command.rreturn.load.slot_failed", &[slot])
+                    tr("command.rreturn.load.failed")
+                }
+            } else {
+                let rev = words[2];
+                if checkout_and_rollback_on_server(game, rev, None, true).is_ok() {
+                    let lbl = with_state(|st| st.active_ref_label());
+                    tr_args(
+                        "command.rreturn.load.slot_success",
+                        &[&lbl, &game.world.game_time.to_string()],
+                    )
+                } else {
+                    tr_args("command.rreturn.load.slot_failed", &[rev])
                 }
             }
         }
@@ -81,14 +150,21 @@ pub fn execute_rreturn_command(
         "rewind" => {
             if !has_level_4_permission(game, requester) {
                 tr("command.rreturn.no_permission")
-            } else {
-                let slot = words.get(2).copied().unwrap_or("default");
-                if !is_valid_slot_name(slot) {
-                    "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
-                } else if rollback_slot_checkpoint_on_server(game, slot) {
-                    format!("[RReturn] Immediate rewind executed to slot '{}'.", slot)
+            } else if words.len() <= 2 || words[2] == "default" || words[2] == "HEAD" {
+                if rollback_checkpoint_on_server(game) {
+                    format!(
+                        "[RReturn] Immediate rewind executed at tick {}.",
+                        game.world.game_time
+                    )
                 } else {
-                    format!("[RReturn] Rewind failed: Slot '{}' not found.", slot)
+                    "[RReturn] Rewind failed: no commit found.".to_owned()
+                }
+            } else {
+                let rev = words[2];
+                if checkout_and_rollback_on_server(game, rev, None, true).is_ok() {
+                    format!("[RReturn] Immediate rewind executed to '{}'.", rev)
+                } else {
+                    format!("[RReturn] Rewind failed: '{}' not found.", rev)
                 }
             }
         }
@@ -209,34 +285,37 @@ pub fn execute_rreturn_command(
                 }
             }
         }
-        _ => "[RReturn] Usage: /rreturn <set|load|json|status|slot|policy|metrics|anchor|death|autosave|tnt_window|scrub|api|settings|bench|f3|dev>".to_owned(),
+        _ => "[RReturn] Usage: /rreturn <commit|branch|switch|checkout|log|reset|gc|set|load|json|status|policy|metrics|anchor|death|autosave|tnt_window|scrub|api|settings|bench|f3|dev>".to_owned(),
     };
     vec![reply]
 }
 
-fn command_save_slot(trimmed: &str) -> Option<&str> {
+fn is_command_save_ui(trimmed: &str) -> bool {
     let mut it = trimmed.split_whitespace();
-    if it.next()? != "rreturn" {
-        return None;
+    if it.next() != Some("rreturn") {
+        return false;
     }
-    match it.next()? {
-        "set" | "save" => {
-            let slot = it.next().unwrap_or("default");
-            is_valid_slot_name(slot).then_some(slot)
-        }
-        "slot" | "slots" if it.next() == Some("save") => {
-            let slot = it.next().unwrap_or("default");
-            is_valid_slot_name(slot).then_some(slot)
-        }
-        "trigger" if matches!(it.next(), Some("checkpoint" | "save")) => {
-            let slot = it.next().unwrap_or("default");
-            is_valid_slot_name(slot).then_some(slot)
-        }
-        "api" if matches!(it.next(), Some("save")) => {
-            let slot = it.next().unwrap_or("default");
-            is_valid_slot_name(slot).then_some(slot)
-        }
-        _ => None,
+    match it.next() {
+        Some("set" | "save" | "commit") => true,
+        Some("slot" | "slots") => it.next() == Some("save"),
+        Some("trigger") => matches!(it.next(), Some("checkpoint" | "save")),
+        Some("api") => it.next() == Some("save"),
+        _ => false,
+    }
+}
+
+fn is_command_rollback(trimmed: &str) -> bool {
+    let mut it = trimmed.split_whitespace();
+    if it.next() != Some("rreturn") {
+        return false;
+    }
+    match it.next() {
+        Some("load" | "rollback" | "rewind" | "checkout" | "reset") => true,
+        Some("switch") => !matches!(it.next(), Some("-c" | "--create") | None),
+        Some("slot" | "slots") => it.next() == Some("load"),
+        Some("trigger") => it.next() == Some("rewind"),
+        Some("api") => matches!(it.next(), Some("rollback" | "load")),
+        _ => false,
     }
 }
 
@@ -246,21 +325,18 @@ fn command_load_slot(trimmed: &str) -> Option<&str> {
         return None;
     }
     match it.next()? {
-        "load" | "rollback" | "rewind" => {
-            let slot = it.next().unwrap_or("default");
-            is_valid_slot_name(slot).then_some(slot)
+        "load" | "rollback" | "rewind" | "checkout" | "reset" | "switch" => {
+            let arg = it.next().unwrap_or("HEAD");
+            (!arg.is_empty() && !arg.starts_with('-')).then_some(arg)
         }
         "slot" | "slots" if it.next() == Some("load") => {
-            let slot = it.next().unwrap_or("default");
-            is_valid_slot_name(slot).then_some(slot)
+            it.next().or(Some("HEAD"))
         }
         "trigger" if it.next() == Some("rewind") => {
-            let slot = it.next().unwrap_or("default");
-            is_valid_slot_name(slot).then_some(slot)
+            it.next().or(Some("HEAD"))
         }
         "api" if matches!(it.next(), Some("rollback" | "load")) => {
-            let slot = it.next().unwrap_or("default");
-            is_valid_slot_name(slot).then_some(slot)
+            it.next().or(Some("HEAD"))
         }
         _ => None,
     }
@@ -350,20 +426,17 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         return;
     }
 
-    let is_rollback = trimmed == "rreturn load"
-        || trimmed.starts_with("rreturn load ")
-        || trimmed == "rreturn rollback"
-        || trimmed.starts_with("rreturn rollback ")
-        || trimmed == "rreturn rewind"
-        || trimmed.starts_with("rreturn rewind ")
-        || trimmed.starts_with("rreturn slot load ")
-        || trimmed.starts_with("rreturn trigger rewind")
-        || trimmed == "rreturn api rollback"
-        || trimmed.starts_with("rreturn api rollback ");
-    let ui_save = command_save_slot(trimmed).map(|s| (s.to_owned(), capture_client_ui_snapshot(game)));
+    let is_rollback = is_command_rollback(trimmed);
+    let ui_save = is_command_save_ui(trimmed).then(|| capture_client_ui_snapshot(game));
     let is_bench_telemetry = is_bench_telemetry_command(trimmed);
     let is_telemetry_output = is_telemetry_output_command(trimmed);
     let needs_level_4 = is_rollback
+        || trimmed.starts_with("rreturn branch delete ")
+        || trimmed.starts_with("rreturn branch rm ")
+        || trimmed.starts_with("rreturn commit-delete ")
+        || trimmed.starts_with("rreturn delete_commit ")
+        || trimmed == "rreturn gc"
+        || trimmed.starts_with("rreturn gc ")
         || trimmed == "rreturn slot delete"
         || trimmed.starts_with("rreturn slot delete ")
         || trimmed == "rreturn slots delete"
@@ -385,17 +458,19 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         )
     });
     let rollback_plan = if is_rollback {
-        let expected_slot = command_load_slot(trimmed)
-            .map(str::to_owned)
-            .unwrap_or_else(|| with_state(|st| st.current_slot.clone()));
-        let preloaded_ui = get_cached_client_ui_slot(&expected_slot);
+        let rev_hint = command_load_slot(trimmed).unwrap_or("HEAD");
+        let expected_cid = rr_vcs::resolve_commit_id(&game.world_root, rev_hint)
+            .ok()
+            .or_else(|| with_state(|st| st.head_commit.clone()));
+        let preloaded_ui = expected_cid.as_deref().and_then(get_cached_client_ui_slot);
         let local_policy = resolve_local_client_policy(game, false);
-        Some((expected_slot, preloaded_ui, local_policy))
+        Some((expected_cid, preloaded_ui, local_policy))
     } else {
         None
     };
     if let Some(server) = &game.integrated {
         let t_ipc = std::time::Instant::now();
+        let ui_disk_opt = ui_save.as_ref().map(DiskUiSnapshot::from_live);
         let call_res = server.call(move |srv| {
             let root = srv.world_root.clone();
             let permitted = if needs_level_4 {
@@ -409,28 +484,57 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     root,
                     vec![tr("command.rreturn.no_permission")],
                     false,
+                    None,
                     String::new(),
                     None,
                 );
             }
             let epoch_before = get_rollback_epoch();
             let lines = execute_rreturn_command(srv, None, &cmd_owned);
+            let head_now = with_state(|st| st.head_state.clone());
+            let cid_now = with_state(|st| st.head_commit.clone()).unwrap_or_default();
+            if let Some(ui_disk) = ui_disk_opt
+                && !cid_now.is_empty()
+                && !lines.iter().any(|l| {
+                    l.contains("Failed")
+                        || l.contains("Не удалось")
+                        || l.contains("Invalid")
+                        || l.contains("permission")
+                        || l.contains("прав")
+                })
+            {
+                let path = rr_vcs::commit_dir(&root, &cid_now).join("ui.rrsn");
+                enqueue_ui_disk_persist(path, ui_disk);
+            }
             let did_rollback = is_rollback && get_rollback_epoch() != epoch_before;
-            if let Some((expected_slot, preloaded_ui, local_policy)) = rollback_plan
+            if let Some((expected_cid, preloaded_ui, local_policy)) = rollback_plan
                 && did_rollback
             {
+                let matched_ui = preloaded_ui
+                    .filter(|_| expected_cid.as_deref() == Some(cid_now.as_str()));
                 let preopened =
-                    preopen_client_ui_on_server(srv, &expected_slot, preloaded_ui, &local_policy);
-                (true, root, lines, true, expected_slot, Some(preopened))
+                    preopen_client_ui_on_server(srv, &cid_now, matched_ui, &local_policy);
+                (true, root, lines, true, Some(head_now), cid_now, Some(preopened))
             } else {
-                (true, root, lines, false, String::new(), None)
+                (true, root, lines, false, Some(head_now), cid_now, None)
             }
         });
         let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        if let Some((allowed, srv_root, lines, did_rollback, actual_slot, preopened)) = call_res {
+        if let Some((allowed, srv_root, lines, did_rollback, head_now, actual_cid, preopened)) =
+            call_res
+        {
             set_active_ui_world_root(&srv_root);
             if allowed {
-                if let Some((slot_name, ui_snap)) = ui_save
+                if let Some(h) = head_now {
+                    with_state_mut(|st| {
+                        st.sync_head(
+                            h,
+                            (!actual_cid.is_empty()).then(|| actual_cid.clone()),
+                        )
+                    });
+                }
+                if let Some(ui_snap) = ui_save
+                    && !actual_cid.is_empty()
                     && !lines.iter().any(|l| {
                         l.contains("Failed")
                             || l.contains("Не удалось")
@@ -440,10 +544,10 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     })
                 {
                     if let Some(cur) = pre_cursor {
-                        record_client_slot_cursor(&slot_name, game.dim, cur);
+                        record_client_commit_cursor(&actual_cid, game.dim, cur);
                     }
                     let t_ui = std::time::Instant::now();
-                    save_client_ui_slot(&srv_root, &slot_name, ui_snap);
+                    cache_client_ui_slot(&actual_cid, std::sync::Arc::new(ui_snap));
                     let ui_ns = t_ui.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                     let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                     with_state_mut(|st| {
@@ -472,7 +576,7 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     let hint = current_client_policy_hint(game, false);
                     apply_client_rollback_with_ui_preopened(
                         game,
-                        &actual_slot,
+                        &actual_cid,
                         !hint.skip_client_ui,
                         !hint.silent_chat,
                         preopened,
@@ -521,7 +625,8 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
             game.screen = super::super::Screen::Playing;
         }
         let lines = execute_rreturn_command(game, None, &cmd_owned);
-        if let Some((slot_name, ui_snap)) = ui_save
+        if let Some(ui_snap) = ui_save
+            && let Some(ref cid) = with_state(|st| st.head_commit.clone())
             && !lines.iter().any(|l| {
                 l.contains("Failed")
                     || l.contains("Не удалось")
@@ -531,14 +636,14 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
             })
         {
             let root = resolve_ui_world_root(&game.world_root);
-            save_client_ui_slot(&root, &slot_name, ui_snap);
+            save_client_ui_slot(&root, cid, ui_snap);
         }
         if is_rollback {
-            let slot = with_state(|st| st.current_slot.clone());
+            let cid = with_state(|st| st.head_commit.clone()).unwrap_or_default();
             let hint = current_client_policy_hint(game, false);
             apply_client_rollback_with_ui_opts(
                 game,
-                &slot,
+                &cid,
                 !hint.skip_client_ui,
                 !hint.silent_chat,
             );
@@ -578,8 +683,18 @@ fn is_telemetry_output_command(trimmed: &str) -> bool {
         || trimmed.starts_with("rreturn api ")
         || matches!(
             trimmed,
-            "rreturn slots" | "rreturn slot" | "rreturn slots list" | "rreturn slot list"
+            "rreturn slots"
+                | "rreturn slot"
+                | "rreturn slots list"
+                | "rreturn slot list"
+                | "rreturn branch"
+                | "rreturn branches"
+                | "rreturn branch list"
+                | "rreturn branches list"
+                | "rreturn log"
+                | "rreturn gc"
         )
+        || trimmed.starts_with("rreturn log ")
 }
 
 pub fn intercept_owner_console_command(
@@ -595,10 +710,10 @@ pub fn intercept_owner_console_command(
     let lines = execute_rreturn_command(game, owner, trimmed);
     let epoch_after = get_rollback_epoch();
     if epoch_after != epoch_before && game.serving() {
-        let slot = with_state(|st| st.current_slot.clone());
+        let cid = with_state(|st| st.head_commit.clone().unwrap_or_else(|| st.active_ref_label()));
         let owner_policy = resolve_local_client_policy(game, false);
-        let pre = preopen_client_ui_on_server(game, &slot, None, &owner_policy);
-        store_pending_preopened_ui(epoch_after, slot, pre);
+        let pre = preopen_client_ui_on_server(game, &cid, None, &owner_policy);
+        store_pending_preopened_ui(epoch_after, cid, pre);
     }
     let is_dev_cmd = trimmed.starts_with("rreturn dev");
     let is_telemetry_output = is_telemetry_output_command(trimmed);
@@ -636,16 +751,13 @@ pub fn intercept_guest_command(
     };
     let requester = host.hub.guest(conn).map(|g| g.uuid);
     let is_owner = requester.is_some_and(|u| host.owner.as_ref().is_some_and(|o| o.uuid == u));
-    let needs_level_4 = trimmed == "rreturn load"
-        || trimmed.starts_with("rreturn load ")
-        || trimmed == "rreturn rollback"
-        || trimmed.starts_with("rreturn rollback ")
-        || trimmed == "rreturn rewind"
-        || trimmed.starts_with("rreturn rewind ")
-        || trimmed == "rreturn slot load"
-        || trimmed.starts_with("rreturn slot load ")
-        || trimmed == "rreturn slots load"
-        || trimmed.starts_with("rreturn slots load ")
+    let needs_level_4 = is_command_rollback(trimmed)
+        || trimmed.starts_with("rreturn branch delete ")
+        || trimmed.starts_with("rreturn branch rm ")
+        || trimmed.starts_with("rreturn commit-delete ")
+        || trimmed.starts_with("rreturn delete_commit ")
+        || trimmed == "rreturn gc"
+        || trimmed.starts_with("rreturn gc ")
         || trimmed == "rreturn slot delete"
         || trimmed.starts_with("rreturn slot delete ")
         || trimmed == "rreturn slots delete"

@@ -7,7 +7,7 @@ use super::api_commands_json::{parse_rollback_overrides_json, parse_rule_spec_js
 use super::api_custom_state::api_get_scrub_custom_frame;
 use super::api_eval::ApiExecutionPlan;
 use super::capture_timeline::create_slot_checkpoint_on_server_opts;
-use super::commands_admin::delete_slot_on_server;
+use super::commands_vcs::delete_slot_on_server;
 use super::disk_persist::dispatch_pending_disk_persists;
 use super::policy::{has_level_4_permission, tr};
 use super::scrub::{cancel_scrub, commit_scrub, start_scrub};
@@ -15,7 +15,7 @@ use super::scrub_playback::{
     get_scrub_info, is_scrubbing, on_frame_render_pre, session_lock, set_scrub_playback_speed,
 };
 use super::snapshots::get_slot_snapshot_clone;
-use super::types::{is_valid_slot_name, with_state, with_state_mut};
+use super::types::{is_valid_slot_name, with_state};
 use rreturn::api as rr_api;
 
 fn status_to_json(status: &rr_api::RuntimeStatusSnapshot, ext_policy: &BTreeMapJson) -> serde_json::Value {
@@ -213,9 +213,7 @@ pub fn handle_api_subcommand(
                 tag: "command".to_owned(),
             });
             let ok = create_slot_checkpoint_on_server_opts(game, requester, slot, queue_disk);
-            if ok && select_slot {
-                with_state_mut(|st| st.current_slot = slot.to_owned());
-            }
+            let _ = select_slot;
             if ok && queue_disk {
                 dispatch_pending_disk_persists(game);
             }
@@ -348,12 +346,14 @@ fn handle_api_slot_subcommand(
     }
 }
 
-fn handle_api_inspect_subcommand(_game: &Game<'_>, args: &[&str]) -> String {
+fn handle_api_inspect_subcommand(game: &Game<'_>, args: &[&str]) -> String {
     match args.first().copied().unwrap_or("custom_states") {
         "custom_states" => {
-            let slot = args.get(1).copied().unwrap_or("default");
+            let slot = args.get(1).copied().unwrap_or("HEAD");
+            let cid = rr_vcs::resolve_commit_id(&game.world_root, slot)
+                .unwrap_or_else(|_| slot.to_owned());
             let mut m = serde_json::Map::new();
-            if let Some(snap) = get_slot_snapshot_clone(slot) {
+            if let Some(snap) = get_slot_snapshot_clone(&cid) {
                 if let Some(cs) = &snap.custom_states {
                     for (k, v) in cs.iter() {
                         m.insert(k.clone(), serde_json::Value::from(v.len()));

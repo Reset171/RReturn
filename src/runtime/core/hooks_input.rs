@@ -3,12 +3,8 @@ use super::super::{
     Game, LanHost,
 };
 use super::adaptive::tick_autosave_on_server;
-use super::capture::create_checkpoint_on_server;
 use super::det_rng::*;
 use super::disk_persist::*;
-use super::hydration::hydrate_slot_from_disk_on_server;
-use super::load_disk::load_checkpoint_from_disk;
-use super::restore::rollback_checkpoint_on_server;
 use super::restore_client::{
     apply_client_level_rollback, apply_client_rollback_with_ui,
     apply_client_rollback_with_ui_preopened,
@@ -28,7 +24,6 @@ use super::settings_ui::{
 };
 use super::settings_ui_draw::set_player_head_skins;
 use super::snapshots::*;
-use super::storage::has_disk_checkpoint;
 use super::types::*;
 use super::ui::{load_saved_settings, save_current_settings};
 use super::ui_snapshot::*;

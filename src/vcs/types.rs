@@ -21,6 +21,22 @@ impl Default for HeadState {
     }
 }
 
+impl HeadState {
+    pub fn branch_name(&self) -> Option<&str> {
+        match self {
+            Self::Branch { branch } => Some(branch),
+            Self::Detached { .. } | Self::None => None,
+        }
+    }
+
+    pub fn detached_commit(&self) -> Option<&str> {
+        match self {
+            Self::Detached { commit } => Some(commit),
+            Self::Branch { .. } | Self::None => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CommitKind {

@@ -6,104 +6,48 @@ use super::api_bridge::{
 };
 use super::api_eval::{ApiExecutionPlan, ApiExtendedPolicy};
 use super::capture_timeline::create_slot_checkpoint_on_server_opts;
-use super::commands_admin::delete_slot_on_server;
+use super::commands_vcs::delete_slot_on_server;
 use super::disk_persist::{
     discard_or_wait_slot_disk_persist, dispatch_pending_disk_persists,
-    enqueue_pending_disk_persist, flush_and_wait_disk_persists,
+    flush_and_wait_disk_persists,
 };
-use super::persistence::save_slot_to_disk_with_facts;
-use super::restore::rollback_slot_checkpoint_on_server_opts;
+use super::restore::{
+    checkout_and_rollback_on_server, rollback_checkpoint_on_server_opts,
+    rollback_slot_checkpoint_on_server_opts,
+};
 use super::scrub::{cancel_scrub, commit_scrub, start_scrub};
 use super::scrub_playback::{get_scrub_info, is_scrubbing, on_frame_render_pre, session_lock};
 use super::scrub_server_runtime::server_scrub_time_range;
 use super::snapshots::{
-    delete_client_slot_snapshot, get_client_slot_snapshot_clone, get_rollback_epoch,
-    get_slot_snapshot_clone, list_memory_slots, set_client_slot_snapshot, set_slot_snapshot,
+    get_rollback_epoch, get_slot_snapshot_clone, list_memory_slots,
 };
-use super::storage::{collect_slot_ui_entries, has_disk_slot, slot_dir};
-use super::types::{is_valid_slot_name, with_state, with_state_mut};
+use super::storage::collect_slot_ui_entries;
+use super::types::{with_state, with_state_mut};
 use rreturn::api as rr_api;
-use std::fs;
-use std::path::Path;
 use std::sync::Arc;
-
-fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if !src.exists() {
-        return Ok(());
-    }
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let path = entry.path();
-        let target = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir_recursive_sync(&path, &target)?;
-        } else if entry.file_type()?.is_file() {
-            let _ = fs::copy(&path, &target)?;
-        }
-    }
-    Ok(())
-}
 
 pub fn api_copy_slot_on_server(game: &mut Game<'_>, from: &str, to: &str) -> Result<(), String> {
     let from = from.trim();
     let to = to.trim();
     if from == to {
-        return Err("Source and destination slot names must differ.".to_owned());
+        return Err("Source and destination branch names must differ.".to_owned());
     }
-    if !is_valid_slot_name(from) || !is_valid_slot_name(to) {
-        return Err("Invalid slot name: expected 1-32 [A-Za-z0-9_-].".to_owned());
+    if !rr_vcs::is_valid_branch_name(from) || !rr_vcs::is_valid_branch_name(to) {
+        return Err("Invalid branch name: expected 1-32 [A-Za-z0-9_-].".to_owned());
     }
     flush_and_wait_disk_persists(game);
     discard_or_wait_slot_disk_persist(to);
-
-    let ram_snap = get_slot_snapshot_clone(from);
-    let src_dir = slot_dir(&game.world_root, from);
-    let dst_dir = slot_dir(&game.world_root, to);
-    if ram_snap.is_none() && !has_disk_slot(&game.world_root, from) {
-        return Err(format!("Source slot '{}' does not exist.", from));
+    if rr_vcs::branch_exists(&game.world_root, to) {
+        rr_vcs::delete_branch(&game.world_root, to)?;
     }
-
-    if let Some(snap) = ram_snap {
-        set_slot_snapshot(to, Arc::clone(&snap));
-        if let Some(cs) = get_client_slot_snapshot_clone(from) {
-            set_client_slot_snapshot(to, Arc::new((*cs).clone()));
-        } else {
-            delete_client_slot_snapshot(to);
-        }
-        if src_dir.exists() {
-            if let Some(parent) = dst_dir.parent() {
-                let stage = parent.join(format!(".copy_{to}.staging"));
-                let _ = fs::remove_dir_all(&stage);
-                if copy_dir_recursive_sync(&src_dir, &stage).is_ok() {
-                    let _ = fs::remove_dir_all(&dst_dir);
-                    if fs::rename(&stage, &dst_dir).is_err() {
-                        let _ = fs::remove_dir_all(&stage);
-                        let _ = save_slot_to_disk_with_facts(
-                            &game.world_root,
-                            to,
-                            &snap,
-                            Some(game.res.facts()),
-                        );
-                    }
-                }
-            }
-        } else {
-            enqueue_pending_disk_persist(&game.world_root, to, snap);
-            dispatch_pending_disk_persists(game);
-        }
-        return Ok(());
-    }
-
-    if let Some(parent) = dst_dir.parent() {
-        let stage = parent.join(format!(".copy_{to}.staging"));
-        let _ = fs::remove_dir_all(&stage);
-        copy_dir_recursive_sync(&src_dir, &stage)
-            .map_err(|e| format!("Failed to copy slot '{}': {e}", from))?;
-        let _ = fs::remove_dir_all(&dst_dir);
-        fs::rename(&stage, &dst_dir)
-            .map_err(|e| format!("Failed to commit slot '{}': {e}", to))?;
-    }
+    rr_vcs::create_branch(&game.world_root, to, Some(from), false, true)?;
+    let head = rr_vcs::read_head(&game.world_root);
+    let head_cid = rr_vcs::resolve_head_commit(&game.world_root);
+    let has_auto = rr_vcs::resolve_commit_id(&game.world_root, rr_vcs::AUTOSAVE_BRANCH).is_ok();
+    with_state_mut(|st| {
+        st.sync_head(head, head_cid);
+        st.has_autosave = has_auto;
+    });
     Ok(())
 }
 
@@ -116,31 +60,38 @@ pub fn api_rollback_with_options(
     emit_log: bool,
 ) -> (bool, Option<i64>, String) {
     let clean = slot.trim();
-    if !is_valid_slot_name(clean) {
+    let is_head_alias = clean.is_empty() || clean == "default" || clean == "HEAD";
+    if !is_head_alias
+        && !rr_vcs::is_valid_branch_name(clean)
+        && rr_vcs::resolve_commit_id(&game.world_root, clean).is_err()
+    {
         return (
             false,
             None,
-            "Invalid slot name: expected 1-32 [A-Za-z0-9_-].".to_owned(),
+            "Invalid branch or revision name.".to_owned(),
         );
     }
     let silent_override = overrides.as_ref().is_some_and(|o| o.silent_chat);
     let _guard = ApiRollbackCtxGuard::push(reason, overrides);
-    let ok = rollback_slot_checkpoint_on_server_opts(game, clean, emit_log && !silent_override);
+    let ok = if is_head_alias {
+        rollback_checkpoint_on_server_opts(game, emit_log && !silent_override)
+    } else if select_slot {
+        checkout_and_rollback_on_server(game, clean, None, emit_log && !silent_override).is_ok()
+    } else {
+        rollback_slot_checkpoint_on_server_opts(game, clean, emit_log && !silent_override)
+    };
     if ok {
         let target_tick = Some(game.world.game_time);
-        if select_slot {
-            with_state_mut(|st| st.current_slot = clean.to_owned());
-        }
         (
             true,
             target_tick,
-            format!("[RReturn] Rolled back to slot '{clean}'."),
+            format!("[RReturn] Rolled back to '{clean}'."),
         )
     } else {
         (
             false,
             None,
-            format!("[RReturn] Rollback to slot '{clean}' failed or was vetoed."),
+            format!("[RReturn] Rollback to '{clean}' failed or was vetoed."),
         )
     }
 }
@@ -236,14 +187,16 @@ pub fn api_process_pending_server_actions(game: &mut Game<'_>) {
                     tag: options.tag,
                 };
                 let _guard = ApiSaveReasonGuard::push(reason);
-                let ok = create_slot_checkpoint_on_server_opts(
+                let target_cid = with_state(|st| st.head_commit.clone()).unwrap_or_default();
+                let mut ok = create_slot_checkpoint_on_server_opts(
                     game,
                     None,
                     &slot,
                     options.queue_disk,
                 );
-                if ok && options.select_slot {
-                    with_state_mut(|st| st.current_slot = slot.clone());
+                let _ = target_cid;
+                if ok && !options.select_slot {
+                    // API Save with select_slot=false оставляет текущий HEAD нетронутым
                 }
                 if ok && options.queue_disk {
                     dispatch_pending_disk_persists(game);
@@ -281,10 +234,11 @@ pub fn api_process_pending_server_actions(game: &mut Game<'_>) {
                     true,
                 );
                 let epoch_after = get_rollback_epoch();
+                let target_cid = with_state(|st| st.head_commit.clone()).unwrap_or_else(|| slot.clone());
                 if ok && epoch_after != epoch_before && !game.native_window() {
                     let hint: ClientPolicyHint = publish_client_hint_from_last()
                         .unwrap_or_else(|| current_client_policy_hint(game, false));
-                    queue_client_rollback_sync(&slot, hint);
+                    queue_client_rollback_sync(&target_cid, hint);
                 }
                 if let Some(cb) = on_done {
                     cb(rr_api::ActionOutcome {

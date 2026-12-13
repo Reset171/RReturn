@@ -78,6 +78,8 @@ pub mod restore_streaming;
 pub mod restore;
 #[path = "core/telemetry.rs"]
 pub mod telemetry;
+#[path = "core/commands_vcs.rs"]
+pub mod commands_vcs;
 #[path = "core/commands_admin.rs"]
 pub mod commands_admin;
 #[path = "core/commands_scrub.rs"]
@@ -276,6 +278,7 @@ pub use restore_client::*;
 pub use restore_streaming::*;
 pub use restore::*;
 pub use telemetry::*;
+pub use commands_vcs::*;
 pub use commands_admin::*;
 pub use commands_scrub::*;
 pub use commands::*;

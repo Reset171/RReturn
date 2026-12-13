@@ -2,7 +2,7 @@ use super::super::{Dim, Game};
 use super::det_rng::*;
 use super::hydration_chunks::*;
 use super::hydration_entities::*;
-use super::load_disk::load_slot_from_disk;
+use super::load_disk::{load_commit_from_disk, load_slot_from_disk};
 use super::snapshots::*;
 use super::storage::*;
 use super::types::*;
@@ -20,7 +20,7 @@ const DISK_ID_MOD_STRIDE: u32 = 24_000;
 
 pub fn hydrate_level_from_disk(
     game: &mut Game<'_>,
-    slot: &str,
+    commit_id: &str,
     dim: Dim,
     snap: &TimelineSnapshot,
     level_meta: Option<&DiskLevelMeta>,
@@ -29,7 +29,8 @@ pub fn hydrate_level_from_disk(
     fresh_cursor: &mut u32,
     slot_orig_to_fresh: &mut HashMap<u32, u32>,
 ) -> Option<LevelSnapshot> {
-    let cp_dir = slot_dir(&game.world_root, slot);
+    let _ = ensure_commit_tree_ready(&game.world_root, commit_id);
+    let cp_dir = commit_cp_dir(&game.world_root, commit_id);
     let cp_dim_dir = horizon_client::save::dimension_dir(&cp_dir, dim.id());
     if !cp_dim_dir.is_dir() {
         return None;
@@ -283,13 +284,13 @@ fn remap_timeline_snapshot_after_hydration(
     snap.ticked_entities_through = snap.ticked_entities_through.max(snap.next_entity);
 }
 
-pub fn hydrate_slot_from_disk_on_server(
+pub fn hydrate_commit_from_disk_on_server(
     game: &mut Game<'_>,
-    slot: &str,
+    commit_id: &str,
 ) -> Option<Arc<TimelineSnapshot>> {
-    let mut snap = match get_slot_snapshot_clone(slot) {
+    let mut snap = match get_commit_snapshot_clone(commit_id) {
         Some(existing) => (*existing).clone(),
-        None => load_slot_from_disk(&game.world_root, slot)?,
+        None => load_commit_from_disk(&game.world_root, commit_id)?,
     };
 
     observe_session_entity_ids(game);
@@ -305,7 +306,8 @@ pub fn hydrate_slot_from_disk_on_server(
     let mut fresh_cursor = target_snap_next.max(min_safe_base);
     let mut slot_orig_to_fresh: HashMap<u32, u32> = HashMap::new();
     let mut any_hydrated = false;
-    let cp_dir = slot_dir(&game.world_root, slot);
+    let _ = ensure_commit_tree_ready(&game.world_root, commit_id);
+    let cp_dir = commit_cp_dir(&game.world_root, commit_id);
     let levels_meta: Option<DiskLevelsMeta> = read_rrsn_levels(&cp_dir.join("checkpoint.rrsn"));
     let globals_tag = read_dat(&cp_dir.join("rreturn_globals.dat"));
 
@@ -316,7 +318,7 @@ pub fn hydrate_slot_from_disk_on_server(
                 .and_then(|m| m.levels.iter().find(|l| l.dim_id == dim.id()));
             if let Some(lsnap) = hydrate_level_from_disk(
                 game,
-                slot,
+                commit_id,
                 dim,
                 &snap,
                 dim_meta,
@@ -327,8 +329,8 @@ pub fn hydrate_slot_from_disk_on_server(
             ) {
                 any_hydrated = true;
                 if dim == game.dim {
-                    set_client_slot_snapshot(
-                        slot,
+                    set_client_commit_snapshot(
+                        commit_id,
                         Arc::new(ClientBlockSnapshot {
                             dim,
                             chunks: lsnap.chunks.clone(),
@@ -355,6 +357,22 @@ pub fn hydrate_slot_from_disk_on_server(
     restore_det_rng_raw(saved_det_rng.0, saved_det_rng.1);
 
     let arc = Arc::new(snap);
-    set_slot_snapshot(slot, Arc::clone(&arc));
+    set_commit_snapshot(commit_id, Arc::clone(&arc));
     Some(arc)
+}
+
+pub fn hydrate_slot_from_disk_on_server(
+    game: &mut Game<'_>,
+    commit_or_ref: &str,
+) -> Option<Arc<TimelineSnapshot>> {
+    if let Some(s) = get_commit_snapshot_clone(commit_or_ref)
+        && s.levels.contains_key(&game.dim)
+    {
+        return Some(s);
+    }
+    if rr_vcs::read_commit(&game.world_root, commit_or_ref).is_some() {
+        return hydrate_commit_from_disk_on_server(game, commit_or_ref);
+    }
+    let cid = rr_vcs::resolve_commit_id(&game.world_root, commit_or_ref).ok()?;
+    hydrate_commit_from_disk_on_server(game, &cid)
 }

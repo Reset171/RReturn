@@ -1,7 +1,9 @@
 use super::super::{Dim, Game};
 use super::disk_schema::*;
+use super::disk_schema_entities::DiskUiSnapshot;
 use super::persistence::*;
 use super::rrbin::*;
+use super::rrbin_files::*;
 use super::rrtl::*;
 use super::scrub_disk_codec::*;
 use super::scrub_disk_types::*;
@@ -13,11 +15,10 @@ use horizon_client::{
     fast_hash::FxHashMap,
     save::{dimension_dir, write_dat, SaveDir, SaveTables},
 };
-use horizon_mod_runtime::attachments::Attachments;
 use horizon_world::{compression::Compression, nbt::Tag, registry::BlockRegistry};
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -52,11 +53,11 @@ static WORLD_DISK_MUTATION_EPOCH: AtomicU64 = AtomicU64::new(1);
 static BG_DISK_PERSIST_LAST_NS: AtomicU64 = AtomicU64::new(0);
 static BG_DISK_PERSIST_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static BG_DISK_COPY_LOCK: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
-static SLOT_DISK_REGION_FILES: OnceLock<Mutex<HashMap<String, HashSet<PathBuf>>>> = OnceLock::new();
-static IN_FLIGHT_PERSIST_SLOTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+static COMMIT_DISK_REGION_FILES: OnceLock<Mutex<HashMap<String, HashSet<PathBuf>>>> = OnceLock::new();
+static IN_FLIGHT_PERSIST_COMMITS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 static IN_FLIGHT_UI_PATHS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
-static RAM_SLOT_UI_METAS: OnceLock<Mutex<HashMap<String, (i64, u64, u32)>>> = OnceLock::new();
-static PREWARMED_FAST_CHUNKS: OnceLock<Mutex<VecDeque<(PathBuf, DiskFastChunksFile)>>> = OnceLock::new();
+static PREWARMED_FAST_CHUNKS: OnceLock<Mutex<VecDeque<(PathBuf, DiskFastChunksFile)>>> =
+    OnceLock::new();
 static PREWARM_FAST_TX: OnceLock<mpsc::Sender<PathBuf>> = OnceLock::new();
 
 pub fn bump_chunk_unload_epoch() {
@@ -117,31 +118,39 @@ impl Drop for BgWorldCopyGuard {
     }
 }
 
-fn slot_region_map() -> &'static Mutex<HashMap<String, HashSet<PathBuf>>> {
-    SLOT_DISK_REGION_FILES.get_or_init(|| Mutex::new(HashMap::new()))
+fn commit_region_map() -> &'static Mutex<HashMap<String, HashSet<PathBuf>>> {
+    COMMIT_DISK_REGION_FILES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn get_slot_disk_region_files(slot: &str) -> Option<HashSet<PathBuf>> {
-    slot_region_map()
+pub fn get_commit_disk_region_files(commit_id: &str) -> Option<HashSet<PathBuf>> {
+    commit_region_map()
         .lock()
         .ok()
-        .and_then(|m| m.get(slot).cloned())
+        .and_then(|m| m.get(commit_id).cloned())
 }
 
-pub fn set_slot_disk_region_files(slot: &str, files: HashSet<PathBuf>) {
-    if let Ok(mut m) = slot_region_map().lock() {
-        m.insert(slot.to_owned(), files);
+pub fn get_slot_disk_region_files(key: &str) -> Option<HashSet<PathBuf>> {
+    get_commit_disk_region_files(key)
+}
+
+pub fn set_commit_disk_region_files(commit_id: &str, files: HashSet<PathBuf>) {
+    if let Ok(mut m) = commit_region_map().lock() {
+        m.insert(commit_id.to_owned(), files);
     }
 }
 
-pub fn clear_slot_disk_region_files(slot: &str) {
-    if let Ok(mut m) = slot_region_map().lock() {
-        m.remove(slot);
+pub fn clear_commit_disk_region_files(commit_id: &str) {
+    if let Ok(mut m) = commit_region_map().lock() {
+        m.remove(commit_id);
     }
 }
 
-fn clear_all_slot_disk_region_files() {
-    if let Ok(mut m) = slot_region_map().lock() {
+pub fn clear_slot_disk_region_files(key: &str) {
+    clear_commit_disk_region_files(key);
+}
+
+fn clear_all_commit_disk_region_files() {
+    if let Ok(mut m) = commit_region_map().lock() {
         m.clear();
     }
 }
@@ -243,22 +252,26 @@ fn read_fast_chunks_file_from_disk(cp_dir: &Path) -> Option<DiskFastChunksFile> 
     rrbin_decode(&raw).ok()
 }
 
-struct PendingDiskPersist {
-    slot: String,
+struct PendingDiskPersistCommit {
+    commit_id: String,
     world_root: PathBuf,
     snap: Arc<TimelineSnapshot>,
+    record: rr_vcs::CommitRecord,
+    ui_disk: Option<DiskUiSnapshot>,
+    trim_autosave_max: Option<usize>,
 }
 
 std::thread_local! {
-    static PENDING_DISK_PERSISTS: RefCell<VecDeque<PendingDiskPersist>> =
+    static PENDING_DISK_PERSISTS: RefCell<VecDeque<PendingDiskPersistCommit>> =
         const { RefCell::new(VecDeque::new()) };
 }
 
-pub struct DiskSlotPersistJob {
+pub struct DiskCommitPersistJob {
     pub world_root: PathBuf,
-    pub slot: String,
-    pub game_time: i64,
-    pub saved_at_unix: u64,
+    pub commit_id: String,
+    pub record: rr_vcs::CommitRecord,
+    pub ui_disk: Option<DiskUiSnapshot>,
+    pub trim_autosave_max: Option<usize>,
     pub core_meta: DiskCoreMeta,
     pub levels_meta: DiskLevelsMeta,
     pub globals_tag: Tag,
@@ -276,7 +289,8 @@ pub struct DiskSlotPersistJob {
 }
 
 enum BgDiskJob {
-    PersistSlot(Box<DiskSlotPersistJob>),
+    PersistCommit(Box<DiskCommitPersistJob>),
+    GcRepo { world_root: PathBuf },
     FlushBarrier(mpsc::SyncSender<()>),
 }
 
@@ -291,108 +305,54 @@ enum UiDiskJob {
 static DISK_PERSIST_TX: OnceLock<mpsc::Sender<BgDiskJob>> = OnceLock::new();
 static UI_PERSIST_TX: OnceLock<mpsc::Sender<UiDiskJob>> = OnceLock::new();
 
-fn in_flight_slots_lock() -> &'static Mutex<HashMap<String, usize>> {
-    IN_FLIGHT_PERSIST_SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
+fn in_flight_commits_lock() -> &'static Mutex<HashMap<String, usize>> {
+    IN_FLIGHT_PERSIST_COMMITS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn in_flight_ui_lock() -> &'static Mutex<HashMap<PathBuf, usize>> {
     IN_FLIGHT_UI_PATHS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn ram_slot_ui_metas_lock() -> &'static Mutex<HashMap<String, (i64, u64, u32)>> {
-    RAM_SLOT_UI_METAS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn bump_in_flight_slot(slot: &str, delta: isize) {
-    if let Ok(mut map) = in_flight_slots_lock().lock() {
-        let cur = map.get(slot).copied().unwrap_or(0);
+fn bump_in_flight_commit(commit_id: &str, delta: isize) {
+    if let Ok(mut map) = in_flight_commits_lock().lock() {
+        let cur = map.get(commit_id).copied().unwrap_or(0);
         let next = if delta >= 0 {
             cur.saturating_add(delta as usize)
         } else {
             cur.saturating_sub((-delta) as usize)
         };
         if next == 0 {
-            map.remove(slot);
+            map.remove(commit_id);
         } else {
-            map.insert(slot.to_owned(), next);
+            map.insert(commit_id.to_owned(), next);
         }
     }
 }
 
-pub fn is_slot_persist_in_flight(slot: &str) -> bool {
-    let clean = slot.trim();
-    in_flight_slots_lock()
+fn current_in_flight_commit_ids() -> Vec<String> {
+    let mut ids: Vec<String> = in_flight_commits_lock()
+        .lock()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    PENDING_DISK_PERSISTS.with(|q| {
+        for p in q.borrow().iter() {
+            if !ids.contains(&p.commit_id) {
+                ids.push(p.commit_id.clone());
+            }
+        }
+    });
+    ids
+}
+
+pub fn is_commit_persist_in_flight(commit_id: &str) -> bool {
+    let clean = commit_id.trim();
+    in_flight_commits_lock()
         .lock()
         .is_ok_and(|m| m.get(clean).copied().unwrap_or(0) > 0)
 }
 
-pub fn record_ram_slot_ui_meta(slot: &str, game_time: i64, guests_count: u32) {
-    let clean = slot.trim();
-    if !is_valid_slot_name(clean) {
-        return;
-    }
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    if let Ok(mut map) = ram_slot_ui_metas_lock().lock() {
-        map.insert(clean.to_owned(), (game_time, now_unix, guests_count));
-    }
-}
-
-fn clear_ram_slot_ui_meta_if_tick(slot: &str, game_time: i64) {
-    let clean = slot.trim();
-    if let Ok(mut map) = ram_slot_ui_metas_lock().lock()
-        && map.get(clean).is_some_and(|&(gt, _, _)| gt == game_time)
-    {
-        map.remove(clean);
-    }
-}
-
-pub fn clear_ram_slot_ui_meta(slot: &str) {
-    let clean = slot.trim();
-    if let Ok(mut map) = ram_slot_ui_metas_lock().lock() {
-        map.remove(clean);
-    }
-}
-
-pub fn overlay_pending_slot_ui_entries(entries: &mut Vec<SlotUiEntry>, active_slot: &str) {
-    let metas: Vec<(String, (i64, u64, u32))> = ram_slot_ui_metas_lock()
-        .lock()
-        .map(|m| m.iter().map(|(k, &v)| (k.clone(), v)).collect())
-        .unwrap_or_default();
-    if metas.is_empty() {
-        return;
-    }
-    for (slot, (game_time, saved_at_unix, guests_count)) in metas {
-        if let Some(existing) = entries.iter_mut().find(|e| e.name == slot) {
-            if !existing.exists || saved_at_unix >= existing.saved_at_unix {
-                existing.exists = true;
-                existing.game_time = game_time;
-                existing.saved_at_unix = saved_at_unix;
-                existing.guests_count = guests_count;
-            }
-            existing.is_active = existing.name == active_slot;
-        } else if slot != "default" {
-            entries.push(SlotUiEntry {
-                is_active: slot == active_slot,
-                name: slot,
-                exists: true,
-                game_time,
-                saved_at_unix,
-                guests_count,
-            });
-        }
-    }
-    let default_entry = entries.iter().position(|e| e.name == "default").map(|i| entries.remove(i));
-    entries.sort_by(|a, b| {
-        b.saved_at_unix
-            .cmp(&a.saved_at_unix)
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    if let Some(def) = default_entry {
-        entries.insert(0, def);
-    }
+pub fn is_slot_persist_in_flight(key: &str) -> bool {
+    is_commit_persist_in_flight(key)
 }
 
 fn ui_persist_tx() -> &'static mpsc::Sender<UiDiskJob> {
@@ -431,17 +391,30 @@ fn disk_persist_tx() -> &'static mpsc::Sender<BgDiskJob> {
         let _ = std::thread::Builder::new()
             .name("rreturn-disk-persist".to_owned())
             .spawn(move || {
+                let mut world_stat_caches: HashMap<PathBuf, HashMap<String, (u64, i128, String)>> =
+                    HashMap::new();
                 while let Ok(job) = rx.recv() {
                     match job {
-                        BgDiskJob::PersistSlot(slot_job) => {
-                            let slot_key = slot_job.slot.trim().to_owned();
+                        BgDiskJob::PersistCommit(commit_job) => {
+                            let cid = commit_job.commit_id.clone();
                             let t0 = Instant::now();
-                            worker_process_persist_slot(*slot_job);
+                            let cache = world_stat_caches
+                                .entry(commit_job.world_root.clone())
+                                .or_default();
+                            worker_process_persist_commit(*commit_job, cache);
                             BG_DISK_PERSIST_LAST_NS.store(
                                 t0.elapsed().as_nanos().min(u64::MAX as u128) as u64,
                                 Ordering::Relaxed,
                             );
-                            bump_in_flight_slot(&slot_key, -1);
+                            bump_in_flight_commit(&cid, -1);
+                            BG_DISK_PERSIST_IN_FLIGHT.fetch_sub(1, Ordering::Release);
+                        }
+                        BgDiskJob::GcRepo { world_root } => {
+                            let protected = in_flight_commits_lock()
+                                .lock()
+                                .map(|m| m.keys().cloned().collect::<Vec<_>>())
+                                .unwrap_or_default();
+                            let _ = rr_vcs::gc_unreachable_objects(&world_root, &protected);
                             BG_DISK_PERSIST_IN_FLIGHT.fetch_sub(1, Ordering::Release);
                         }
                         BgDiskJob::FlushBarrier(reply) => {
@@ -454,87 +427,40 @@ fn disk_persist_tx() -> &'static mpsc::Sender<BgDiskJob> {
     })
 }
 
-fn collect_staging_region_files(world_root: &Path, staging_dir: &Path) -> HashSet<PathBuf> {
-    let mut region_files = HashSet::new();
-    let subfolders = ["region", "entities", "poi"];
-    let dims = [
-        "dimensions/minecraft/overworld",
-        "dimensions/minecraft/the_nether",
-        "dimensions/minecraft/the_end",
-    ];
-    for dim_path in dims {
-        for sub in subfolders {
-            let sdir = staging_dir.join(dim_path).join(sub);
-            if !sdir.is_dir() {
-                continue;
-            }
-            if let Ok(entries) = fs::read_dir(&sdir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file()
-                        && let Some(name) = p.file_name()
-                    {
-                        region_files.insert(world_root.join(dim_path).join(sub).join(name));
-                    }
-                }
-            }
-        }
-    }
-    region_files
+fn is_region_rel_path(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    parts.len() == 5
+        && parts[0] == "dimensions"
+        && matches!(parts[3], "region" | "entities" | "poi")
 }
 
-fn worker_process_persist_slot(mut job: DiskSlotPersistJob) {
-    let clean = job.slot.trim().to_owned();
-    if !is_valid_slot_name(&clean) {
+fn worker_process_persist_commit(
+    mut job: DiskCommitPersistJob,
+    stat_cache: &mut HashMap<String, (u64, i128, String)>,
+) {
+    let cid = job.commit_id.clone();
+    if cid.is_empty() {
         return;
     }
-    let cp_dir = slot_dir(&job.world_root, &clean);
-    invalidate_prewarmed_fast_chunks(&cp_dir);
-    let Some(parent_dir) = cp_dir.parent() else {
-        return;
-    };
-    if fs::create_dir_all(parent_dir).is_err() {
-        return;
-    }
-    let tag_name = if clean == "default" {
-        "checkpoint"
-    } else {
-        clean.as_str()
-    };
-    let staging_dir = parent_dir.join(format!(".{tag_name}.staging"));
-    let backup_dir = parent_dir.join(format!(".{tag_name}.bak"));
-    if staging_dir.exists() && fs::remove_dir_all(&staging_dir).is_err() {
+    let tree_dir = rr_vcs::commit_tree_dir(&job.world_root, &cid);
+    invalidate_prewarmed_fast_chunks(&tree_dir);
+
+    let stage_dir = rr_vcs::commit_dir(&job.world_root, &cid).join(".stage");
+    if stage_dir.exists() && fs::remove_dir_all(&stage_dir).is_err() {
         return;
     }
 
-    let write_stage = (|| -> std::io::Result<()> {
-        fs::create_dir_all(&staging_dir)?;
+    let write_res = (|| -> std::io::Result<BTreeMap<String, String>> {
+        fs::create_dir_all(&stage_dir)?;
 
-        {
+        let mut blobs = {
             set_bg_disk_copying_world(true);
             let _guard = BgWorldCopyGuard;
-            let level_dat = job.world_root.join("level.dat");
-            if !level_dat.is_file() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "level.dat missing",
-                ));
-            }
-            try_copy_file_preserve_mtime(&level_dat, &staging_dir.join("level.dat"))?;
-            try_copy_dir_recursive(&job.world_root.join("players"), &staging_dir.join("players"))?;
-            try_copy_dir_recursive(&job.world_root.join("data"), &staging_dir.join("data"))?;
-            try_copy_dir_recursive(
-                &job.world_root.join("dimensions"),
-                &staging_dir.join("dimensions"),
-            )?;
-            try_copy_dir_recursive(
-                &job.world_root.join("generated"),
-                &staging_dir.join("generated"),
-            )?;
-        }
+            ingest_live_world_files_to_blobs(&job.world_root, stat_cache)?
+        };
 
         for (dim, _) in &job.chunks_by_dim {
-            let dim_root = dimension_dir(&staging_dir, dim.id());
+            let dim_root = dimension_dir(&stage_dir, dim.id());
             let _ = fs::create_dir_all(&dim_root);
         }
 
@@ -542,7 +468,7 @@ fn worker_process_persist_slot(mut job: DiskSlotPersistJob) {
             if ents.is_empty() {
                 continue;
             }
-            let dim_root = dimension_dir(&staging_dir, dim.id());
+            let dim_root = dimension_dir(&stage_dir, dim.id());
             let _ = fs::create_dir_all(&dim_root);
             let sd = SaveDir::new(dim_root, shape);
             let _ = sd.save_entities(ents);
@@ -552,7 +478,7 @@ fn worker_process_persist_slot(mut job: DiskSlotPersistJob) {
             if chunks.is_empty() {
                 continue;
             }
-            let dim_root = dimension_dir(&staging_dir, dim.id());
+            let dim_root = dimension_dir(&stage_dir, dim.id());
             let _ = fs::create_dir_all(&dim_root);
             let sd = SaveDir::new(dim_root, shape);
             if let Some(tables) = &job.save_tables {
@@ -561,93 +487,125 @@ fn worker_process_persist_slot(mut job: DiskSlotPersistJob) {
             let _ = sd.save(&chunks, job.registry, &job.biomes);
         }
 
+        let mut no_cache = HashMap::new();
+        ingest_world_dir_recursive(
+            &job.world_root,
+            &stage_dir.join("dimensions"),
+            "dimensions",
+            &mut no_cache,
+            &mut blobs,
+        )?;
+
         if let Some(fast_bytes) =
             encode_fast_chunks_payload(&job.chunks_by_dim, &job.fast_meta_by_dim)
         {
-            let mut f = fs::File::create(staging_dir.join("chunks_fast.rrch"))?;
-            f.write_all(&fast_bytes)?;
+            let sha = rr_vcs::store_object_bytes(&job.world_root, &fast_bytes)?;
+            blobs.insert("chunks_fast.rrch".to_owned(), sha);
         }
 
-        let region_set = collect_staging_region_files(&job.world_root, &staging_dir);
-        let mut rel_regions: Vec<String> = region_set
-            .iter()
-            .filter_map(|p| {
-                p.strip_prefix(&job.world_root)
-                    .ok()
-                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-            })
-            .collect();
+        let mut region_set = HashSet::new();
+        let mut rel_regions = Vec::new();
+        for rel in blobs.keys() {
+            if is_region_rel_path(rel) {
+                region_set.insert(job.world_root.join(rel));
+                rel_regions.push(rel.clone());
+            }
+        }
         rel_regions.sort_unstable();
         job.core_meta.region_files = rel_regions;
 
-        write_dat(&staging_dir.join("rreturn_globals.dat"), job.globals_tag)
+        let globals_path = stage_dir.join("rreturn_globals.dat");
+        write_dat(&globals_path, job.globals_tag)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let globals_bytes = fs::read(&globals_path)?;
+        blobs.insert(
+            "rreturn_globals.dat".to_owned(),
+            rr_vcs::store_object_bytes(&job.world_root, &globals_bytes)?,
+        );
 
+        let rrsn_path = stage_dir.join("checkpoint.rrsn");
         write_rrsn_file(
-            &staging_dir.join("checkpoint.rrsn"),
-            job.game_time,
-            job.saved_at_unix,
+            &rrsn_path,
+            job.record.game_time,
+            job.record.saved_at_unix,
             job.core_meta.guests.len() as u32,
             &job.core_meta,
             &job.levels_meta,
         )?;
+        let rrsn_bytes = fs::read(&rrsn_path)?;
+        blobs.insert(
+            "checkpoint.rrsn".to_owned(),
+            rr_vcs::store_object_bytes(&job.world_root, &rrsn_bytes)?,
+        );
 
-        let existing_ui = cp_dir.join("ui.rrsn");
-        if existing_ui.is_file() && !staging_dir.join("ui.rrsn").is_file() {
-            let _ = try_copy_file_preserve_mtime(&existing_ui, &staging_dir.join("ui.rrsn"));
+        if let Some(ref ui_disk) = job.ui_disk {
+            let ui_path = stage_dir.join("ui.rrsn");
+            write_rrui_file(&ui_path, ui_disk)?;
+            let ui_bytes = fs::read(&ui_path)?;
+            blobs.insert(
+                "ui.rrsn".to_owned(),
+                rr_vcs::store_object_bytes(&job.world_root, &ui_bytes)?,
+            );
         }
-        set_slot_disk_region_files(&clean, region_set);
-        Ok(())
+
+        set_commit_disk_region_files(&cid, region_set);
+        Ok(blobs)
     })();
 
-    if write_stage.is_err() {
-        let _ = fs::remove_dir_all(&staging_dir);
+    let _ = fs::remove_dir_all(&stage_dir);
+    let Ok(blobs) = write_res else {
         return;
-    }
+    };
+    job.record.blobs = blobs;
+    let _ = rr_vcs::finalize_commit_record(&job.world_root, job.record, true);
+    invalidate_prewarmed_fast_chunks(&tree_dir);
 
-    if backup_dir.exists() && fs::remove_dir_all(&backup_dir).is_err() {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return;
+    if let Some(max_commits) = job.trim_autosave_max
+        && max_commits > 0
+        && rr_vcs::trim_branch_history(&job.world_root, rr_vcs::AUTOSAVE_BRANCH, max_commits) > 0
+    {
+        let protected = current_in_flight_commit_ids();
+        let _ = rr_vcs::gc_unreachable_objects(&job.world_root, &protected);
     }
-
-    let had_existing = cp_dir.exists();
-    if had_existing && fs::rename(&cp_dir, &backup_dir).is_err() {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return;
-    }
-
-    if fs::rename(&staging_dir, &cp_dir).is_err() {
-        if had_existing {
-            let _ = fs::rename(&backup_dir, &cp_dir);
-        }
-        let _ = fs::remove_dir_all(&staging_dir);
-        return;
-    }
-
-    if had_existing {
-        let _ = fs::remove_dir_all(&backup_dir);
-    }
-    invalidate_prewarmed_fast_chunks(&cp_dir);
-    clear_ram_slot_ui_meta_if_tick(&clean, job.game_time);
 }
 
-pub fn enqueue_pending_disk_persist(world_root: &Path, slot: &str, snap: Arc<TimelineSnapshot>) {
-    let clean = slot.trim().to_owned();
-    if !is_valid_slot_name(&clean) {
+pub fn enqueue_pending_disk_persist_commit(
+    world_root: &Path,
+    record: rr_vcs::CommitRecord,
+    snap: Arc<TimelineSnapshot>,
+    ui_disk: Option<DiskUiSnapshot>,
+    trim_autosave_max: Option<usize>,
+) {
+    let cid = record.id.clone();
+    if cid.is_empty() {
         return;
     }
-    invalidate_prewarmed_fast_chunks(&slot_dir(world_root, &clean));
+    invalidate_prewarmed_fast_chunks(&commit_cp_dir(world_root, &cid));
     let wr = world_root.to_path_buf();
-    record_ram_slot_ui_meta(&clean, snap.game_time, snap.guests.len() as u32);
     PENDING_DISK_PERSISTS.with(|q| {
         let mut q = q.borrow_mut();
-        q.retain(|p| p.slot != clean);
-        q.push_back(PendingDiskPersist {
-            slot: clean,
+        q.retain(|p| p.commit_id != cid);
+        q.push_back(PendingDiskPersistCommit {
+            commit_id: cid,
             world_root: wr,
             snap,
+            record,
+            ui_disk,
+            trim_autosave_max,
         });
     });
+}
+
+pub fn enqueue_bg_vcs_gc(world_root: &Path) {
+    BG_DISK_PERSIST_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+    if disk_persist_tx()
+        .send(BgDiskJob::GcRepo {
+            world_root: world_root.to_path_buf(),
+        })
+        .is_err()
+    {
+        BG_DISK_PERSIST_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 fn level_has_any_entities(l: &LevelSnapshot) -> bool {
@@ -673,7 +631,7 @@ fn level_has_any_entities(l: &LevelSnapshot) -> bool {
         || !l.ominous_spawners.is_empty()
 }
 
-fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersist) {
+fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersistCommit) {
     if game.remote.is_some() {
         return;
     }
@@ -763,19 +721,17 @@ fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersi
         }
     }
 
-    let saved_at_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let core_meta = build_disk_core_meta(&item.world_root, &item.slot, saved_at_unix, snap);
+    let core_meta =
+        build_disk_core_meta(&item.world_root, &item.commit_id, item.record.saved_at_unix, snap);
     let levels_meta = build_disk_levels_meta(snap);
     let globals_tag = build_rreturn_globals_tag(snap, Some(game.res.facts()));
 
-    let job = DiskSlotPersistJob {
+    let job = DiskCommitPersistJob {
         world_root: item.world_root,
-        slot: item.slot,
-        game_time: snap.game_time,
-        saved_at_unix,
+        commit_id: item.commit_id.clone(),
+        record: item.record,
+        ui_disk: item.ui_disk,
+        trim_autosave_max: item.trim_autosave_max,
         core_meta,
         levels_meta,
         globals_tag,
@@ -788,14 +744,13 @@ fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersi
         save_tables: game.save.tables.get().cloned(),
     };
 
-    let clean_slot = job.slot.clone();
-    bump_in_flight_slot(&clean_slot, 1);
+    bump_in_flight_commit(&item.commit_id, 1);
     BG_DISK_PERSIST_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
     if disk_persist_tx()
-        .send(BgDiskJob::PersistSlot(Box::new(job)))
+        .send(BgDiskJob::PersistCommit(Box::new(job)))
         .is_err()
     {
-        bump_in_flight_slot(&clean_slot, -1);
+        bump_in_flight_commit(&item.commit_id, -1);
         BG_DISK_PERSIST_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -817,24 +772,31 @@ pub fn dispatch_all_pending_disk_persists(game: &mut Game<'_>) {
     }
 }
 
-pub fn prepare_disk_for_slot_rollback(game: &mut Game<'_>, slot: &str, need_disk: bool) {
+pub fn prepare_disk_for_commit_rollback(game: &mut Game<'_>, commit_id: &str, need_disk: bool) {
     dispatch_all_pending_disk_persists(game);
     if !need_disk {
         return;
     }
     wait_if_bg_disk_copying_world();
-    if is_slot_persist_in_flight(slot) {
+    if is_commit_persist_in_flight(commit_id) {
         flush_background_disk_worker_only();
     }
 }
 
-pub fn discard_or_wait_slot_disk_persist(slot: &str) {
-    let clean = slot.trim();
-    clear_ram_slot_ui_meta(clean);
-    PENDING_DISK_PERSISTS.with(|q| q.borrow_mut().retain(|p| p.slot != clean));
-    if is_slot_persist_in_flight(clean) {
+pub fn prepare_disk_for_slot_rollback(game: &mut Game<'_>, key: &str, need_disk: bool) {
+    prepare_disk_for_commit_rollback(game, key, need_disk);
+}
+
+pub fn discard_or_wait_commit_disk_persist(commit_id: &str) {
+    let clean = commit_id.trim();
+    PENDING_DISK_PERSISTS.with(|q| q.borrow_mut().retain(|p| p.commit_id != clean));
+    if is_commit_persist_in_flight(clean) {
         flush_background_disk_worker_only();
     }
+}
+
+pub fn discard_or_wait_slot_disk_persist(key: &str) {
+    discard_or_wait_commit_disk_persist(key);
 }
 
 pub fn flush_and_wait_disk_persists(game: &mut Game<'_>) {
@@ -874,7 +836,10 @@ pub fn enqueue_ui_disk_persist(path: PathBuf, ui: DiskUiSnapshot) {
     }
     BG_DISK_PERSIST_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
     if ui_persist_tx()
-        .send(UiDiskJob::PersistUi { path: path.clone(), ui })
+        .send(UiDiskJob::PersistUi {
+            path: path.clone(),
+            ui,
+        })
         .is_err()
     {
         if let Ok(mut map) = in_flight_ui_lock().lock() {
@@ -941,9 +906,6 @@ pub fn prewarm_fast_chunks_async(cp_dir: PathBuf) {
 
 pub fn clear_pending_disk_persists() {
     PENDING_DISK_PERSISTS.with(|q| q.borrow_mut().clear());
-    if let Ok(mut map) = ram_slot_ui_metas_lock().lock() {
-        map.clear();
-    }
     clear_prewarmed_fast_chunks();
-    clear_all_slot_disk_region_files();
+    clear_all_commit_disk_region_files();
 }

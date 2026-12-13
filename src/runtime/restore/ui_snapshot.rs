@@ -9,8 +9,11 @@ use super::scrub_timeline::with_scrub_ring;
 use super::scrub_hud::{
     clamp_virtual_cursor_to_gui, get_scrub_real_cursor, get_scrub_virtual_cursor,
 };
-use super::storage::slot_dir;
-use super::disk_persist::flush_ui_disk_persist_for_path;
+use super::disk_persist::{
+    flush_background_disk_worker_only, flush_ui_disk_persist_for_path,
+    is_commit_persist_in_flight,
+};
+use super::storage::ensure_commit_tree_ready;
 use super::types::*;
 use horizon_client::{
     chat::{self, ChatSource},
@@ -341,7 +344,9 @@ pub fn is_text_input_focused(game: &Game<'_>) -> bool {
 
 
 pub fn ui_slot_file(world_root: &Path, slot: &str) -> PathBuf {
-    slot_dir(world_root, slot).join("ui.rrsn")
+    let cid = rr_vcs::resolve_commit_id(world_root, slot.trim())
+        .unwrap_or_else(|_| slot.trim().to_owned());
+    rr_vcs::commit_dir(world_root, &cid).join("ui.rrsn")
 }
 
 pub fn save_client_ui_slot(world_root: &Path, slot: &str, snap: ClientUiSnapshot) {
@@ -361,10 +366,23 @@ pub fn load_disk_client_ui_slot_only(
     if world_root.as_os_str().is_empty() {
         return None;
     }
-    let path = ui_slot_file(world_root, slot);
-    flush_ui_disk_persist_for_path(&path);
-    let disk: DiskUiSnapshot = read_rrui_file(&path)?;
-    Some(Arc::new(disk.to_live()))
+    let cid = rr_vcs::resolve_commit_id(world_root, slot.trim())
+        .unwrap_or_else(|_| slot.trim().to_owned());
+    let sidecar = rr_vcs::commit_dir(world_root, &cid).join("ui.rrsn");
+    flush_ui_disk_persist_for_path(&sidecar);
+    if let Some(disk) = read_rrui_file::<DiskUiSnapshot>(&sidecar) {
+        return Some(Arc::new(disk.to_live()));
+    }
+    if is_commit_persist_in_flight(&cid) {
+        flush_background_disk_worker_only();
+    }
+    if ensure_commit_tree_ready(world_root, &cid) {
+        let tree_ui = rr_vcs::commit_tree_dir(world_root, &cid).join("ui.rrsn");
+        if let Some(disk) = read_rrui_file::<DiskUiSnapshot>(&tree_ui) {
+            return Some(Arc::new(disk.to_live()));
+        }
+    }
+    None
 }
 
 pub fn load_client_ui_slot(world_root: &Path, slot: &str) -> Option<Arc<ClientUiSnapshot>> {

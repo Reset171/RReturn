@@ -11,7 +11,7 @@ use horizon_client::{
 use horizon_core::ticks::ChunkTicks;
 use horizon_world::nbt::Tag;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::Path,
 };
@@ -601,6 +601,110 @@ pub fn build_rreturn_globals_tag(
     Tag::compound(globals_entries)
 }
 
+pub fn ingest_world_dir_recursive(
+    world_root: &Path,
+    dir: &Path,
+    rel_prefix: &str,
+    stat_cache: &mut HashMap<String, (u64, i128, String)>,
+    blobs: &mut BTreeMap<String, String>,
+) -> std::io::Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let rel = format!("{rel_prefix}/{name}");
+        if p.is_dir() {
+            ingest_world_dir_recursive(world_root, &p, &rel, stat_cache, blobs)?;
+        } else if p.is_file() {
+            let sha = rr_vcs::ingest_file_to_store(world_root, &p, &rel, stat_cache)?;
+            blobs.insert(rel, sha);
+        }
+    }
+    Ok(())
+}
+
+pub fn ingest_live_world_files_to_blobs(
+    world_root: &Path,
+    stat_cache: &mut HashMap<String, (u64, i128, String)>,
+) -> std::io::Result<BTreeMap<String, String>> {
+    let level_dat = world_root.join("level.dat");
+    if !level_dat.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "level.dat missing",
+        ));
+    }
+    let mut blobs = BTreeMap::new();
+    let lvl_sha = rr_vcs::ingest_file_to_store(world_root, &level_dat, "level.dat", stat_cache)?;
+    blobs.insert("level.dat".to_owned(), lvl_sha);
+    for dir_name in ["players", "data", "dimensions", "generated"] {
+        ingest_world_dir_recursive(
+            world_root,
+            &world_root.join(dir_name),
+            dir_name,
+            stat_cache,
+            &mut blobs,
+        )?;
+    }
+    Ok(blobs)
+}
+
+pub fn save_commit_to_disk_with_facts(
+    world_root: &Path,
+    mut record: rr_vcs::CommitRecord,
+    snap: &TimelineSnapshot,
+    facts: Option<&horizon_client::blocks::BlockFacts>,
+) -> Option<rr_vcs::CommitRecord> {
+    let mut stat_cache = HashMap::new();
+    let mut blobs = ingest_live_world_files_to_blobs(world_root, &mut stat_cache).ok()?;
+
+    let stage_dir = rr_vcs::commit_dir(world_root, &record.id).join(".sync_stage");
+    let _ = fs::remove_dir_all(&stage_dir);
+    if fs::create_dir_all(&stage_dir).is_err() {
+        return None;
+    }
+
+    let write_res = (|| -> std::io::Result<()> {
+        let globals_path = stage_dir.join("rreturn_globals.dat");
+        write_dat(&globals_path, build_rreturn_globals_tag(snap, facts))
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let g_bytes = fs::read(&globals_path)?;
+        blobs.insert(
+            "rreturn_globals.dat".to_owned(),
+            rr_vcs::store_object_bytes(world_root, &g_bytes)?,
+        );
+
+        let core_meta =
+            build_disk_core_meta(world_root, &record.id, record.saved_at_unix, snap);
+        let levels_meta = build_disk_levels_meta(snap);
+        let rrsn_path = stage_dir.join("checkpoint.rrsn");
+        write_rrsn_file(
+            &rrsn_path,
+            snap.game_time,
+            record.saved_at_unix,
+            core_meta.guests.len() as u32,
+            &core_meta,
+            &levels_meta,
+        )?;
+        let rrsn_bytes = fs::read(&rrsn_path)?;
+        blobs.insert(
+            "checkpoint.rrsn".to_owned(),
+            rr_vcs::store_object_bytes(world_root, &rrsn_bytes)?,
+        );
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&stage_dir);
+    if write_res.is_err() {
+        return None;
+    }
+    record.blobs = blobs;
+    rr_vcs::finalize_commit_record(world_root, record, true).ok()
+}
+
 pub fn save_slot_to_disk_with_facts(
     world_root: &Path,
     slot: &str,
@@ -608,110 +712,26 @@ pub fn save_slot_to_disk_with_facts(
     facts: Option<&horizon_client::blocks::BlockFacts>,
 ) -> bool {
     let clean = slot.trim();
-    if !is_valid_slot_name(clean) {
+    if !rr_vcs::is_valid_branch_name(clean) {
         return false;
     }
-    let cp_dir = slot_dir(world_root, clean);
-    let Some(parent_dir) = cp_dir.parent() else {
+    let saved_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let Ok((rec, _)) = rr_vcs::prepare_new_commit_target(
+        world_root,
+        Some(clean),
+        rr_vcs::CommitKind::Api,
+        String::new(),
+        snap.game_time,
+        snap.day_time,
+        saved_at_unix,
+        snap.guests.len() as u32,
+        Dim::Overworld.id(),
+        BTreeMap::new(),
+    ) else {
         return false;
     };
-    if fs::create_dir_all(parent_dir).is_err() {
-        return false;
-    }
-
-    let tag_name = if clean == "default" {
-        "checkpoint"
-    } else {
-        clean
-    };
-    let staging_dir = parent_dir.join(format!(".{tag_name}.staging"));
-    let backup_dir = parent_dir.join(format!(".{tag_name}.bak"));
-
-    if staging_dir.exists() && fs::remove_dir_all(&staging_dir).is_err() {
-        return false;
-    }
-
-    let write_stage = (|| -> std::io::Result<()> {
-        fs::create_dir_all(&staging_dir)?;
-
-        let level_dat = world_root.join("level.dat");
-        if !level_dat.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "level.dat missing",
-            ));
-        }
-        try_copy_file_preserve_mtime(&level_dat, &staging_dir.join("level.dat"))?;
-
-        try_copy_dir_recursive(&world_root.join("players"), &staging_dir.join("players"))?;
-        try_copy_dir_recursive(&world_root.join("data"), &staging_dir.join("data"))?;
-        try_copy_dir_recursive(
-            &world_root.join("dimensions"),
-            &staging_dir.join("dimensions"),
-        )?;
-        try_copy_dir_recursive(
-            &world_root.join("generated"),
-            &staging_dir.join("generated"),
-        )?;
-
-        write_dat(
-            &staging_dir.join("rreturn_globals.dat"),
-            build_rreturn_globals_tag(snap, facts),
-        )
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-
-        let saved_at_unix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let core_meta = build_disk_core_meta(world_root, clean, saved_at_unix, snap);
-        let levels_meta = build_disk_levels_meta(snap);
-        write_rrsn_file(
-            &staging_dir.join("checkpoint.rrsn"),
-            snap.game_time,
-            saved_at_unix,
-            core_meta.guests.len() as u32,
-            &core_meta,
-            &levels_meta,
-        )?;
-        let existing_ui = cp_dir.join("ui.rrsn");
-        if existing_ui.is_file() && !staging_dir.join("ui.rrsn").is_file() {
-            let _ = try_copy_file_preserve_mtime(&existing_ui, &staging_dir.join("ui.rrsn"));
-        }
-        Ok(())
-    })();
-
-    if write_stage.is_err() {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return false;
-    }
-
-    if backup_dir.exists() && fs::remove_dir_all(&backup_dir).is_err() {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return false;
-    }
-
-    let had_existing = cp_dir.exists();
-    if had_existing && fs::rename(&cp_dir, &backup_dir).is_err() {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return false;
-    }
-
-    if fs::rename(&staging_dir, &cp_dir).is_err() {
-        if had_existing {
-            let _ = fs::rename(&backup_dir, &cp_dir);
-        }
-        let _ = fs::remove_dir_all(&staging_dir);
-        return false;
-    }
-
-    if had_existing {
-        let _ = fs::remove_dir_all(&backup_dir);
-    }
-
-    true
-}
-
-pub fn save_checkpoint_to_disk(world_root: &Path, snap: &TimelineSnapshot) -> bool {
-    save_slot_to_disk(world_root, "default", snap)
+    save_commit_to_disk_with_facts(world_root, rec, snap, facts).is_some()
 }

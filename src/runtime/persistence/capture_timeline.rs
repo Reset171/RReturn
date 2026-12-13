@@ -3,10 +3,13 @@ use super::super::{
 };
 use super::det_rng::*;
 use super::det_tnt_rng::set_tnt_window_anchor;
-use super::persistence::{save_checkpoint_to_disk, save_slot_to_disk_with_facts};
+use super::disk_persist::{
+    bg_disk_persist_last_ns, enqueue_pending_disk_persist_commit,
+};
+use super::disk_schema_entities::DiskUiSnapshot;
 use super::scrub_perf::*;
 use super::snapshots::*;
-use super::storage::is_slot_storage_writable;
+use super::storage::is_vcs_storage_writable;
 use super::types::*;
 use horizon_client::{
     chunk::Chunk,
@@ -34,7 +37,16 @@ use super::capture::*;
 use super::capture_parked::*;
 
 pub fn create_checkpoint_on_server(game: &mut Game<'_>, requester: Option<u128>) -> bool {
-    create_slot_checkpoint_on_server(game, requester, "default")
+    create_commit_on_server_opts(
+        game,
+        requester,
+        None,
+        rr_vcs::CommitKind::Hotkey,
+        "",
+        true,
+        None,
+    )
+    .is_some()
 }
 
 pub fn capture_guests_snapshot(game: &Game<'_>) -> (HashMap<u128, GuestSnapshot>, Vec<u128>) {
@@ -333,6 +345,8 @@ pub fn capture_timeline_snapshot_in_memory(game: &Game<'_>) -> Arc<TimelineSnaps
     })
 }
 
+static RAM_COMMIT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub fn create_slot_checkpoint_on_server(
     game: &mut Game<'_>,
     requester: Option<u128>,
@@ -347,21 +361,122 @@ pub fn create_slot_checkpoint_on_server_opts(
     slot: &str,
     queue_disk: bool,
 ) -> bool {
-    if !is_valid_slot_name(slot.trim()) {
-        return false;
+    let clean = slot.trim();
+    if clean == "__bench_tmp__" && !queue_disk {
+        return create_ephemeral_ram_snapshot(game, clean);
     }
-    let save_reason = current_save_reason(rr_api::SaveReason::Command);
-    let (eff_queue_disk, _silent_chat) =
-        match api_before_save(game, &save_reason, slot, queue_disk, false) {
+    let explicit = if clean.is_empty() || clean == "default" {
+        None
+    } else {
+        Some(clean)
+    };
+    create_commit_on_server_opts(
+        game,
+        requester,
+        explicit,
+        rr_vcs::CommitKind::Manual,
+        "",
+        queue_disk,
+        None,
+    )
+    .is_some()
+}
+
+pub fn create_ephemeral_ram_snapshot(game: &mut Game<'_>, key: &str) -> bool {
+    create_commit_internal(
+        game,
+        None,
+        Some(key),
+        rr_vcs::CommitKind::Api,
+        "",
+        false,
+        None,
+        true,
+    )
+    .is_some()
+}
+
+pub fn create_commit_on_server_opts(
+    game: &mut Game<'_>,
+    requester: Option<u128>,
+    explicit_branch: Option<&str>,
+    kind: rr_vcs::CommitKind,
+    message: &str,
+    queue_disk: bool,
+    ui_disk: Option<DiskUiSnapshot>,
+) -> Option<String> {
+    create_commit_internal(
+        game,
+        requester,
+        explicit_branch,
+        kind,
+        message,
+        queue_disk,
+        ui_disk,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_commit_internal(
+    game: &mut Game<'_>,
+    requester: Option<u128>,
+    explicit_branch: Option<&str>,
+    kind: rr_vcs::CommitKind,
+    message: &str,
+    queue_disk: bool,
+    ui_disk: Option<DiskUiSnapshot>,
+    ephemeral: bool,
+) -> Option<String> {
+    if !ephemeral
+        && let Some(b) = explicit_branch
+        && !rr_vcs::is_valid_branch_name(b.trim())
+    {
+        return None;
+    }
+    let target_ref_label = if let Some(b) = explicit_branch {
+        b.trim().to_owned()
+    } else {
+        with_state(|st| st.active_ref_label())
+    };
+    let default_reason = match kind {
+        rr_vcs::CommitKind::Hotkey => rr_api::SaveReason::Hotkey,
+        rr_vcs::CommitKind::Manual => rr_api::SaveReason::SlotSave,
+        rr_vcs::CommitKind::Autosave => rr_api::SaveReason::Autosave,
+        rr_vcs::CommitKind::Boss => rr_api::SaveReason::BossDefeat,
+        rr_vcs::CommitKind::Api => rr_api::SaveReason::Command,
+    };
+    let save_reason = current_save_reason(default_reason);
+    let (eff_queue_disk, _silent_chat) = if ephemeral {
+        (false, true)
+    } else {
+        match api_before_save(game, &save_reason, &target_ref_label, queue_disk, false) {
             Ok(v) => v,
             Err(_) => {
-                api_after_save(&save_reason, slot, game.world.game_time, false, 0, 0, 0.0);
-                return false;
+                api_after_save(
+                    &save_reason,
+                    &target_ref_label,
+                    game.world.game_time,
+                    false,
+                    0,
+                    0,
+                    0.0,
+                );
+                return None;
             }
-        };
-    if eff_queue_disk && !is_slot_storage_writable(&game.world_root, slot) {
-        api_after_save(&save_reason, slot, game.world.game_time, false, 0, 0, 0.0);
-        return false;
+        }
+    };
+    if !ephemeral && eff_queue_disk && !is_vcs_storage_writable(&game.world_root) {
+        api_after_save(
+            &save_reason,
+            &target_ref_label,
+            game.world.game_time,
+            false,
+            0,
+            0,
+            0.0,
+        );
+        return None;
     }
     let t_capture_start = std::time::Instant::now();
     let now = game.world.game_time;
@@ -527,21 +642,78 @@ pub fn create_slot_checkpoint_on_server_opts(
         client_use_duration: game.use_duration,
         client_use_ticks_set: false,
         client_crossbow_sounds: game.crossbow_sounds,
-        custom_states: api_capture_custom_states(game, slot, &save_reason, false),
+        custom_states: api_capture_custom_states(game, &target_ref_label, &save_reason, false),
     });
     bench_accum(Phase::CaptureGlobals, t_globals);
+
+    let saved_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let clean_branch = explicit_branch.map(str::trim);
+
+    let (commit_id, vcs_record_opt) = if ephemeral {
+        (target_ref_label.clone(), None)
+    } else if eff_queue_disk {
+        let Ok((rec, next_head)) = rr_vcs::prepare_new_commit_target(
+            &game.world_root,
+            clean_branch,
+            kind,
+            message.to_owned(),
+            now,
+            game.world.day_time,
+            saved_at_unix,
+            timeline.guests.len() as u32,
+            game.dim.id(),
+            BTreeMap::new(),
+        ) else {
+            api_after_save(&save_reason, &target_ref_label, now, false, 0, 0, 0.0);
+            return None;
+        };
+        if clean_branch.is_none() {
+            let cid = rec.id.clone();
+            with_state_mut(|st| st.sync_head(next_head, Some(cid)));
+        } else if clean_branch == Some(rr_vcs::AUTOSAVE_BRANCH) {
+            with_state_mut(|st| st.has_autosave = true);
+        }
+        (rec.id.clone(), Some(rec))
+    } else {
+        let seq = RAM_COMMIT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ram_id = format!("ram_{:08x}_{:04x}", now as u64, seq);
+        if clean_branch.is_none() {
+            let cur_head = with_state(|st| st.head_state.clone());
+            let next_head = match cur_head {
+                rr_vcs::HeadState::Detached { .. } => rr_vcs::HeadState::Detached {
+                    commit: ram_id.clone(),
+                },
+                rr_vcs::HeadState::None => rr_vcs::HeadState::Branch {
+                    branch: rr_vcs::DEFAULT_MAIN_BRANCH.to_owned(),
+                },
+                other => other,
+            };
+            let cid = ram_id.clone();
+            with_state_mut(|st| st.sync_head(next_head, Some(cid)));
+        } else if clean_branch == Some(rr_vcs::AUTOSAVE_BRANCH) {
+            with_state_mut(|st| st.has_autosave = true);
+        }
+        (ram_id, None)
+    };
 
     let t_world_state = std::time::Instant::now();
     with_state_mut(|st| {
         st.anchor_ids = anchor_set;
-        st.has_checkpoint = true;
-        st.last_save_tick = now;
-        st.current_intensity = 0.0;
-        st.peak_intensity = 0.0;
-        st.relax_ticks = 0;
+        if clean_branch.is_none() {
+            st.has_checkpoint = true;
+        }
+        if !ephemeral {
+            st.last_save_tick = now;
+            st.current_intensity = 0.0;
+            st.peak_intensity = 0.0;
+            st.relax_ticks = 0;
+        }
     });
 
-    set_slot_snapshot(slot, Arc::clone(&timeline));
+    set_commit_snapshot(&commit_id, Arc::clone(&timeline));
 
     let t_cli = std::time::Instant::now();
     let client_snap = Arc::new(ClientBlockSnapshot {
@@ -550,18 +722,30 @@ pub fn create_slot_checkpoint_on_server_opts(
         changed_hint: None,
         removed_hint: None,
     });
-    set_client_slot_snapshot(slot, client_snap);
+    set_client_commit_snapshot(&commit_id, client_snap);
     let client_snap_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
 
-    if let Ok(mut tr) = loop_tracker().write() {
-        tr.on_checkpoint(game.world.game_time);
+    if !ephemeral {
+        if let Ok(mut tr) = loop_tracker().write() {
+            tr.on_checkpoint(game.world.game_time);
+        }
+        set_tnt_window_anchor(now);
+        record_scrub_checkpoint_marker(game.world.game_time);
     }
-    set_tnt_window_anchor(now);
-    record_scrub_checkpoint_marker(game.world.game_time);
 
     let t_queue = std::time::Instant::now();
-    if eff_queue_disk {
-        enqueue_pending_disk_persist(&game.world_root, slot, timeline);
+    if eff_queue_disk
+        && let Some(rec) = vcs_record_opt
+    {
+        let trim_max = (clean_branch == Some(rr_vcs::AUTOSAVE_BRANCH))
+            .then(|| with_state(|st| st.autosave_max_commits.max(0) as usize));
+        enqueue_pending_disk_persist_commit(
+            &game.world_root,
+            rec,
+            timeline,
+            ui_disk,
+            trim_max,
+        );
     }
     let queue_persist_ns = t_queue.elapsed().as_nanos().min(u64::MAX as u128) as u64;
     bench_add_ns(Phase::QueueDiskPersist, queue_persist_ns);
@@ -591,16 +775,18 @@ pub fn create_slot_checkpoint_on_server_opts(
         cow_chunks_reused,
         cow_entity_lists_reused,
     };
-    with_state_mut(|st| st.last_save_benchmark = Some(save_bench));
-    enqueue_save_bench_log(&game.world_root, slot, save_bench, eff_queue_disk);
-    api_after_save(
-        &save_reason,
-        slot,
-        now,
-        true,
-        total_chunks,
-        total_mobs,
-        save_bench.total_ms,
-    );
-    true
+    if !ephemeral {
+        with_state_mut(|st| st.last_save_benchmark = Some(save_bench));
+        enqueue_save_bench_log(&game.world_root, &target_ref_label, save_bench, eff_queue_disk);
+        api_after_save(
+            &save_reason,
+            &target_ref_label,
+            now,
+            true,
+            total_chunks,
+            total_mobs,
+            save_bench.total_ms,
+        );
+    }
+    Some(commit_id)
 }

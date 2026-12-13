@@ -346,45 +346,47 @@ pub struct ClientBlockSnapshot {
     pub removed_hint: Option<Arc<Vec<(i32, i32)>>>,
 }
 
-static CLIENT_SNAPSHOT: OnceLock<RwLock<Option<Arc<ClientBlockSnapshot>>>> = OnceLock::new();
-static CLIENT_SLOTS: OnceLock<RwLock<FxHashMap<String, Arc<ClientBlockSnapshot>>>> =
+const MAX_CLIENT_BLOCK_CACHED: usize = 12;
+static CLIENT_COMMIT_SNAPSHOTS: OnceLock<RwLock<HashMap<String, Arc<ClientBlockSnapshot>>>> =
     OnceLock::new();
+static CLIENT_COMMIT_LRU: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
 
-fn client_snapshot_lock() -> &'static RwLock<Option<Arc<ClientBlockSnapshot>>> {
-    CLIENT_SNAPSHOT.get_or_init(|| RwLock::new(None))
+fn client_commits_lock() -> &'static RwLock<HashMap<String, Arc<ClientBlockSnapshot>>> {
+    CLIENT_COMMIT_SNAPSHOTS.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn client_slots_lock() -> &'static RwLock<FxHashMap<String, Arc<ClientBlockSnapshot>>> {
-    CLIENT_SLOTS.get_or_init(|| RwLock::new(FxHashMap::default()))
+fn client_commits_lru_lock() -> &'static Mutex<VecDeque<String>> {
+    CLIENT_COMMIT_LRU.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-pub fn get_client_snapshot_clone() -> Option<Arc<ClientBlockSnapshot>> {
-    let lock = client_snapshot_lock().read().ok()?;
-    lock.as_ref().map(Arc::clone)
+pub fn get_client_commit_snapshot_clone(commit_id: &str) -> Option<Arc<ClientBlockSnapshot>> {
+    let lock = client_commits_lock().read().ok()?;
+    lock.get(commit_id).map(Arc::clone)
 }
 
-pub fn set_client_snapshot(snap: Option<Arc<ClientBlockSnapshot>>) {
-    if let Ok(mut lock) = client_snapshot_lock().write() {
-        *lock = snap;
+pub fn set_client_commit_snapshot(commit_id: &str, snap: Arc<ClientBlockSnapshot>) {
+    let mut evicted = None;
+    if let Ok(mut lru) = client_commits_lru_lock().lock() {
+        lru.retain(|k| k != commit_id);
+        lru.push_back(commit_id.to_owned());
+        if lru.len() > MAX_CLIENT_BLOCK_CACHED {
+            evicted = lru.pop_front();
+        }
+    }
+    if let Ok(mut lock) = client_commits_lock().write() {
+        if let Some(ref old) = evicted {
+            lock.remove(old);
+        }
+        lock.insert(commit_id.to_owned(), snap);
     }
 }
 
-pub fn get_client_slot_snapshot_clone(slot: &str) -> Option<Arc<ClientBlockSnapshot>> {
-    if slot == "default" {
-        return get_client_snapshot_clone();
-    }
-    let lock = client_slots_lock().read().ok()?;
-    lock.get(slot).map(Arc::clone)
+pub fn get_client_slot_snapshot_clone(key: &str) -> Option<Arc<ClientBlockSnapshot>> {
+    get_client_commit_snapshot_clone(key)
 }
 
-pub fn set_client_slot_snapshot(slot: &str, snap: Arc<ClientBlockSnapshot>) {
-    if slot == "default" {
-        set_client_snapshot(Some(snap));
-        return;
-    }
-    if let Ok(mut lock) = client_slots_lock().write() {
-        lock.insert(slot.to_owned(), snap);
-    }
+pub fn set_client_slot_snapshot(key: &str, snap: Arc<ClientBlockSnapshot>) {
+    set_client_commit_snapshot(key, snap);
 }
 
 static CLIENT_CURSOR_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -393,20 +395,28 @@ std::thread_local! {
     static CLIENT_F6_CURSOR: RefCell<HashMap<String, (u64, Dim, ((u64, u64), u64))>> = RefCell::new(HashMap::new());
 }
 
-pub fn record_client_slot_cursor(slot: &str, dim: Dim, cursor: ((u64, u64), u64)) {
+pub fn record_client_commit_cursor(commit_id: &str, dim: Dim, cursor: ((u64, u64), u64)) {
     let epoch_gen = CLIENT_CURSOR_GENERATION.load(Ordering::Acquire);
     CLIENT_F6_CURSOR.with(|c| {
-        c.borrow_mut().insert(slot.to_owned(), (epoch_gen, dim, cursor));
+        c.borrow_mut().insert(commit_id.to_owned(), (epoch_gen, dim, cursor));
     });
 }
 
-pub fn get_client_slot_cursor(slot: &str, dim: Dim) -> Option<((u64, u64), u64)> {
+pub fn get_client_commit_cursor(commit_id: &str, dim: Dim) -> Option<((u64, u64), u64)> {
     let epoch_gen = CLIENT_CURSOR_GENERATION.load(Ordering::Acquire);
     CLIENT_F6_CURSOR.with(|c| {
         c.borrow()
-            .get(slot)
+            .get(commit_id)
             .and_then(|&(g, d, cur)| (g == epoch_gen && d == dim).then_some(cur))
     })
+}
+
+pub fn record_client_slot_cursor(key: &str, dim: Dim, cursor: ((u64, u64), u64)) {
+    record_client_commit_cursor(key, dim, cursor);
+}
+
+pub fn get_client_slot_cursor(key: &str, dim: Dim) -> Option<((u64, u64), u64)> {
+    get_client_commit_cursor(key, dim)
 }
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -444,22 +454,29 @@ pub fn client_epoch_needs_sync() -> bool {
 
 pub fn clear_client_snapshots() {
     CLIENT_CURSOR_GENERATION.fetch_add(1, Ordering::Release);
-    set_client_snapshot(None);
-    if let Ok(mut lock) = client_slots_lock().write() {
+    if let Ok(mut lru) = client_commits_lru_lock().lock() {
+        lru.clear();
+    }
+    if let Ok(mut lock) = client_commits_lock().write() {
         lock.clear();
     }
     CLIENT_F6_CURSOR.with(|c| c.borrow_mut().clear());
     clear_client_ui_slots();
 }
 
-pub fn delete_client_slot_snapshot(slot: &str) {
+pub fn delete_client_commit_snapshot(commit_id: &str) {
     CLIENT_CURSOR_GENERATION.fetch_add(1, Ordering::Release);
-    if slot == "default" {
-        set_client_snapshot(None);
-    } else if let Ok(mut lock) = client_slots_lock().write() {
-        lock.remove(slot);
+    if let Ok(mut lru) = client_commits_lru_lock().lock() {
+        lru.retain(|k| k != commit_id);
     }
-    CLIENT_F6_CURSOR.with(|c| c.borrow_mut().remove(slot));
+    if let Ok(mut lock) = client_commits_lock().write() {
+        lock.remove(commit_id);
+    }
+    CLIENT_F6_CURSOR.with(|c| c.borrow_mut().remove(commit_id));
+}
+
+pub fn delete_client_slot_snapshot(key: &str) {
+    delete_client_commit_snapshot(key);
 }
 
 #[derive(Default)]
@@ -531,57 +548,70 @@ pub fn clear_cow_runtime_caches() {
     RESTORE_COW_CACHE.with(|c| c.borrow_mut().clear());
 }
 
+const MAX_SERVER_COMMIT_CACHED: usize = 12;
+
 std::thread_local! {
-    pub static SNAPSHOT: RefCell<Option<Arc<TimelineSnapshot>>> = const { RefCell::new(None) };
-    pub static SLOTS: RefCell<HashMap<String, Arc<TimelineSnapshot>>> = RefCell::new(HashMap::new());
+    pub static COMMIT_SNAPSHOTS: RefCell<HashMap<String, Arc<TimelineSnapshot>>> =
+        RefCell::new(HashMap::new());
+    static COMMIT_SNAPSHOT_LRU: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
-pub fn get_snapshot_clone() -> Option<Arc<TimelineSnapshot>> {
-    SNAPSHOT.with(|cell| cell.borrow().as_ref().map(Arc::clone))
-}
-
-pub fn set_snapshot(snap: Option<Arc<TimelineSnapshot>>) {
-    SNAPSHOT.with(|cell| *cell.borrow_mut() = snap);
-}
-
-pub fn clear_snapshot() {
-    SNAPSHOT.with(|cell| *cell.borrow_mut() = None);
-}
-
-pub fn clear_all_slots() {
-    clear_snapshot();
-    SLOTS.with(|cell| cell.borrow_mut().clear());
+pub fn clear_all_commits() {
+    COMMIT_SNAPSHOTS.with(|cell| cell.borrow_mut().clear());
+    COMMIT_SNAPSHOT_LRU.with(|lru| lru.borrow_mut().clear());
     clear_cow_runtime_caches();
 }
 
-pub fn get_slot_snapshot_clone(slot: &str) -> Option<Arc<TimelineSnapshot>> {
-    if slot == "default" {
-        return get_snapshot_clone();
-    }
-    SLOTS.with(|cell| cell.borrow().get(slot).map(Arc::clone))
+pub fn clear_all_slots() {
+    clear_all_commits();
 }
 
-pub fn set_slot_snapshot(slot: &str, snap: Arc<TimelineSnapshot>) {
-    if slot == "default" {
-        set_snapshot(Some(snap));
-        return;
-    }
-    SLOTS.with(|cell| {
-        cell.borrow_mut().insert(slot.to_owned(), snap);
+pub fn get_commit_snapshot_clone(commit_id: &str) -> Option<Arc<TimelineSnapshot>> {
+    COMMIT_SNAPSHOTS.with(|cell| cell.borrow().get(commit_id).map(Arc::clone))
+}
+
+pub fn set_commit_snapshot(commit_id: &str, snap: Arc<TimelineSnapshot>) {
+    let mut evicted = None;
+    COMMIT_SNAPSHOT_LRU.with(|lru| {
+        let mut q = lru.borrow_mut();
+        q.retain(|k| k != commit_id);
+        q.push_back(commit_id.to_owned());
+        if q.len() > MAX_SERVER_COMMIT_CACHED {
+            evicted = q.pop_front();
+        }
+    });
+    COMMIT_SNAPSHOTS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(ref old) = evicted {
+            map.remove(old);
+        }
+        map.insert(commit_id.to_owned(), snap);
     });
 }
 
-pub fn list_memory_slots() -> Vec<String> {
-    SLOTS.with(|cell| cell.borrow().keys().cloned().collect())
+pub fn list_memory_commits() -> Vec<String> {
+    COMMIT_SNAPSHOTS.with(|cell| cell.borrow().keys().cloned().collect())
 }
 
-pub fn delete_slot_snapshot(slot: &str) -> bool {
-    if slot == "default" {
-        let existed = SNAPSHOT.with(|cell| cell.borrow().is_some());
-        clear_snapshot();
-        return existed;
-    }
-    SLOTS.with(|cell| cell.borrow_mut().remove(slot).is_some())
+pub fn delete_commit_snapshot(commit_id: &str) -> bool {
+    COMMIT_SNAPSHOT_LRU.with(|lru| lru.borrow_mut().retain(|k| k != commit_id));
+    COMMIT_SNAPSHOTS.with(|cell| cell.borrow_mut().remove(commit_id).is_some())
+}
+
+pub fn get_slot_snapshot_clone(key: &str) -> Option<Arc<TimelineSnapshot>> {
+    get_commit_snapshot_clone(key)
+}
+
+pub fn set_slot_snapshot(key: &str, snap: Arc<TimelineSnapshot>) {
+    set_commit_snapshot(key, snap);
+}
+
+pub fn list_memory_slots() -> Vec<String> {
+    list_memory_commits()
+}
+
+pub fn delete_slot_snapshot(key: &str) -> bool {
+    delete_commit_snapshot(key)
 }
 
 std::thread_local! {

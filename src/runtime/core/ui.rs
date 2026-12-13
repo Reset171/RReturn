@@ -306,6 +306,10 @@ struct CheckpointPolicySchema {
     rollback: NestedPolicySchema,
 }
 
+fn default_autosave_max_commits() -> i32 {
+    10
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct AutosaveSchema {
@@ -316,6 +320,8 @@ struct AutosaveSchema {
     random_min_sec: i32,
     random_max_sec: i32,
     adaptive_interval_sec: i32,
+    #[serde(default = "default_autosave_max_commits")]
+    max_commits: i32,
 }
 
 impl Default for AutosaveSchema {
@@ -328,6 +334,7 @@ impl Default for AutosaveSchema {
             random_min_sec: 300,
             random_max_sec: 600,
             adaptive_interval_sec: 300,
+            max_commits: 10,
         }
     }
 }
@@ -543,6 +550,7 @@ impl SettingsFileSchema {
                 random_min_sec: st.random_min_sec,
                 random_max_sec: st.random_max_sec,
                 adaptive_interval_sec: st.adaptive_interval_sec,
+                max_commits: st.autosave_max_commits.clamp(0, 50),
             },
             adaptive: AdaptiveSchema {
                 min_save_gap_seconds: st.min_save_gap_sec,
@@ -587,6 +595,7 @@ impl SettingsFileSchema {
         st.random_min_sec = self.autosave.random_min_sec.max(5);
         st.random_max_sec = self.autosave.random_max_sec.max(st.random_min_sec + 1);
         st.adaptive_interval_sec = self.autosave.adaptive_interval_sec.max(60);
+        st.autosave_max_commits = self.autosave.max_commits.clamp(0, 50);
         st.min_save_gap_sec = self.adaptive.min_save_gap_seconds.max(5);
         st.relax_time_sec = self.adaptive.relax_time_seconds.max(1);
         st.post_combat_save_pct = self.adaptive.post_combat_save_percent.clamp(0, 100);
@@ -664,6 +673,7 @@ pub fn copy_configurable_settings(
     dst.random_min_sec = src.random_min_sec;
     dst.random_max_sec = src.random_max_sec;
     dst.adaptive_interval_sec = src.adaptive_interval_sec;
+    dst.autosave_max_commits = src.autosave_max_commits.clamp(0, 50);
     dst.min_save_gap_sec = src.min_save_gap_sec;
     dst.relax_time_sec = src.relax_time_sec;
     dst.post_combat_save_pct = src.post_combat_save_pct;

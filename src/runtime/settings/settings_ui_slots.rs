@@ -1,9 +1,11 @@
 use super::super::{Game, Screen};
-use super::capture_timeline::create_slot_checkpoint_on_server;
-use super::commands_admin::{collect_server_slot_snapshot, delete_slot_on_server};
-use super::disk_persist::{dispatch_pending_disk_persists, record_client_slot_cursor};
+use super::capture_timeline::create_commit_on_server_opts;
+use super::commands_admin::collect_server_slot_snapshot;
+use super::commands_vcs::delete_slot_on_server;
+use super::disk_persist::{dispatch_pending_disk_persists, record_client_commit_cursor};
+use super::disk_schema_entities::DiskUiSnapshot;
 use super::policy::resolve_local_client_policy;
-use super::restore::rollback_slot_checkpoint_on_server;
+use super::restore::checkout_and_rollback_on_server;
 use super::restore_client::apply_client_rollback_with_ui_preopened;
 use super::settings_catalog::UiTab;
 use super::settings_ui_draw::*;
@@ -14,8 +16,7 @@ use super::storage::collect_slot_ui_entries;
 use super::telemetry::mod_chat;
 use super::types::*;
 use super::ui_snapshot::{
-    get_cached_client_ui_slot, resolve_ui_world_root, save_client_ui_slot,
-    set_active_ui_world_root, UiScreenKind,
+    cache_client_ui_slot, get_cached_client_ui_slot, set_active_ui_world_root, UiScreenKind,
 };
 use super::ui_snapshot_menus::capture_client_ui_snapshot;
 use super::ui_snapshot_restore::{close_client_container_local, preopen_client_ui_on_server};
@@ -140,7 +141,7 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
     match op {
         PendingSlotOp::Refresh => refresh_slots_from_server(game),
         PendingSlotOp::Save(slot) => {
-            if !is_valid_slot_name(&slot) {
+            if !rr_vcs::is_valid_branch_name(&slot) {
                 set_slot_feedback(tr("rreturn.ui.slots.invalid_name"), true);
                 return;
             }
@@ -159,24 +160,37 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
             }
             let slot_srv = slot.clone();
             if let Some(ref server) = game.integrated {
+                let ui_disk_srv = DiskUiSnapshot::from_live(&ui_snap);
                 let res = server.call(move |srv| {
                     if !has_cheat_permission(srv, None) {
                         let snap = collect_server_slot_snapshot(srv);
-                        return (false, false, srv.world_root.clone(), snap);
+                        return (false, None, None, None, srv.world_root.clone(), snap);
                     }
-                    let ok = create_slot_checkpoint_on_server(srv, None, &slot_srv);
-                    if ok {
-                        with_state_mut(|st| st.current_slot = slot_srv.clone());
-                    }
+                    let saved_cid = create_commit_on_server_opts(
+                        srv,
+                        None,
+                        Some(&slot_srv),
+                        rr_vcs::CommitKind::Manual,
+                        "",
+                        true,
+                        Some(ui_disk_srv),
+                    );
+                    let head_now = with_state(|st| st.head_state.clone());
+                    let cid_now = with_state(|st| st.head_commit.clone());
                     let snap = collect_server_slot_snapshot(srv);
-                    (true, ok, srv.world_root.clone(), snap)
+                    (true, saved_cid, Some(head_now), cid_now, srv.world_root.clone(), snap)
                 });
-                if let Some((perm, ok, srv_root, (entries, can_admin, can_save))) = res {
+                if let Some((perm, saved_cid_opt, head_now, cid_now, srv_root, (entries, can_admin, can_save))) = res {
                     set_active_ui_world_root(&srv_root);
+                    let ok = saved_cid_opt.is_some();
                     if perm && ok {
-                        record_client_slot_cursor(&slot, dim, pre_cursor);
-                        save_client_ui_slot(&srv_root, &slot, ui_snap);
-                        with_state_mut(|st| st.current_slot = slot.clone());
+                        if let Some(ref cid) = saved_cid_opt {
+                            record_client_commit_cursor(cid, dim, pre_cursor);
+                            cache_client_ui_slot(cid, std::sync::Arc::new(ui_snap));
+                        }
+                        if let Some(h) = head_now {
+                            with_state_mut(|st| st.sync_head(h, cid_now));
+                        }
                         server.post(|srv| dispatch_pending_disk_persists(srv));
                         with_ui_state_cell(|cell| {
                             let mut ui = cell.borrow_mut();
@@ -213,17 +227,21 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
             }
         }
         PendingSlotOp::Select(slot) => {
-            if !is_valid_slot_name(&slot) {
+            if !rr_vcs::is_valid_branch_name(&slot) {
                 set_slot_feedback(tr("rreturn.ui.slots.invalid_name"), true);
                 return;
             }
-            with_state_mut(|st| st.current_slot = slot.clone());
             if let Some(server) = &game.integrated {
                 let slot_srv = slot.clone();
-                if let Some((entries, can_admin, can_save)) = server.call(move |srv| {
-                    with_state_mut(|st| st.current_slot = slot_srv.clone());
-                    collect_server_slot_snapshot(srv)
+                if let Some((head_now, cid_now, entries, can_admin, can_save)) = server.call(move |srv| {
+                    let _ = rr_vcs::attach_branch_no_checkout(&srv.world_root, &slot_srv);
+                    let h = rr_vcs::read_head(&srv.world_root);
+                    let c = rr_vcs::resolve_head_commit(&srv.world_root);
+                    with_state_mut(|st| st.sync_head(h.clone(), c.clone()));
+                    let (entries, can_admin, can_save) = collect_server_slot_snapshot(srv);
+                    (h, c, entries, can_admin, can_save)
                 }) {
+                    with_state_mut(|st| st.sync_head(head_now, cid_now));
                     with_ui_state_cell(|cell| {
                         let mut ui = cell.borrow_mut();
                         ui.slots = entries;
@@ -238,8 +256,8 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
             }
         }
         PendingSlotOp::Delete(slot) => {
-            if slot == "default" || !is_valid_slot_name(&slot) {
-                set_slot_feedback(tr("rreturn.ui.slots.cannot_delete_default"), true);
+            if !rr_vcs::is_valid_branch_name(&slot) {
+                set_slot_feedback(tr("rreturn.ui.slots.invalid_name"), true);
                 return;
             }
             let Some(server) = &game.integrated else {
@@ -249,18 +267,18 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
             let slot_srv = slot.clone();
             let res = server.call(move |srv| {
                 if !has_level_4_permission(srv, None) {
-                    return (false, false, collect_server_slot_snapshot(srv));
+                    return (false, false, None, None, collect_server_slot_snapshot(srv));
                 }
                 let deleted = delete_slot_on_server(srv, &slot_srv);
-                (true, deleted, collect_server_slot_snapshot(srv))
+                let h = with_state(|st| st.head_state.clone());
+                let c = with_state(|st| st.head_commit.clone());
+                (true, deleted, Some(h), c, collect_server_slot_snapshot(srv))
             });
-            if let Some((perm, deleted, (entries, can_admin, can_save))) = res {
-                if deleted {
-                    with_state_mut(|st| {
-                        if st.current_slot == slot {
-                            st.current_slot = "default".to_owned();
-                        }
-                    });
+            if let Some((perm, deleted, head_now, cid_now, (entries, can_admin, can_save))) = res {
+                if deleted
+                    && let Some(h) = head_now
+                {
+                    with_state_mut(|st| st.sync_head(h, cid_now));
                 }
                 with_ui_state_cell(|cell| {
                     let mut ui = cell.borrow_mut();
@@ -283,7 +301,7 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
             }
         }
         PendingSlotOp::Load(slot) => {
-            if !is_valid_slot_name(&slot) {
+            if !rr_vcs::is_valid_branch_name(&slot) {
                 set_slot_feedback(tr("rreturn.ui.slots.invalid_name"), true);
                 return;
             }
@@ -291,7 +309,8 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
                 set_slot_feedback(tr("rreturn.ui.slots.remote_unsupported"), true);
                 return;
             }
-            let preloaded_ui = get_cached_client_ui_slot(&slot);
+            let expected_cid = rr_vcs::resolve_commit_id(&game.world_root, &slot).ok();
+            let preloaded_ui = expected_cid.as_deref().and_then(get_cached_client_ui_slot);
             let local_policy = resolve_local_client_policy(game, false);
             let slot_srv = slot.clone();
             let res = if let Some(ref server) = game.integrated {
@@ -302,20 +321,35 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
                             false,
                             srv.world_root.clone(),
                             None,
+                            None,
+                            String::new(),
                             Some(collect_server_slot_snapshot(srv)),
                         );
                     }
-                    if rollback_slot_checkpoint_on_server(srv, &slot_srv) {
-                        with_state_mut(|st| st.current_slot = slot_srv.clone());
+                    if let Ok((new_head, cid)) =
+                        checkout_and_rollback_on_server(srv, &slot_srv, None, true)
+                    {
+                        let matched_ui =
+                            preloaded_ui.filter(|_| expected_cid.as_deref() == Some(cid.as_str()));
                         let preopened =
-                            preopen_client_ui_on_server(srv, &slot_srv, preloaded_ui, &local_policy);
-                        (true, true, srv.world_root.clone(), Some(preopened), None)
+                            preopen_client_ui_on_server(srv, &cid, matched_ui, &local_policy);
+                        (
+                            true,
+                            true,
+                            srv.world_root.clone(),
+                            Some(new_head),
+                            Some(preopened),
+                            cid,
+                            None,
+                        )
                     } else {
                         (
                             false,
                             true,
                             srv.world_root.clone(),
                             None,
+                            None,
+                            String::new(),
                             Some(collect_server_slot_snapshot(srv)),
                         )
                     }
@@ -323,9 +357,18 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
             } else {
                 None
             };
-            if let Some((ok, perm, srv_root, preopened, refresh_snap)) = res {
+            if let Some((ok, perm, srv_root, new_head, preopened, actual_cid, refresh_snap)) = res
+            {
                 set_active_ui_world_root(&srv_root);
                 if ok {
+                    if let Some(h) = new_head {
+                        with_state_mut(|st| {
+                            st.sync_head(
+                                h,
+                                (!actual_cid.is_empty()).then(|| actual_cid.clone()),
+                            )
+                        });
+                    }
                     with_ui_state_cell(|cell| {
                         let mut ui = cell.borrow_mut();
                         ui.pending_open = false;
@@ -335,11 +378,16 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
                         ui.slot_feedback = None;
                         ui.slots_loaded = false;
                     });
-                    with_state_mut(|st| st.current_slot = slot.clone());
                     game.mod_screen_close(MOD_ID);
                     close_client_container_local(game);
                     game.screen = Screen::Playing;
-                    apply_client_rollback_with_ui_preopened(game, &slot, true, true, preopened);
+                    apply_client_rollback_with_ui_preopened(
+                        game,
+                        &actual_cid,
+                        true,
+                        true,
+                        preopened,
+                    );
                     mod_chat(
                         game,
                         &tr_args(
@@ -419,7 +467,7 @@ fn slot_button_specs(ui: &SettingsUiState, entry: &SlotUiEntry) -> Vec<SlotBtnSp
             action: HitAction::SelectSlot(entry.name.clone()),
         });
     }
-    if entry.name != "default" {
+    {
         let confirm = ui.slot_confirm_delete.as_deref() == Some(entry.name.as_str());
         let can_del = ui.slots_can_admin;
         btns.push(SlotBtnSpec {
@@ -724,11 +772,7 @@ pub fn draw_slots_tab<C: UiCanvas>(
                 if entry.is_active { UI_BLUE } else { UI_TEXT_SEC },
             );
 
-            let title = if entry.name == "default" {
-                tr("rreturn.ui.slots.default_name")
-            } else {
-                entry.name.clone()
-            };
+            let title = entry.name.clone();
             let badge_lbl = if entry.is_active {
                 Some(tr("rreturn.ui.slots.active_badge"))
             } else {

@@ -82,12 +82,45 @@ pub struct UnloadedChunkRestore {
 
 #[derive(Clone)]
 pub enum RollbackOrigin<'a> {
-    DiskSlot(&'a str),
+    Commit {
+        commit_id: &'a str,
+        ref_label: &'a str,
+    },
     ScrubSnapshot {
         target_tick: i64,
         touched_unloaded: Vec<UnloadedChunkRestore>,
         future_region_files: Vec<PathBuf>,
     },
+}
+
+impl RReturnState {
+    pub fn active_branch_name(&self) -> Option<&str> {
+        match &self.head_state {
+            rr_vcs::HeadState::Branch { branch } => Some(branch.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn is_detached(&self) -> bool {
+        matches!(self.head_state, rr_vcs::HeadState::Detached { .. })
+    }
+
+    pub fn active_ref_label(&self) -> String {
+        match &self.head_state {
+            rr_vcs::HeadState::Branch { branch } => branch.clone(),
+            rr_vcs::HeadState::Detached { commit } => {
+                format!("#{}", rr_vcs::short_commit_id(commit))
+            }
+            rr_vcs::HeadState::None => "none".to_owned(),
+        }
+    }
+
+    pub fn sync_head(&mut self, head: rr_vcs::HeadState, commit: Option<String>) {
+        self.head_state = head;
+        self.head_commit = commit;
+        self.has_checkpoint = self.head_commit.is_some();
+        self.current_slot = self.active_ref_label();
+    }
 }
 
 fn is_local_dev_allowed(game: &Game<'_>, requester: Option<u128>) -> bool {
@@ -346,6 +379,10 @@ pub struct OnlinePlayerInfo {
 
 pub struct RReturnState {
     pub current_slot: String,
+    pub head_state: rr_vcs::HeadState,
+    pub head_commit: Option<String>,
+    pub has_autosave: bool,
+    pub autosave_max_commits: i32,
     pub death_rollback: bool,
     pub auto_save: bool,
     pub adaptive_mode: bool,
@@ -395,7 +432,11 @@ pub struct RReturnState {
 impl Default for RReturnState {
     fn default() -> Self {
         Self {
-            current_slot: "default".to_owned(),
+            current_slot: rr_vcs::DEFAULT_MAIN_BRANCH.to_owned(),
+            head_state: rr_vcs::HeadState::default(),
+            head_commit: None,
+            has_autosave: false,
+            autosave_max_commits: rr_vcs::DEFAULT_AUTOSAVE_MAX_COMMITS as i32,
             death_rollback: true,
             auto_save: true,
             adaptive_mode: true,

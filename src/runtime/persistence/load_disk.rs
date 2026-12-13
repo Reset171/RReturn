@@ -24,11 +24,11 @@ use std::{
     sync::Arc,
 };
 
-pub fn load_slot_from_disk(world_root: &Path, slot: &str) -> Option<TimelineSnapshot> {
-    if !is_valid_slot_name(slot.trim()) {
+pub fn load_commit_from_disk(world_root: &Path, commit_id: &str) -> Option<TimelineSnapshot> {
+    if commit_id.trim().is_empty() || !ensure_commit_tree_ready(world_root, commit_id) {
         return None;
     }
-    let cp_dir = slot_dir(world_root, slot);
+    let cp_dir = commit_cp_dir(world_root, commit_id);
     let core: DiskCoreMeta = read_rrsn_core(&cp_dir.join("checkpoint.rrsn"))?;
 
     let anchor_ids: HashSet<u128> = core.anchor_ids.into_iter().collect();
@@ -579,6 +579,7 @@ pub fn load_slot_from_disk(world_root: &Path, slot: &str) -> Option<TimelineSnap
     })
 }
 
-pub fn load_checkpoint_from_disk(world_root: &Path) -> Option<TimelineSnapshot> {
-    load_slot_from_disk(world_root, "default")
+pub fn load_slot_from_disk(world_root: &Path, commit_or_ref: &str) -> Option<TimelineSnapshot> {
+    let cid = rr_vcs::resolve_commit_id(world_root, commit_or_ref).ok()?;
+    load_commit_from_disk(world_root, &cid)
 }

@@ -131,14 +131,14 @@ pub fn restore_future_mca_and_streaming(
     });
     let mut deleted_region_files = false;
     let mut restored_unloaded_count = 0usize;
-    if let RollbackOrigin::DiskSlot(slot) = *origin
+    if let RollbackOrigin::Commit { commit_id, .. } = *origin
         && need_disk_restore
         && allow_future_mca
     {
         let keep_opt = if !snap.region_files.is_empty() {
             Some(snap.region_files.clone())
         } else {
-            get_slot_disk_region_files(slot)
+            get_commit_disk_region_files(commit_id)
         };
         if let Some(keep_files) = keep_opt {
             let subfolders = ["region", "entities", "poi"];
@@ -402,7 +402,7 @@ pub fn restore_future_mca_and_streaming(
         || streaming_active;
     if need_streaming_rebuild {
         let t_stream = std::time::Instant::now();
-        if let RollbackOrigin::DiskSlot(_) = *origin
+        if matches!(*origin, RollbackOrigin::Commit { .. })
             && need_disk_restore
             && !snap.offline_player_data.is_empty()
         {

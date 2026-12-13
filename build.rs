@@ -44,6 +44,7 @@ const RUNTIME_FILES: &[&str] = &[
     "restore/restore_streaming.rs",
     "restore/restore.rs",
     "core/telemetry.rs",
+    "core/commands_vcs.rs",
     "core/commands_admin.rs",
     "core/commands_scrub.rs",
     "core/commands.rs",

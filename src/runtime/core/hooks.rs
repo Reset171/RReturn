@@ -4,11 +4,13 @@ use super::super::{
 };
 use super::adaptive::tick_autosave_on_server;
 use super::capture::create_checkpoint_on_server;
+use super::capture_timeline::create_commit_on_server_opts;
 use super::det_rng::*;
 use super::disk_persist::*;
-use super::hydration::hydrate_slot_from_disk_on_server;
-use super::load_disk::load_checkpoint_from_disk;
-use super::restore::rollback_checkpoint_on_server;
+use super::disk_schema_entities::DiskUiSnapshot;
+use super::hydration::hydrate_commit_from_disk_on_server;
+use super::load_disk::load_commit_from_disk;
+use super::restore::{rollback_checkpoint_on_server, rollback_slot_checkpoint_on_server};
 use super::restore_client::{
     apply_client_level_rollback, apply_client_rollback_with_ui,
     apply_client_rollback_with_ui_preopened,
@@ -28,7 +30,6 @@ use super::settings_ui::{
 };
 use super::settings_ui_draw::set_player_head_skins;
 use super::snapshots::*;
-use super::storage::has_disk_checkpoint;
 use super::types::*;
 use super::ui::{load_saved_settings, save_current_settings};
 use super::ui_snapshot::*;
@@ -44,28 +45,40 @@ pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
         game.world.chunks.membership_revision(),
     );
     let ui_snap = capture_client_ui_snapshot(game);
+    let ui_disk = DiskUiSnapshot::from_live(&ui_snap);
     if let Some(server) = &game.integrated {
         let t_ipc = std::time::Instant::now();
-        let res = server.call(|srv| {
+        let res = server.call(move |srv| {
             let root = srv.world_root.clone();
             if !has_cheat_permission(srv, None) {
-                return (false, root, tr("command.rreturn.no_permission"));
+                return (None, None, root, tr("command.rreturn.no_permission"));
             }
             let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Hotkey);
-            if create_checkpoint_on_server(srv, None) {
-                with_state_mut(|st| st.current_slot = "default".to_owned());
-                (true, root, tr("command.rreturn.set.success"))
+            if let Some(cid) = create_commit_on_server_opts(
+                srv,
+                None,
+                None,
+                rr_vcs::CommitKind::Hotkey,
+                "",
+                true,
+                Some(ui_disk),
+            ) {
+                let head = with_state(|st| st.head_state.clone());
+                (Some(cid), Some(head), root, tr("command.rreturn.set.success"))
             } else {
-                (false, root, tr("command.rreturn.set.failed"))
+                (None, None, root, tr("command.rreturn.set.failed"))
             }
         });
         let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        if let Some((ok, root, text)) = res {
+        if let Some((created_cid, synced_head, root, text)) = res {
             set_active_ui_world_root(&root);
-            if ok {
-                record_client_slot_cursor("default", game.dim, pre_cursor);
+            if let Some(cid) = created_cid {
+                if let Some(head) = synced_head {
+                    with_state_mut(|st| st.sync_head(head, Some(cid.clone())));
+                }
+                record_client_commit_cursor(&cid, game.dim, pre_cursor);
                 let t_ui = std::time::Instant::now();
-                save_client_ui_slot(&root, "default", ui_snap);
+                cache_client_ui_slot(&cid, Arc::new(ui_snap));
                 let ui_ns = t_ui.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                 let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                 with_state_mut(|st| {
@@ -92,8 +105,6 @@ pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
     } else if !has_cheat_permission(game, None) {
         mod_chat(game, &tr("command.rreturn.no_permission"));
     } else {
-        let root = resolve_ui_world_root(&game.world_root);
-        save_client_ui_slot(&root, "default", ui_snap);
         with_state_mut(|st| st.pending_save_request = true);
     }
 }
@@ -101,8 +112,8 @@ pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
 pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
     let t_e2e = std::time::Instant::now();
     if let Some(server) = &game.integrated {
-        let expected_slot = with_state(|st| st.current_slot.clone());
-        let preloaded_ui = get_cached_client_ui_slot(&expected_slot);
+        let expected_cid = with_state(|st| st.head_commit.clone());
+        let preloaded_ui = expected_cid.as_deref().and_then(get_cached_client_ui_slot);
         let local_policy = resolve_local_client_policy(game, false);
         let t_ipc = std::time::Instant::now();
         let res = server.call(move |srv| {
@@ -112,17 +123,20 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
                     false,
                     root,
                     tr("command.rreturn.no_permission"),
-                    expected_slot,
+                    None,
+                    String::new(),
                     None,
                 );
             }
             let _rb_guard =
                 ApiRollbackCtxGuard::push(rr_api::RollbackReason::HotkeyLoad, None);
             if rollback_checkpoint_on_server(srv) {
-                let actual_slot = with_state(|st| st.current_slot.clone());
-                let matched_ui = preloaded_ui.filter(|_| actual_slot == expected_slot);
+                let actual_head = with_state(|st| st.head_state.clone());
+                let actual_cid = with_state(|st| st.head_commit.clone()).unwrap_or_default();
+                let matched_ui =
+                    preloaded_ui.filter(|_| Some(actual_cid.as_str()) == expected_cid.as_deref());
                 let preopened =
-                    preopen_client_ui_on_server(srv, &actual_slot, matched_ui, &local_policy);
+                    preopen_client_ui_on_server(srv, &actual_cid, matched_ui, &local_policy);
                 (
                     true,
                     root,
@@ -130,7 +144,8 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
                         "command.rreturn.load.success",
                         &[&srv.world.game_time.to_string()],
                     ),
-                    actual_slot,
+                    Some(actual_head),
+                    actual_cid,
                     Some(preopened),
                 )
             } else {
@@ -138,22 +153,28 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
                     false,
                     root,
                     tr("command.rreturn.load.failed"),
-                    expected_slot,
+                    None,
+                    String::new(),
                     None,
                 )
             }
         });
         let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        if let Some((did_rollback, root, text, actual_slot, preopened)) = res {
+        if let Some((did_rollback, root, text, actual_head, actual_cid, preopened)) = res {
             set_active_ui_world_root(&root);
             if did_rollback {
+                if let Some(head) = actual_head {
+                    with_state_mut(|st| {
+                        st.sync_head(head, (!actual_cid.is_empty()).then(|| actual_cid.clone()))
+                    });
+                }
                 let t_cli = std::time::Instant::now();
                 close_client_container_local(game);
                 game.screen = super::super::Screen::Playing;
                 let hint = current_client_policy_hint(game, false);
                 apply_client_rollback_with_ui_preopened(
                     game,
-                    &actual_slot,
+                    &actual_cid,
                     !hint.skip_client_ui,
                     !hint.silent_chat,
                     preopened,
@@ -227,27 +248,23 @@ pub fn handle_server_started(game: &mut Game<'_>) {
         game.audio.capture = None;
         scrub_disk_close_world();
     }
-    let has_disk_cp = has_disk_checkpoint(&game.world_root);
+    let persisted_head = rr_vcs::read_head(&game.world_root);
+    let head_cid = rr_vcs::resolve_head_commit(&game.world_root);
+    let has_autosave = rr_vcs::resolve_commit_id(&game.world_root, rr_vcs::AUTOSAVE_BRANCH).is_ok();
     let mut restored_anchors = HashSet::new();
     let mut restored_save_tick = game.world.game_time;
-    if has_disk_cp {
-        if let Some(snap) = load_checkpoint_from_disk(&game.world_root) {
+    if let Some(ref cid) = head_cid {
+        if let Some(snap) = load_commit_from_disk(&game.world_root, cid) {
             restored_anchors = snap.anchor_ids.clone();
             restored_save_tick = snap.game_time;
-            set_snapshot(Some(Arc::new(snap)));
+            set_commit_snapshot(cid, Arc::new(snap));
         }
-        with_state_mut(|st| {
-            st.has_checkpoint = true;
-        });
-    } else {
-        with_state_mut(|st| {
-            st.has_checkpoint = false;
-        });
     }
     let players = collect_online_players(game);
     with_state_mut(|st| {
+        st.sync_head(persisted_head, head_cid);
+        st.has_autosave = has_autosave;
         st.online_players = players;
-        st.current_slot = "default".to_owned();
         st.anchor_ids = restored_anchors;
         st.pending_death_rollback = None;
         st.last_save_tick = restored_save_tick;
@@ -405,13 +422,13 @@ pub fn handle_tick(game: &mut Game<'_>) {
                 p.health.indicated_dir = None;
             }
             if let Some(server) = &game.integrated {
-                let expected_slot = death_slot_override
-                    .clone()
-                    .unwrap_or_else(|| with_state(|st| st.current_slot.clone()));
-                let preloaded_ui = get_cached_client_ui_slot(&expected_slot);
+                let expected_cid = death_slot_override
+                    .as_deref()
+                    .and_then(|spec| rr_vcs::resolve_commit_id(&game.world_root, spec).ok())
+                    .or_else(|| with_state(|st| st.head_commit.clone()));
+                let preloaded_ui = expected_cid.as_deref().and_then(get_cached_client_ui_slot);
                 let local_policy = resolve_local_client_policy(game, false);
-                let mut actual_slot = expected_slot.clone();
-                let call_slot = expected_slot.clone();
+                let mut actual_slot = expected_cid.clone().unwrap_or_default();
                 let res = server
                     .call(move |srv| {
                         let _rb_guard = ApiRollbackCtxGuard::push(
@@ -420,13 +437,28 @@ pub fn handle_tick(game: &mut Game<'_>) {
                             },
                             death_overrides,
                         );
-                        let ok = rollback_slot_checkpoint_on_server(srv, &call_slot);
+                        let resolved_ov = death_slot_override
+                            .as_deref()
+                            .and_then(|spec| rr_vcs::resolve_commit_id(&srv.world_root, spec).ok());
+                        let ok = if let Some(ref ov_slot) = death_slot_override {
+                            rollback_slot_checkpoint_on_server(srv, ov_slot)
+                        } else if with_state(|st| st.head_commit.is_some()) {
+                            rollback_checkpoint_on_server(srv)
+                        } else {
+                            rollback_slot_checkpoint_on_server(srv, rr_vcs::AUTOSAVE_BRANCH)
+                        };
                         if !ok {
                             return None;
                         }
-                        with_state_mut(|st| st.current_slot = call_slot.clone());
-                        let s = with_state(|st| st.current_slot.clone());
-                        let matched_ui = preloaded_ui.filter(|_| s == expected_slot);
+                        let s = resolved_ov
+                            .or_else(|| with_state(|st| st.head_commit.clone()))
+                            .or_else(|| {
+                                rr_vcs::resolve_commit_id(&srv.world_root, rr_vcs::AUTOSAVE_BRANCH)
+                                    .ok()
+                            })
+                            .unwrap_or_default();
+                        let matched_ui =
+                            preloaded_ui.filter(|_| Some(s.as_str()) == expected_cid.as_deref());
                         let pre = preopen_client_ui_on_server(srv, &s, matched_ui, &local_policy);
                         Some((s, pre))
                     })
@@ -451,17 +483,15 @@ pub fn handle_tick(game: &mut Game<'_>) {
                     death_overrides,
                 );
                 if let Some(ref ov_slot) = death_slot_override {
-                    if rollback_slot_checkpoint_on_server(game, ov_slot) {
-                        with_state_mut(|st| st.current_slot = ov_slot.clone());
-                    }
+                    let _ = rollback_slot_checkpoint_on_server(game, ov_slot);
                 } else {
                     rollback_checkpoint_on_server(game);
                 }
-                let slot = with_state(|st| st.current_slot.clone());
+                let cid = with_state(|st| st.head_commit.clone()).unwrap_or_default();
                 let hint = current_client_policy_hint(game, false);
                 apply_client_rollback_with_ui_opts(
                     game,
-                    &slot,
+                    &cid,
                     !hint.skip_client_ui,
                     !hint.silent_chat,
                 );
@@ -473,9 +503,9 @@ pub fn handle_tick(game: &mut Game<'_>) {
     if game.remote.is_some() {
         if client_epoch_needs_sync() && get_rollback_epoch() > 0 {
             let epoch = get_rollback_epoch();
-            let slot = with_state(|st| st.current_slot.clone());
-            let preopened = take_pending_preopened_ui(epoch, &slot);
-            apply_client_rollback_with_ui_preopened(game, &slot, true, true, preopened);
+            let cid = with_state(|st| st.head_commit.clone().unwrap_or_else(|| st.current_slot.clone()));
+            let preopened = take_pending_preopened_ui(epoch, &cid);
+            apply_client_rollback_with_ui_preopened(game, &cid, true, true, preopened);
         }
     }
 }
@@ -521,7 +551,13 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
                 Some((s, o)) => (s, o),
                 None => (None, None),
             };
-            let target_slot = slot_ov.unwrap_or_else(|| with_state(|st| st.current_slot.clone()));
+            let target_slot = slot_ov.unwrap_or_else(|| {
+                with_state(|st| {
+                    st.head_commit
+                        .clone()
+                        .unwrap_or_else(|| rr_vcs::AUTOSAVE_BRANCH.to_owned())
+                })
+            });
             let (ok, _, _) = api_rollback_with_options(
                 game,
                 &target_slot,
@@ -529,15 +565,18 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
                     victim_uuid: Some(victim_uuid),
                 },
                 ov,
-                true,
+                false,
                 true,
             );
-            (ok, with_state(|st| st.current_slot.clone()))
+            (
+                ok,
+                with_state(|st| st.head_commit.clone()).unwrap_or(target_slot),
+            )
         } else {
             let _rb_guard =
                 ApiRollbackCtxGuard::push(rr_api::RollbackReason::HotkeyLoad, None);
             let ok = rollback_checkpoint_on_server(game);
-            (ok, with_state(|st| st.current_slot.clone()))
+            (ok, with_state(|st| st.head_commit.clone()).unwrap_or_default())
         };
         let hint = current_client_policy_hint(game, false);
         if !game.serving() {
@@ -567,13 +606,12 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
         return;
     }
 
-    if with_state(|st| st.has_checkpoint) {
+    if let Some(head_cid) = with_state(|st| st.head_commit.clone()) {
         if !game.world.chunks.is_empty() {
-            let active_slot = with_state(|st| st.current_slot.clone());
-            let needs_hydration = get_slot_snapshot_clone(&active_slot)
+            let needs_hydration = get_commit_snapshot_clone(&head_cid)
                 .is_none_or(|s| !s.levels.contains_key(&game.dim));
             if needs_hydration {
-                let _ = hydrate_slot_from_disk_on_server(game, &active_slot);
+                let _ = hydrate_commit_from_disk_on_server(game, &head_cid);
             }
         }
         if let Ok(mut tr) = loop_tracker().write() {
@@ -611,7 +649,7 @@ pub fn intercept_guest_die(
         .collect();
 
     let pre_check = with_state(|st| {
-        if !st.death_rollback || !st.has_checkpoint {
+        if !st.death_rollback || (!st.has_checkpoint && !st.has_autosave) {
             return None;
         }
         let active_anchors = resolve_anchors(&st.anchor, &online, now, None);

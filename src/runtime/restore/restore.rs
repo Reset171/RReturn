@@ -4,13 +4,16 @@ use super::capture::capture_level_snapshot;
 use super::det_rng::*;
 use super::det_tnt_rng::set_tnt_window_anchor;
 use super::disk_persist::*;
-use super::hydration::hydrate_slot_from_disk_on_server;
+use super::hydration::{hydrate_commit_from_disk_on_server, hydrate_slot_from_disk_on_server};
 use super::restore_level::{
     apply_level_snapshot_in_place_opts, LevelRestoreDiff,
 };
 use super::restore_players::{restore_offline_files, restore_players_on_rollback};
 use super::snapshots::*;
-use super::storage::{restore_disk_files_for_slot_report, slot_dir};
+use super::storage::{
+    commit_cp_dir, ensure_commit_tree_ready, restore_disk_files_for_commit_report,
+    restore_disk_files_for_slot_report, slot_dir,
+};
 use super::tracker::loop_tracker;
 use super::types::*;
 use horizon_client::{
@@ -29,26 +32,31 @@ use super::restore_streaming::{
 };
 
 pub fn rollback_checkpoint_on_server(game: &mut Game<'_>) -> bool {
-    let slot = with_state(|st| st.current_slot.clone());
-    rollback_slot_checkpoint_on_server(game, &slot)
+    rollback_checkpoint_on_server_opts(game, true)
 }
 
-
-pub fn rollback_slot_checkpoint_on_server(game: &mut Game<'_>, slot: &str) -> bool {
-    rollback_slot_checkpoint_on_server_opts(game, slot, true)
+pub fn rollback_checkpoint_on_server_opts(game: &mut Game<'_>, emit_log: bool) -> bool {
+    let head_cid = with_state(|st| st.head_commit.clone())
+        .or_else(|| rr_vcs::resolve_head_commit(&game.world_root));
+    let Some(cid) = head_cid else {
+        return false;
+    };
+    let ref_label = with_state(|st| st.active_ref_label());
+    rollback_commit_on_server_opts(game, &cid, &ref_label, emit_log)
 }
 
-pub fn rollback_slot_checkpoint_on_server_opts(
+pub fn rollback_commit_on_server_opts(
     game: &mut Game<'_>,
-    slot: &str,
+    commit_id: &str,
+    ref_label: &str,
     emit_log: bool,
 ) -> bool {
     let t_hydrate = std::time::Instant::now();
-    let mut snap = match get_slot_snapshot_clone(slot) {
+    let mut snap = match get_commit_snapshot_clone(commit_id) {
         Some(s) => s,
         None => {
-            prepare_disk_for_slot_rollback(game, slot, true);
-            match hydrate_slot_from_disk_on_server(game, slot) {
+            prepare_disk_for_commit_rollback(game, commit_id, true);
+            match hydrate_commit_from_disk_on_server(game, commit_id) {
                 Some(s) => s,
                 None => return false,
             }
@@ -59,14 +67,98 @@ pub fn rollback_slot_checkpoint_on_server_opts(
     let target_dim = resolve_rollback_target_dim(game, &snap, &live_policy, false);
 
     if !snap.levels.contains_key(&target_dim) {
-        prepare_disk_for_slot_rollback(game, slot, true);
-        if let Some(hydrated) = hydrate_slot_from_disk_on_server(game, slot) {
+        prepare_disk_for_commit_rollback(game, commit_id, true);
+        if let Some(hydrated) = hydrate_commit_from_disk_on_server(game, commit_id) {
             snap = hydrated;
         }
     }
     bench_stage_hydrate(t_hydrate, t_hydrate.elapsed().as_nanos() as u64);
 
-    apply_timeline_snapshot_on_server_opts(game, &snap, RollbackOrigin::DiskSlot(slot), emit_log)
+    apply_timeline_snapshot_on_server_opts(
+        game,
+        &snap,
+        RollbackOrigin::Commit {
+            commit_id,
+            ref_label,
+        },
+        emit_log,
+    )
+}
+
+pub fn checkout_and_rollback_on_server(
+    game: &mut Game<'_>,
+    spec: &str,
+    prefer_branch: Option<&str>,
+    emit_log: bool,
+) -> Result<(rr_vcs::HeadState, String), String> {
+    let resolved = rr_vcs::resolve_revision(&game.world_root, spec)?;
+    let (next_head, target_cid, ref_label) = match resolved {
+        rr_vcs::ResolvedRevision::Branch { name, commit } => {
+            let cid = commit.ok_or_else(|| format!("Branch '{name}' has no commits yet."))?;
+            (rr_vcs::HeadState::Branch { branch: name.clone() }, cid, name)
+        }
+        rr_vcs::ResolvedRevision::Commit { commit } => {
+            let attach = prefer_branch.and_then(|b| {
+                rr_vcs::resolve_commit_id(&game.world_root, b)
+                    .ok()
+                    .filter(|tip| tip == &commit)
+                    .map(|_| b.to_owned())
+            });
+            match attach {
+                Some(b) => (rr_vcs::HeadState::Branch { branch: b.clone() }, commit, b),
+                None => {
+                    let lbl = format!("#{}", rr_vcs::short_commit_id(&commit));
+                    (rr_vcs::HeadState::Detached { commit: commit.clone() }, commit, lbl)
+                }
+            }
+        }
+    };
+    if !rollback_commit_on_server_opts(game, &target_cid, &ref_label, emit_log) {
+        return Err(format!("Failed to load commit '{}'.", rr_vcs::short_commit_id(&target_cid)));
+    }
+    rr_vcs::write_head(&game.world_root, &next_head)
+        .map_err(|e| format!("Failed to update HEAD: {e}"))?;
+    let cid_out = target_cid.clone();
+    let head_out = next_head.clone();
+    with_state_mut(|st| st.sync_head(next_head, Some(target_cid)));
+    Ok((head_out, cid_out))
+}
+
+pub fn rollback_slot_checkpoint_on_server(game: &mut Game<'_>, slot: &str) -> bool {
+    rollback_slot_checkpoint_on_server_opts(game, slot, true)
+}
+
+pub fn rollback_slot_checkpoint_on_server_opts(
+    game: &mut Game<'_>,
+    slot: &str,
+    emit_log: bool,
+) -> bool {
+    let clean = slot.trim();
+    if clean == "__bench_tmp__"
+        && let Some(snap) = get_commit_snapshot_clone(clean)
+    {
+        return apply_timeline_snapshot_on_server_opts(
+            game,
+            &snap,
+            RollbackOrigin::Commit {
+                commit_id: clean,
+                ref_label: clean,
+            },
+            emit_log,
+        );
+    }
+    if clean.is_empty() || clean == "default" {
+        return rollback_checkpoint_on_server(game);
+    }
+    if let Ok(cid) = rr_vcs::resolve_commit_id(&game.world_root, clean) {
+        return rollback_commit_on_server_opts(game, &cid, clean, emit_log);
+    }
+    if rr_vcs::read_commit(&game.world_root, clean).is_some()
+        || get_commit_snapshot_clone(clean).is_some()
+    {
+        return rollback_commit_on_server_opts(game, clean, clean, emit_log);
+    }
+    false
 }
 
 
@@ -97,14 +189,17 @@ pub fn apply_timeline_snapshot_on_server_opts(
         pending_death.is_some(),
         pending_death,
     );
-    let orig_slot = match origin {
-        RollbackOrigin::DiskSlot(s) => s,
-        RollbackOrigin::ScrubSnapshot { .. } => "scrub",
+    let (orig_cid, orig_ref) = match origin {
+        RollbackOrigin::Commit {
+            commit_id,
+            ref_label,
+        } => (commit_id, ref_label),
+        RollbackOrigin::ScrubSnapshot { .. } => ("scrub", "scrub"),
     };
     let (eff_slot_str, dim_override, api_overrides) = match api_before_rollback(
         game,
         &api_reason,
-        orig_slot,
+        orig_ref,
         snap.game_time,
         prelim_dim.id(),
         is_scrub,
@@ -114,7 +209,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
         Err(_) => {
             api_after_rollback(
                 &api_reason,
-                orig_slot,
+                orig_ref,
                 snap.game_time,
                 prelim_dim.id(),
                 is_scrub,
@@ -126,10 +221,12 @@ pub fn apply_timeline_snapshot_on_server_opts(
             return false;
         }
     };
-    let alt_snap = if !is_scrub && eff_slot_str != orig_slot {
-        let loaded = get_slot_snapshot_clone(&eff_slot_str).or_else(|| {
-            prepare_disk_for_slot_rollback(game, &eff_slot_str, true);
-            hydrate_slot_from_disk_on_server(game, &eff_slot_str)
+    let (alt_snap, alt_cid) = if !is_scrub && eff_slot_str != orig_ref && eff_slot_str != orig_cid {
+        let resolved_cid = rr_vcs::resolve_commit_id(&game.world_root, &eff_slot_str)
+            .unwrap_or_else(|_| eff_slot_str.clone());
+        let loaded = get_commit_snapshot_clone(&resolved_cid).or_else(|| {
+            prepare_disk_for_commit_rollback(game, &resolved_cid, true);
+            hydrate_commit_from_disk_on_server(game, &resolved_cid)
         });
         if loaded.is_none() {
             api_after_rollback(
@@ -145,13 +242,16 @@ pub fn apply_timeline_snapshot_on_server_opts(
             );
             return false;
         }
-        loaded
+        (loaded, resolved_cid)
     } else {
-        None
+        (None, orig_cid.to_owned())
     };
     let snap = alt_snap.as_deref().unwrap_or(snap);
     let origin = if !is_scrub {
-        RollbackOrigin::DiskSlot(eff_slot_str.as_str())
+        RollbackOrigin::Commit {
+            commit_id: alt_cid.as_str(),
+            ref_label: eff_slot_str.as_str(),
+        }
     } else {
         origin
     };
@@ -172,13 +272,13 @@ pub fn apply_timeline_snapshot_on_server_opts(
     let disk_changed = current_chunk_unload_epoch() != snap.disk_unload_epoch
         || current_world_disk_mutation_epoch() != snap.disk_mutation_epoch;
     let need_disk_restore = match origin {
-        RollbackOrigin::DiskSlot(_) => !snap.disk_restored || disk_changed,
+        RollbackOrigin::Commit { .. } => !snap.disk_restored || disk_changed,
         RollbackOrigin::ScrubSnapshot { .. } => false,
     };
 
     let t_flush = std::time::Instant::now();
-    if let RollbackOrigin::DiskSlot(slot) = origin {
-        prepare_disk_for_slot_rollback(game, slot, need_disk_restore);
+    if let RollbackOrigin::Commit { commit_id, .. } = origin {
+        prepare_disk_for_commit_rollback(game, commit_id, need_disk_restore);
     }
     if need_disk_restore {
         let _ = game.save.flush();
@@ -201,14 +301,14 @@ pub fn apply_timeline_snapshot_on_server_opts(
     );
 
     let (need_force_disk, is_hot_rollback, disk_files_changed, disk_mca_changed) = match origin {
-        RollbackOrigin::DiskSlot(slot) => {
+        RollbackOrigin::Commit { commit_id, .. } => {
             let need_force = !snap.disk_restored;
             let is_hot = game.dim == target_dim
                 && snap.levels.contains_key(&game.dim)
                 && !need_disk_restore;
             if need_disk_restore {
                 let t_disk = std::time::Instant::now();
-                let rep = restore_disk_files_for_slot_report(&game.world_root, slot, need_force);
+                let rep = restore_disk_files_for_commit_report(&game.world_root, commit_id, need_force);
                 bench_accum(Phase::RestoreDiskFiles, t_disk);
                 (need_force, is_hot, rep.changed, rep.mca_changed)
             } else {
@@ -320,8 +420,9 @@ pub fn apply_timeline_snapshot_on_server_opts(
         }
         api_apply_selective_scoreboard(&mut game.score.board, &snap.scoreboard, &plan);
         let cp_slot_dir_opt = match origin {
-            RollbackOrigin::DiskSlot(slot) if need_disk_restore => {
-                Some(slot_dir(&game.world_root, slot))
+            RollbackOrigin::Commit { commit_id, .. } if need_disk_restore => {
+                let _ = ensure_commit_tree_ready(&game.world_root, commit_id);
+                Some(commit_cp_dir(&game.world_root, commit_id))
             }
             _ => None,
         };
@@ -346,7 +447,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
     let t_bosses = std::time::Instant::now();
     api_apply_selective_bossbars(game, &snap.bossbars, need_disk_restore, &plan);
     if policy.world_dragon_fight {
-        if matches!(origin, RollbackOrigin::DiskSlot(_)) && need_disk_restore {
+        if matches!(origin, RollbackOrigin::Commit { .. }) && need_disk_restore {
             let fight_path = fight_dat_path(&game.world_root);
             if let Some(bytes) = &snap.dragon_fight_dat {
                 if let Some(parent) = fight_path.parent() {
@@ -549,7 +650,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
 
     if ext.wandering_trader {
         match &origin {
-            RollbackOrigin::DiskSlot(_) if need_disk_restore => {
+            RollbackOrigin::Commit { .. } if need_disk_restore => {
                 let trader_path = trader_dat_path(&game.world_root);
                 if let Some(bytes) = &snap.trader_dat {
                     if let Some(parent) = trader_path.parent() {
@@ -570,7 +671,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
                     game.rreturn_restore_trader_disk(snap.trader_tick_delay);
                 }
             }
-            RollbackOrigin::DiskSlot(_) | RollbackOrigin::ScrubSnapshot { .. } => {
+            RollbackOrigin::Commit { .. } | RollbackOrigin::ScrubSnapshot { .. } => {
                 game.rreturn_restore_trader_scrub(
                     snap.trader_tag.as_ref(),
                     None,
@@ -789,8 +890,11 @@ pub fn apply_timeline_snapshot_on_server_opts(
     let player_ms = (std::time::Instant::now() - t_player).as_secs_f64() * 1000.0;
 
     let t_cs = std::time::Instant::now();
-    let slot_key = match origin {
-        RollbackOrigin::DiskSlot(slot) => {
+    let (commit_cache_key, ref_label_key) = match origin {
+        RollbackOrigin::Commit {
+            commit_id,
+            ref_label,
+        } => {
             if need_force_disk || !snap.levels.contains_key(&target_dim) {
                 let mut updated = (*snap).clone();
                 updated.disk_restored = true;
@@ -799,11 +903,11 @@ pub fn apply_timeline_snapshot_on_server_opts(
                         .levels
                         .insert(target_dim, capture_level_snapshot(game, target_dim));
                 }
-                set_slot_snapshot(slot, Arc::new(updated));
+                set_commit_snapshot(commit_id, Arc::new(updated));
             }
-            slot
+            (commit_id, ref_label)
         }
-        RollbackOrigin::ScrubSnapshot { .. } => "scrub",
+        RollbackOrigin::ScrubSnapshot { .. } => ("scrub", "scrub"),
     };
 
     let active_chunks_arc = if plan.needs_selective_chunk_blocks() || !policy.blocks || !policy.biomes {
@@ -831,10 +935,10 @@ pub fn apply_timeline_snapshot_on_server_opts(
         changed_hint,
         removed_hint,
     });
-    set_client_slot_snapshot(slot_key, client_snap);
+    set_client_commit_snapshot(commit_cache_key, client_snap);
     bump_rollback_epoch();
     publish_client_policy_hint(get_rollback_epoch(), &plan);
-    api_restore_custom_states(game, slot_key, &api_reason, snap, is_scrub);
+    api_restore_custom_states(game, ref_label_key, &api_reason, snap, is_scrub);
     bench_accum(Phase::ClientSnapUpdate, t_cs);
 
     let hydrate_ns = bench_phase_ns(Phase::HydrateSnapshot);
@@ -915,7 +1019,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
     });
 
     let _ = bench_close_silent();
-    enqueue_rollback_bench_log(&game.world_root, slot_key, bench, emit_log);
+    enqueue_rollback_bench_log(&game.world_root, ref_label_key, bench, emit_log);
 
     if let Ok(mut tr) = loop_tracker().write() {
         tr.on_rollback(snap.game_time);
@@ -923,7 +1027,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
     clear_death_intercept_dedup();
     api_after_rollback(
         &api_reason,
-        slot_key,
+        ref_label_key,
         snap.game_time,
         target_dim.id(),
         is_scrub,

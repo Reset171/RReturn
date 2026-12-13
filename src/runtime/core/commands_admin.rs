@@ -1,5 +1,6 @@
 use super::super::{Game, LanHost};
 use super::capture::*;
+use super::commands_vcs::{delete_branch_on_server, sync_head_state_from_disk};
 use super::det_tnt_rng::set_tnt_window_anchor;
 use super::disk_persist::*;
 use super::policy::*;
@@ -31,38 +32,20 @@ use horizon_protocol::{
 };
 use std::ops::ControlFlow;
 
-pub fn delete_slot_on_server(game: &mut Game<'_>, slot: &str) -> bool {
-    let name = slot.trim();
-    if name.is_empty() || name == "default" || !is_valid_slot_name(name) {
-        return false;
-    }
-    discard_or_wait_slot_disk_persist(name);
-    clear_slot_disk_region_files(name);
-    delete_slot_snapshot(name);
-    delete_client_slot_snapshot(name);
-    let deleted = delete_disk_slot(&game.world_root, name);
-    if deleted {
-        with_state_mut(|st| {
-            if st.current_slot == name {
-                st.current_slot = "default".to_owned();
-            }
-        });
-        api_on_slot_deleted(name);
-    }
-    deleted
-}
-
 pub fn collect_server_slot_snapshot(game: &mut Game<'_>) -> (Vec<SlotUiEntry>, bool, bool) {
-    let active = with_state(|st| st.current_slot.clone());
-    let mut entries = collect_slot_ui_entries(&game.world_root, &active);
-    overlay_pending_slot_ui_entries(&mut entries, &active);
+    let active = with_state(|st| st.active_ref_label());
+    let branch_infos = collect_branch_ui_entries(&game.world_root);
+    let entries = collect_slot_ui_entries(&game.world_root, &active);
     let mut prewarmed = 0usize;
-    for e in &entries {
+    for b in &branch_infos {
         if prewarmed >= 2 {
             break;
         }
-        if e.exists && get_slot_snapshot_clone(&e.name).is_none() {
-            prewarm_fast_chunks_async(slot_dir(&game.world_root, &e.name));
+        if let Some(tip) = b.tip_commit.as_deref()
+            && get_commit_snapshot_clone(tip).is_none()
+            && ensure_commit_tree_ready(&game.world_root, tip)
+        {
+            prewarm_fast_chunks_async(commit_cp_dir(&game.world_root, tip));
             prewarmed += 1;
         }
     }
@@ -80,22 +63,30 @@ pub fn handle_slot_subcommand(
     match sub {
         "list" => {
             flush_and_wait_disk_persists(game);
-            let disk_slots = list_disk_slots(&game.world_root);
+            let disk_slots: Vec<String> = rr_vcs::list_branches(&game.world_root)
+                .into_iter()
+                .map(|b| b.name)
+                .collect();
             serde_json::to_string_pretty(&serde_json::json!({
-                "current_slot": with_state(|st| st.current_slot.clone()),
+                "current_slot": with_state(|st| st.active_ref_label()),
                 "slots": disk_slots,
             }))
             .unwrap_or_else(|_| "{}".to_owned())
         }
         "save" => {
-            let name = args.get(1).copied().unwrap_or("default");
-            if !is_valid_slot_name(name) {
-                "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
+            let name = args.get(1).copied().unwrap_or("");
+            if !name.is_empty() && !rr_vcs::is_valid_branch_name(name) {
+                "[RReturn] Invalid branch name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
             } else {
                 let _guard = ApiSaveReasonGuard::push(rr_api::SaveReason::SlotSave);
-                if create_slot_checkpoint_on_server(game, requester, name) {
-                    with_state_mut(|st| st.current_slot = name.to_owned());
-                    format!("[RReturn] Saved timeline to slot '{}'.", name)
+                let ok = if name.is_empty() {
+                    create_checkpoint_on_server(game, requester)
+                } else {
+                    create_slot_checkpoint_on_server(game, requester, name)
+                };
+                if ok {
+                    let lbl = with_state(|st| st.active_ref_label());
+                    format!("[RReturn] Saved timeline to branch '{}'.", lbl)
                 } else {
                     tr_args("command.rreturn.set.slot_failed", &[name])
                 }
@@ -105,26 +96,24 @@ pub fn handle_slot_subcommand(
             if !has_level_4_permission(game, requester) {
                 return tr("command.rreturn.no_permission");
             }
-            let name = args.get(1).copied().unwrap_or("default");
-            if !is_valid_slot_name(name) {
-                "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
+            let name = args.get(1).copied().unwrap_or("HEAD");
+            let _guard = ApiRollbackCtxGuard::push(rr_api::RollbackReason::SlotLoad, None);
+            if checkout_and_rollback_on_server(game, name, None, true).is_ok() {
+                let lbl = with_state(|st| st.active_ref_label());
+                format!("[RReturn] Rolled back to '{}'.", lbl)
             } else {
-                let _guard = ApiRollbackCtxGuard::push(rr_api::RollbackReason::SlotLoad, None);
-                if rollback_slot_checkpoint_on_server(game, name) {
-                    with_state_mut(|st| st.current_slot = name.to_owned());
-                    format!("[RReturn] Rolled back to slot '{}'.", name)
-                } else {
-                    format!("[RReturn] Slot '{}' not found.", name)
-                }
+                format!("[RReturn] Branch or commit '{}' not found.", name)
             }
         }
         "select" => {
-            let name = args.get(1).copied().unwrap_or("default");
-            if !is_valid_slot_name(name) {
-                "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
+            let name = args.get(1).copied().unwrap_or("");
+            if !rr_vcs::is_valid_branch_name(name) {
+                "[RReturn] Invalid branch name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
+            } else if rr_vcs::attach_branch_no_checkout(&game.world_root, name).is_ok() {
+                sync_head_state_from_disk(&game.world_root);
+                format!("[RReturn] Active branch set to '{}'.", name)
             } else {
-                with_state_mut(|st| st.current_slot = name.to_owned());
-                format!("[RReturn] Active slot set to '{}'.", name)
+                format!("[RReturn] Failed to select branch '{}'.", name)
             }
         }
         "delete" => {
@@ -132,14 +121,12 @@ pub fn handle_slot_subcommand(
                 return tr("command.rreturn.no_permission");
             }
             let name = args.get(1).copied().unwrap_or("");
-            if name.is_empty() || name == "default" {
-                "[RReturn] Cannot delete default slot.".to_owned()
-            } else if !is_valid_slot_name(name) {
-                "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
-            } else if delete_slot_on_server(game, name) {
-                format!("[RReturn] Deleted slot '{}'.", name)
+            if !rr_vcs::is_valid_branch_name(name) {
+                "[RReturn] Invalid branch name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
+            } else if delete_branch_on_server(game, name) {
+                format!("[RReturn] Deleted branch '{}'.", name)
             } else {
-                format!("[RReturn] Slot '{}' not found.", name)
+                format!("[RReturn] Branch '{}' not found.", name)
             }
         }
         _ => "[RReturn] Usage: /rreturn slot <list|save|load|select|delete> [name]".to_owned(),
@@ -190,25 +177,29 @@ pub fn handle_trigger_subcommand(
             if !has_level_4_permission(game, requester) {
                 return tr("command.rreturn.no_permission");
             }
-            let slot = args.get(1).copied().unwrap_or("default");
-            if !is_valid_slot_name(slot) {
-                "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
-            } else if rollback_slot_checkpoint_on_server(game, slot) {
-                with_state_mut(|st| st.current_slot = slot.to_owned());
-                format!("[RReturn] Triggered rewind to slot '{}'.", slot)
+            let slot = args.get(1).copied().unwrap_or("HEAD");
+            if checkout_and_rollback_on_server(game, slot, None, true).is_ok() {
+                format!("[RReturn] Triggered rewind to '{}'.", slot)
             } else {
-                format!("[RReturn] Trigger failed: Slot '{}' not found.", slot)
+                format!("[RReturn] Trigger failed: '{}' not found.", slot)
             }
         }
         "checkpoint" | "save" => {
-            let slot = args.get(1).copied().unwrap_or("default");
-            if !is_valid_slot_name(slot) {
-                "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
-            } else if create_slot_checkpoint_on_server(game, requester, slot) {
-                with_state_mut(|st| st.current_slot = slot.to_owned());
-                format!("[RReturn] Triggered checkpoint creation for slot '{}'.", slot)
+            let slot = args.get(1).copied().unwrap_or("");
+            if !slot.is_empty() && !rr_vcs::is_valid_branch_name(slot) {
+                "[RReturn] Invalid branch name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
             } else {
-                tr_args("command.rreturn.set.slot_failed", &[slot])
+                let ok = if slot.is_empty() {
+                    create_checkpoint_on_server(game, requester)
+                } else {
+                    create_slot_checkpoint_on_server(game, requester, slot)
+                };
+                if ok {
+                    let lbl = with_state(|st| st.active_ref_label());
+                    format!("[RReturn] Triggered checkpoint creation for '{}'.", lbl)
+                } else {
+                    tr_args("command.rreturn.set.slot_failed", &[slot])
+                }
             }
         }
         _ => "[RReturn] Usage: /rreturn trigger <rewind|checkpoint> [slot]".to_owned(),

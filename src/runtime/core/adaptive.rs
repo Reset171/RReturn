@@ -235,9 +235,9 @@ pub fn calculate_guest_threat(game: &Game<'_>, g: &horizon_client::lan::guest::G
 pub fn tick_autosave_on_server(game: &mut Game<'_>) {
     let now = game.world.game_time;
 
-    let (auto_save, adaptive_mode, has_checkpoint) =
-        with_state(|st| (st.auto_save, st.adaptive_mode, st.has_checkpoint));
-    if auto_save && !has_checkpoint && !game.world.chunks.is_empty() {
+    let (auto_save, adaptive_mode, has_autosave) =
+        with_state(|st| (st.auto_save, st.adaptive_mode, st.has_autosave));
+    if auto_save && !has_autosave && !game.world.chunks.is_empty() {
         let initial_player = game.lan.as_ref().and_then(|h| {
             h.hub
                 .guests
@@ -247,8 +247,19 @@ pub fn tick_autosave_on_server(game: &mut Game<'_>) {
         });
         if let Some(uuid) = initial_player {
             let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Autosave);
-            if create_checkpoint_on_server(game, Some(uuid)) {
+            if create_commit_on_server_opts(
+                game,
+                Some(uuid),
+                Some(rr_vcs::AUTOSAVE_BRANCH),
+                rr_vcs::CommitKind::Autosave,
+                "",
+                true,
+                None,
+            )
+            .is_some()
+            {
                 with_state_mut(|st| {
+                    st.has_autosave = true;
                     st.current_interval_ticks = if st.use_random_interval {
                         let min = st.random_min_sec.max(5);
                         let max = st.random_max_sec.max(min + 1);
@@ -287,7 +298,18 @@ pub fn tick_autosave_on_server(game: &mut Game<'_>) {
                 .is_some_and(|h| h.hub.guests.iter().any(|g| is_guest_safe(game, g)));
             if safe {
                 let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::BossDefeat);
-                if create_checkpoint_on_server(game, None) && with_state(|st| st.logs) {
+                if create_commit_on_server_opts(
+                    game,
+                    None,
+                    Some(rr_vcs::AUTOSAVE_BRANCH),
+                    rr_vcs::CommitKind::Boss,
+                    "",
+                    true,
+                    None,
+                )
+                .is_some()
+                    && with_state(|st| st.logs)
+                {
                     log::info!("[RReturn] Boss defeat checkpoint created.");
                 }
                 return;
@@ -329,7 +351,17 @@ pub fn tick_autosave_on_server(game: &mut Game<'_>) {
         });
         if all_anchors_safe {
             let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Autosave);
-            if create_checkpoint_on_server(game, None) {
+            if create_commit_on_server_opts(
+                game,
+                None,
+                Some(rr_vcs::AUTOSAVE_BRANCH),
+                rr_vcs::CommitKind::Autosave,
+                "",
+                true,
+                None,
+            )
+            .is_some()
+            {
                 with_state_mut(|st| {
                     st.current_interval_ticks = if st.use_random_interval {
                         let min = st.random_min_sec.max(5);
@@ -428,7 +460,18 @@ pub fn tick_autosave_on_server(game: &mut Game<'_>) {
 
     if should_save {
         let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Autosave);
-        if create_checkpoint_on_server(game, None) && with_state(|st| st.logs) {
+        if create_commit_on_server_opts(
+            game,
+            None,
+            Some(rr_vcs::AUTOSAVE_BRANCH),
+            rr_vcs::CommitKind::Autosave,
+            "",
+            true,
+            None,
+        )
+        .is_some()
+            && with_state(|st| st.logs)
+        {
             log::info!("[RReturn] Adaptive checkpoint created.");
         }
     }

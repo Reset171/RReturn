@@ -137,8 +137,9 @@ fn run_in_engine_microbench(game: &mut Game<'_>, iters: usize) -> String {
             st.last_client_rollback_benchmark,
             st.last_save_e2e_benchmark,
             st.last_load_e2e_benchmark,
-            st.current_slot.clone(),
-            st.has_checkpoint,
+            st.head_state.clone(),
+            st.head_commit.clone(),
+            st.has_autosave,
             st.last_save_tick,
         )
     });
@@ -232,9 +233,9 @@ fn run_in_engine_microbench(game: &mut Game<'_>, iters: usize) -> String {
         st.last_client_rollback_benchmark = saved.2;
         st.last_save_e2e_benchmark = saved.3;
         st.last_load_e2e_benchmark = saved.4;
-        st.current_slot = saved.5;
-        st.has_checkpoint = saved.6;
-        st.last_save_tick = saved.7;
+        st.sync_head(saved.5, saved.6);
+        st.has_autosave = saved.7;
+        st.last_save_tick = saved.8;
     });
 
     let mut out = serde_json::Map::new();
@@ -397,9 +398,13 @@ pub fn report_status_json(game: &Game<'_>) -> String {
         adaptive,
         save_on_boss_defeat,
         interval_sec,
+        autosave_max_commits,
         intensity,
         peak,
         current_slot,
+        head_state,
+        head_commit,
+        has_autosave,
         scrub_enabled,
     ) = with_state(|st| {
         (
@@ -412,9 +417,13 @@ pub fn report_status_json(game: &Game<'_>) -> String {
             st.adaptive_mode,
             st.save_on_boss_defeat,
             st.fixed_interval_sec,
+            st.autosave_max_commits,
             st.current_intensity,
             st.peak_intensity,
-            st.current_slot.clone(),
+            st.active_ref_label(),
+            st.head_state.clone(),
+            st.head_commit.clone(),
+            st.has_autosave,
             st.scrub_enabled,
         )
     });
@@ -449,81 +458,140 @@ pub fn report_status_json(game: &Game<'_>) -> String {
             .collect()
     });
 
+    let current_branch = head_state.branch_name().map(str::to_owned);
+    let detached_head = head_state.detached_commit().map(str::to_owned);
     let entities_digest = server_entities_digest(game);
-    let mut val = serde_json::json!({
-        "rreturn_version": MOD_VERSION,
-        "has_checkpoint": has_cp,
-        "death_rollback": death_rollback,
-        "current_slot": current_slot,
-        "game_time": now,
-        "day_time": game.world.day_time,
-        "clock_frozen": game.clock.frozen(),
-        "clock_sprinting": game.clock.sprinting(),
-        "det_rng_uniquifier": det_rng_raw_state().1,
-        "det_rng_steps": det_rng_step_count(),
-        "level_rng": game.world.random.state(),
-        "level_rng_gaussian": game.world.random.cached_gaussian().map(f64::to_bits),
-        "random_tick_value": game.block_ticks.random_tick_value,
-        "loaded_chunks": game.world.chunks.len(),
-        "streaming_busy": game.streaming.busy(),
-        "view_arriving": game.view_arriving,
-        "lit_chunks": game.world.chunks.values().filter(|c| c.lit).count(),
-        "server_mobs": game.mobs.len(),
-        "server_dropped": game.dropped.len(),
-        "server_tnts": game.tnts.len(),
-        "server_blocks_queued": game.block_ticks.blocks.all_queued().count(),
-        "server_fluids_queued": game.block_ticks.fluids.all_queued().count(),
-        "server_entities_digest": entities_digest,
-        "last_save_tick": last_save,
-        "checkpoint_age_ticks": if has_cp { now - last_save } else { -1 },
-        "anchor_mode": anchor_mode,
-        "active_anchors": anchors,
-        "rollback_cooldown_seconds": cooldown_sec,
-        "auto_save": auto_save,
-        "adaptive_mode": adaptive,
-        "save_on_boss_defeat": save_on_boss_defeat,
-        "fixed_interval_seconds": interval_sec,
-        "scrub_enabled": scrub_enabled,
-        "combat_intensity": intensity,
-        "peak_intensity": peak,
-        "player": player_json,
-        "last_benchmark": with_state(|st| st.last_benchmark),
-        "last_save_benchmark": with_state(|st| st.last_save_benchmark),
+    let mut map = serde_json::Map::new();
+    map.insert("rreturn_version".to_owned(), serde_json::Value::String(MOD_VERSION.to_owned()));
+    map.insert("has_checkpoint".to_owned(), serde_json::Value::Bool(has_cp));
+    map.insert("has_autosave".to_owned(), serde_json::Value::Bool(has_autosave));
+    map.insert("death_rollback".to_owned(), serde_json::Value::Bool(death_rollback));
+    map.insert("current_slot".to_owned(), serde_json::Value::String(current_slot));
+    map.insert(
+        "head_state".to_owned(),
+        serde_json::Value::String(
+            if detached_head.is_some() {
+                "detached"
+            } else if current_branch.is_some() {
+                "branch"
+            } else {
+                "none"
+            }
+            .to_owned(),
+        ),
+    );
+    map.insert(
+        "current_branch".to_owned(),
+        current_branch.map_or(serde_json::Value::Null, serde_json::Value::String),
+    );
+    map.insert(
+        "head_commit".to_owned(),
+        head_commit.map_or(serde_json::Value::Null, serde_json::Value::String),
+    );
+    map.insert(
+        "detached_head".to_owned(),
+        detached_head.map_or(serde_json::Value::Null, serde_json::Value::String),
+    );
+    map.insert(
+        "autosave_max_commits".to_owned(),
+        serde_json::Value::from(autosave_max_commits),
+    );
+    map.insert("game_time".to_owned(), serde_json::Value::from(now));
+    map.insert("day_time".to_owned(), serde_json::Value::from(game.world.day_time));
+    map.insert("clock_frozen".to_owned(), serde_json::Value::Bool(game.clock.frozen()));
+    map.insert("clock_sprinting".to_owned(), serde_json::Value::Bool(game.clock.sprinting()));
+    map.insert("det_rng_uniquifier".to_owned(), serde_json::Value::from(det_rng_raw_state().1));
+    map.insert("det_rng_steps".to_owned(), serde_json::Value::from(det_rng_step_count()));
+    map.insert("level_rng".to_owned(), serde_json::Value::from(game.world.random.state()));
+    map.insert(
+        "level_rng_gaussian".to_owned(),
+        game.world
+            .random
+            .cached_gaussian()
+            .map_or(serde_json::Value::Null, |g| serde_json::Value::from(g.to_bits())),
+    );
+    map.insert(
+        "random_tick_value".to_owned(),
+        serde_json::Value::from(game.block_ticks.random_tick_value),
+    );
+    map.insert("loaded_chunks".to_owned(), serde_json::Value::from(game.world.chunks.len()));
+    map.insert("streaming_busy".to_owned(), serde_json::Value::Bool(game.streaming.busy()));
+    map.insert("view_arriving".to_owned(), serde_json::Value::Bool(game.view_arriving));
+    map.insert(
+        "lit_chunks".to_owned(),
+        serde_json::Value::from(game.world.chunks.values().filter(|c| c.lit).count()),
+    );
+    map.insert("server_mobs".to_owned(), serde_json::Value::from(game.mobs.len()));
+    map.insert("server_dropped".to_owned(), serde_json::Value::from(game.dropped.len()));
+    map.insert("server_tnts".to_owned(), serde_json::Value::from(game.tnts.len()));
+    map.insert(
+        "server_blocks_queued".to_owned(),
+        serde_json::Value::from(game.block_ticks.blocks.all_queued().count()),
+    );
+    map.insert(
+        "server_fluids_queued".to_owned(),
+        serde_json::Value::from(game.block_ticks.fluids.all_queued().count()),
+    );
+    map.insert("server_entities_digest".to_owned(), serde_json::Value::String(entities_digest));
+    map.insert("last_save_tick".to_owned(), serde_json::Value::from(last_save));
+    map.insert(
+        "checkpoint_age_ticks".to_owned(),
+        serde_json::Value::from(if has_cp { now - last_save } else { -1 }),
+    );
+    map.insert("anchor_mode".to_owned(), serde_json::Value::String(anchor_mode.to_owned()));
+    map.insert(
+        "active_anchors".to_owned(),
+        serde_json::Value::Array(anchors.into_iter().map(serde_json::Value::String).collect()),
+    );
+    map.insert("rollback_cooldown_seconds".to_owned(), serde_json::Value::from(cooldown_sec));
+    map.insert("auto_save".to_owned(), serde_json::Value::Bool(auto_save));
+    map.insert("adaptive_mode".to_owned(), serde_json::Value::Bool(adaptive));
+    map.insert("save_on_boss_defeat".to_owned(), serde_json::Value::Bool(save_on_boss_defeat));
+    map.insert("fixed_interval_seconds".to_owned(), serde_json::Value::from(interval_sec));
+    map.insert("scrub_enabled".to_owned(), serde_json::Value::Bool(scrub_enabled));
+    map.insert("combat_intensity".to_owned(), serde_json::Value::from(intensity));
+    map.insert("peak_intensity".to_owned(), serde_json::Value::from(peak));
+    map.insert("player".to_owned(), serde_json::to_value(player_json).unwrap_or(serde_json::Value::Null));
+    map.insert(
+        "last_benchmark".to_owned(),
+        with_state(|st| serde_json::to_value(st.last_benchmark).unwrap_or(serde_json::Value::Null)),
+    );
+    map.insert(
+        "last_save_benchmark".to_owned(),
+        with_state(|st| serde_json::to_value(st.last_save_benchmark).unwrap_or(serde_json::Value::Null)),
+    );
+    let (cli, se2e, le2e) = with_state(|st| {
+        (
+            st.last_client_rollback_benchmark,
+            st.last_save_e2e_benchmark,
+            st.last_load_e2e_benchmark,
+        )
     });
-    if let serde_json::Value::Object(ref mut map) = val {
-        let (cli, se2e, le2e) = with_state(|st| {
-            (
-                st.last_client_rollback_benchmark,
-                st.last_save_e2e_benchmark,
-                st.last_load_e2e_benchmark,
-            )
-        });
-        map.insert(
-            "last_client_rollback_benchmark".to_owned(),
-            serde_json::to_value(cli).unwrap_or(serde_json::Value::Null),
-        );
-        map.insert(
-            "last_save_e2e_benchmark".to_owned(),
-            serde_json::to_value(se2e).unwrap_or(serde_json::Value::Null),
-        );
-        map.insert(
-            "last_load_e2e_benchmark".to_owned(),
-            serde_json::to_value(le2e).unwrap_or(serde_json::Value::Null),
-        );
-        map.insert(
-            "bg_disk_persist_last_ns".to_owned(),
-            serde_json::Value::from(bg_disk_persist_last_ns()),
-        );
-        map.insert(
-            "bg_disk_persist_in_flight".to_owned(),
-            serde_json::Value::from(bg_disk_persist_in_flight() as u64),
-        );
-        map.insert(
-            "tnt_rng_window_sec".to_owned(),
-            serde_json::Value::from(with_state(|st| st.tnt_rng_window_sec)),
-        );
-    }
-    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_owned())
+    map.insert(
+        "last_client_rollback_benchmark".to_owned(),
+        serde_json::to_value(cli).unwrap_or(serde_json::Value::Null),
+    );
+    map.insert(
+        "last_save_e2e_benchmark".to_owned(),
+        serde_json::to_value(se2e).unwrap_or(serde_json::Value::Null),
+    );
+    map.insert(
+        "last_load_e2e_benchmark".to_owned(),
+        serde_json::to_value(le2e).unwrap_or(serde_json::Value::Null),
+    );
+    map.insert(
+        "bg_disk_persist_last_ns".to_owned(),
+        serde_json::Value::from(bg_disk_persist_last_ns()),
+    );
+    map.insert(
+        "bg_disk_persist_in_flight".to_owned(),
+        serde_json::Value::from(bg_disk_persist_in_flight() as u64),
+    );
+    map.insert(
+        "tnt_rng_window_sec".to_owned(),
+        serde_json::Value::from(with_state(|st| st.tnt_rng_window_sec)),
+    );
+    serde_json::to_string_pretty(&serde_json::Value::Object(map)).unwrap_or_else(|_| "{}".to_owned())
 }
 
 pub fn report_status(game: &Game<'_>) -> String {

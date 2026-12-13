@@ -7,6 +7,8 @@ use std::{
 pub const MOD_ID: &str = "rreturn";
 pub const MOD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod api;
+
 pub fn is_valid_slot_name(name: &str) -> bool {
     let len = name.len();
     (1..=32).contains(&len)

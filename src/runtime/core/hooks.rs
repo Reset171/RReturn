@@ -51,6 +51,7 @@ pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
             if !has_cheat_permission(srv, None) {
                 return (false, root, tr("command.rreturn.no_permission"));
             }
+            let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Hotkey);
             if create_checkpoint_on_server(srv, None) {
                 with_state_mut(|st| st.current_slot = "default".to_owned());
                 (true, root, tr("command.rreturn.set.success"))
@@ -115,6 +116,8 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
                     None,
                 );
             }
+            let _rb_guard =
+                ApiRollbackCtxGuard::push(rr_api::RollbackReason::HotkeyLoad, None);
             if rollback_checkpoint_on_server(srv) {
                 let actual_slot = with_state(|st| st.current_slot.clone());
                 let matched_ui = preloaded_ui.filter(|_| actual_slot == expected_slot);
@@ -147,7 +150,14 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
                 let t_cli = std::time::Instant::now();
                 close_client_container_local(game);
                 game.screen = super::super::Screen::Playing;
-                apply_client_rollback_with_ui_preopened(game, &actual_slot, true, true, preopened);
+                let hint = current_client_policy_hint(game, false);
+                apply_client_rollback_with_ui_preopened(
+                    game,
+                    &actual_slot,
+                    !hint.skip_client_ui,
+                    !hint.silent_chat,
+                    preopened,
+                );
                 let client_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                 let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                 with_state_mut(|st| {
@@ -281,6 +291,8 @@ pub fn handle_lifecycle(game: &mut Game<'_>, phase: WorldPhase) {
             reset_client_load_settle();
             reset_server_load_settle();
             clear_reverse_audio_cache();
+            api_clear_scrub_custom();
+            rr_api::prune_world_scoped();
             game.audio.capture = None;
             game.audio.record_heard = false;
             with_state_mut(|st| {
@@ -292,6 +304,17 @@ pub fn handle_lifecycle(game: &mut Game<'_>, phase: WorldPhase) {
 }
 
 pub fn handle_tick(game: &mut Game<'_>) {
+    api_process_pending_client_actions(game);
+    if let Some((sync_slot, hint)) = take_pending_client_rollback_sync() {
+        close_client_container_local(game);
+        game.screen = super::super::Screen::Playing;
+        apply_client_rollback_with_ui_opts(
+            game,
+            &sync_slot,
+            !hint.skip_client_ui,
+            !hint.silent_chat,
+        );
+    }
     update_client_load_settle(game);
     tick_ui_mode_guard();
     flush_pending_screen_hotkey(game);
@@ -328,8 +351,35 @@ pub fn handle_tick(game: &mut Game<'_>) {
     }
 
     if game.screen == super::super::Screen::Dead {
-        let should_rollback = with_state(|st| st.death_rollback && st.has_checkpoint);
-        if should_rollback {
+        let should_rollback_cfg = with_state(|st| st.death_rollback && st.has_checkpoint);
+        let mut death_decision_ok = true;
+        let mut death_slot_override: Option<String> = None;
+        let mut death_overrides: Option<rr_api::RollbackOverrides> = None;
+        let mut death_victim_uuid: Option<u128> = None;
+        if should_rollback_cfg {
+            let (v_uuid, v_name) = find_local_player_identity(game).unwrap_or((0, String::new()));
+            death_victim_uuid = (v_uuid != 0).then_some(v_uuid);
+            let active_slot = with_state(|st| st.current_slot.clone());
+            match api_intercept_death_once(
+                v_uuid,
+                &v_name,
+                true,
+                &active_slot,
+                game.world.game_time,
+            ) {
+                DeathInterceptOutcome::Cancel => {
+                    death_decision_ok = false;
+                }
+                DeathInterceptOutcome::Proceed {
+                    slot_override,
+                    overrides,
+                } => {
+                    death_slot_override = slot_override;
+                    death_overrides = overrides;
+                }
+            }
+        }
+        if should_rollback_cfg && death_decision_ok {
             game.screen = super::super::Screen::Playing;
             game.ui.death_time = 0;
             game.ui.died_at = None;
@@ -355,15 +405,26 @@ pub fn handle_tick(game: &mut Game<'_>) {
                 p.health.indicated_dir = None;
             }
             if let Some(server) = &game.integrated {
-                let expected_slot = with_state(|st| st.current_slot.clone());
+                let expected_slot = death_slot_override
+                    .clone()
+                    .unwrap_or_else(|| with_state(|st| st.current_slot.clone()));
                 let preloaded_ui = get_cached_client_ui_slot(&expected_slot);
                 let local_policy = resolve_local_client_policy(game, false);
                 let mut actual_slot = expected_slot.clone();
+                let call_slot = expected_slot.clone();
                 let res = server
                     .call(move |srv| {
-                        if !rollback_checkpoint_on_server(srv) {
+                        let _rb_guard = ApiRollbackCtxGuard::push(
+                            rr_api::RollbackReason::DeathRollback {
+                                victim_uuid: death_victim_uuid,
+                            },
+                            death_overrides,
+                        );
+                        let ok = rollback_slot_checkpoint_on_server(srv, &call_slot);
+                        if !ok {
                             return None;
                         }
+                        with_state_mut(|st| st.current_slot = call_slot.clone());
                         let s = with_state(|st| st.current_slot.clone());
                         let matched_ui = preloaded_ui.filter(|_| s == expected_slot);
                         let pre = preopen_client_ui_on_server(srv, &s, matched_ui, &local_policy);
@@ -374,11 +435,36 @@ pub fn handle_tick(game: &mut Game<'_>) {
                     actual_slot = s;
                     pre
                 });
-                apply_client_rollback_with_ui_preopened(game, &actual_slot, true, true, preopened);
+                let hint = current_client_policy_hint(game, false);
+                apply_client_rollback_with_ui_preopened(
+                    game,
+                    &actual_slot,
+                    !hint.skip_client_ui,
+                    !hint.silent_chat,
+                    preopened,
+                );
             } else {
-                rollback_checkpoint_on_server(game);
+                let _rb_guard = ApiRollbackCtxGuard::push(
+                    rr_api::RollbackReason::DeathRollback {
+                        victim_uuid: death_victim_uuid,
+                    },
+                    death_overrides,
+                );
+                if let Some(ref ov_slot) = death_slot_override {
+                    if rollback_slot_checkpoint_on_server(game, ov_slot) {
+                        with_state_mut(|st| st.current_slot = ov_slot.clone());
+                    }
+                } else {
+                    rollback_checkpoint_on_server(game);
+                }
                 let slot = with_state(|st| st.current_slot.clone());
-                apply_client_rollback_with_ui(game, &slot, true);
+                let hint = current_client_policy_hint(game, false);
+                apply_client_rollback_with_ui_opts(
+                    game,
+                    &slot,
+                    !hint.skip_client_ui,
+                    !hint.silent_chat,
+                );
             }
             return;
         }
@@ -425,20 +511,56 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
     });
 
     if do_save {
+        let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Hotkey);
         create_checkpoint_on_server(game, None);
     }
     if do_load || dead_rollback.is_some() {
-        let ok = rollback_checkpoint_on_server(game);
-        let slot = with_state(|st| st.current_slot.clone());
+        let (ok, slot) = if let Some(victim_uuid) = dead_rollback {
+            let death_ctx = take_pending_death_ctx();
+            let (slot_ov, ov) = match death_ctx {
+                Some((s, o)) => (s, o),
+                None => (None, None),
+            };
+            let target_slot = slot_ov.unwrap_or_else(|| with_state(|st| st.current_slot.clone()));
+            let (ok, _, _) = api_rollback_with_options(
+                game,
+                &target_slot,
+                rr_api::RollbackReason::DeathRollback {
+                    victim_uuid: Some(victim_uuid),
+                },
+                ov,
+                true,
+                true,
+            );
+            (ok, with_state(|st| st.current_slot.clone()))
+        } else {
+            let _rb_guard =
+                ApiRollbackCtxGuard::push(rr_api::RollbackReason::HotkeyLoad, None);
+            let ok = rollback_checkpoint_on_server(game);
+            (ok, with_state(|st| st.current_slot.clone()))
+        };
+        let hint = current_client_policy_hint(game, false);
         if !game.serving() {
-            apply_client_rollback_with_ui(game, &slot, true);
+            apply_client_rollback_with_ui_opts(
+                game,
+                &slot,
+                !hint.skip_client_ui,
+                !hint.silent_chat,
+            );
         } else if ok {
             let owner_policy = resolve_local_client_policy(game, false);
-            let pre = preopen_client_ui_on_server(game, &slot, None, &owner_policy);
+            let pre = if hint.skip_client_ui {
+                (None, None)
+            } else {
+                preopen_client_ui_on_server(game, &slot, None, &owner_policy)
+            };
             store_pending_preopened_ui(get_rollback_epoch(), slot, pre);
         }
+        api_publish_runtime_status(game, true);
         return;
     }
+
+    api_process_pending_server_actions(game);
 
     if !world_running {
         dispatch_pending_disk_persists(game);
@@ -461,6 +583,9 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
 
     tick_autosave_on_server(game);
     dispatch_pending_disk_persists(game);
+    if game.world.game_time % 5 == 0 {
+        api_publish_runtime_status(game, true);
+    }
 }
 
 pub fn intercept_guest_die(
@@ -476,6 +601,7 @@ pub fn intercept_guest_die(
         return ControlFlow::Continue(());
     }
     let player_uuid = host.hub.guests[gi].uuid;
+    let victim_name = host.hub.guests[gi].name.clone();
     let online: Vec<u128> = host
         .hub
         .guests
@@ -484,15 +610,15 @@ pub fn intercept_guest_die(
         .map(|g| g.uuid)
         .collect();
 
-    let should_intercept = with_state_mut(|st| {
+    let pre_check = with_state(|st| {
         if !st.death_rollback || !st.has_checkpoint {
-            return false;
+            return None;
         }
         let active_anchors = resolve_anchors(&st.anchor, &online, now, None);
         let is_anchor =
             active_anchors.contains(&player_uuid) || st.anchor_ids.contains(&player_uuid);
         if !is_anchor {
-            return false;
+            return None;
         }
         let cd = st.anchor.rollback_cooldown_seconds;
         if cd > 0
@@ -500,6 +626,25 @@ pub fn intercept_guest_die(
             && now >= last
             && now - last < i64::from(cd) * 20
         {
+            return None;
+        }
+        Some((is_anchor, st.current_slot.clone()))
+    });
+    let Some((is_anchor, active_slot)) = pre_check else {
+        return ControlFlow::Continue(());
+    };
+    let (slot_override, overrides) =
+        match api_intercept_death_once(player_uuid, &victim_name, is_anchor, &active_slot, now) {
+            DeathInterceptOutcome::Cancel => return ControlFlow::Continue(()),
+            DeathInterceptOutcome::Proceed {
+                slot_override,
+                overrides,
+            } => (slot_override, overrides),
+        };
+    store_pending_death_ctx(slot_override, overrides);
+
+    let should_intercept = with_state_mut(|st| {
+        if !st.death_rollback || !st.has_checkpoint {
             return false;
         }
         st.last_rollback_tick = Some(now);

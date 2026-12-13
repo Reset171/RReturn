@@ -111,10 +111,19 @@ pub fn restore_future_mca_and_streaming(
     is_scrub: bool,
 ) -> (bool, bool) {
     let t_mca = std::time::Instant::now();
+    let (allow_future_mca, allow_unloaded) = with_active_api_plan(|p| {
+        p.map_or((true, true), |plan| {
+            (
+                plan.ext_policy.future_region_files,
+                !plan.suppress_unloaded_chunks,
+            )
+        })
+    });
     let mut deleted_region_files = false;
     let mut restored_unloaded_count = 0usize;
     if let RollbackOrigin::DiskSlot(slot) = *origin
         && need_disk_restore
+        && allow_future_mca
     {
         let keep_opt = if !snap.region_files.is_empty() {
             Some(snap.region_files.clone())
@@ -149,7 +158,8 @@ pub fn restore_future_mca_and_streaming(
         ..
     } = *origin
     {
-        if !touched_unloaded.is_empty()
+        if allow_unloaded
+            && !touched_unloaded.is_empty()
             && (policy.blocks || policy.biomes || policy.block_entities || policy.entities_presence)
         {
             let mut by_dim: HashMap<Dim, Vec<&UnloadedChunkRestore>> = HashMap::new();
@@ -359,10 +369,12 @@ pub fn restore_future_mca_and_streaming(
                 let _ = game.enter_level(saved_dim);
             }
         }
-        for p in future_region_files {
-            if p.is_file() {
-                let _ = fs::remove_file(p);
-                deleted_region_files = true;
+        if allow_future_mca {
+            for p in future_region_files {
+                if p.is_file() {
+                    let _ = fs::remove_file(p);
+                    deleted_region_files = true;
+                }
             }
         }
     }

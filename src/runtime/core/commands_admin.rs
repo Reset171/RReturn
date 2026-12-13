@@ -47,6 +47,7 @@ pub fn delete_slot_on_server(game: &mut Game<'_>, slot: &str) -> bool {
                 st.current_slot = "default".to_owned();
             }
         });
+        api_on_slot_deleted(name);
     }
     deleted
 }
@@ -90,11 +91,14 @@ pub fn handle_slot_subcommand(
             let name = args.get(1).copied().unwrap_or("default");
             if !is_valid_slot_name(name) {
                 "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
-            } else if create_slot_checkpoint_on_server(game, requester, name) {
-                with_state_mut(|st| st.current_slot = name.to_owned());
-                format!("[RReturn] Saved timeline to slot '{}'.", name)
             } else {
-                tr_args("command.rreturn.set.slot_failed", &[name])
+                let _guard = ApiSaveReasonGuard::push(rr_api::SaveReason::SlotSave);
+                if create_slot_checkpoint_on_server(game, requester, name) {
+                    with_state_mut(|st| st.current_slot = name.to_owned());
+                    format!("[RReturn] Saved timeline to slot '{}'.", name)
+                } else {
+                    tr_args("command.rreturn.set.slot_failed", &[name])
+                }
             }
         }
         "load" => {
@@ -104,11 +108,14 @@ pub fn handle_slot_subcommand(
             let name = args.get(1).copied().unwrap_or("default");
             if !is_valid_slot_name(name) {
                 "[RReturn] Invalid slot name: use 1-32 characters of [A-Za-z0-9_-].".to_owned()
-            } else if rollback_slot_checkpoint_on_server(game, name) {
-                with_state_mut(|st| st.current_slot = name.to_owned());
-                format!("[RReturn] Rolled back to slot '{}'.", name)
             } else {
-                format!("[RReturn] Slot '{}' not found.", name)
+                let _guard = ApiRollbackCtxGuard::push(rr_api::RollbackReason::SlotLoad, None);
+                if rollback_slot_checkpoint_on_server(game, name) {
+                    with_state_mut(|st| st.current_slot = name.to_owned());
+                    format!("[RReturn] Rolled back to slot '{}'.", name)
+                } else {
+                    format!("[RReturn] Slot '{}' not found.", name)
+                }
             }
         }
         "select" => {

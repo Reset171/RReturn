@@ -246,13 +246,16 @@ pub fn apply_client_ui_exact(
     restore_recipe_book: bool,
     is_scrub_preview: bool,
 ) {
-    apply_chat_history_from_snapshot(game, ui, !is_scrub_preview);
-    game.ui.chat_draft = ui.chat_draft.as_ref().map(|(text, command)| ChatDraft {
-        text: text.clone(),
-        command: *command,
-    });
-    game.ui.chat_draft_shown = ui.chat_draft_shown;
-    game.ui.in_bed_chat = ui.in_bed_chat;
+    let hint = current_client_policy_hint(game, is_scrub_preview);
+    if hint.client_chat {
+        apply_chat_history_from_snapshot(game, ui, !is_scrub_preview);
+        game.ui.chat_draft = ui.chat_draft.as_ref().map(|(text, command)| ChatDraft {
+            text: text.clone(),
+            command: *command,
+        });
+        game.ui.chat_draft_shown = ui.chat_draft_shown;
+        game.ui.in_bed_chat = ui.in_bed_chat;
+    }
 
     if ui.screen != UiScreenKind::Chat {
         game.ui.chat_screen = None;
@@ -269,7 +272,9 @@ pub fn apply_client_ui_exact(
     if ui.screen != UiScreenKind::GameModeSwitcher {
         game.gamemode_switcher = None;
     }
-    game.rreturn_set_camera_type(ui.perspective);
+    if hint.client_camera {
+        game.rreturn_set_camera_type(ui.perspective);
+    }
 
     match ui.screen {
         UiScreenKind::Creative => {

@@ -298,6 +298,28 @@ impl ApiExecutionPlan {
         None
     }
 
+    pub fn has_block_tick_rules(&self) -> bool {
+        self.has_blocks
+            && self
+                .rules
+                .iter()
+                .any(|r| r.blocks.iter().any(|br| br.affect_ticks.is_some()))
+    }
+
+    pub fn eval_block_affect_ticks(&self, dim_id: &str, pos: [i32; 3], block_id: &str) -> Option<bool> {
+        for r in &self.rules {
+            for br in &r.blocks {
+                if let Some(affect) = br.affect_ticks
+                    && br.region.contains_block(dim_id, pos)
+                    && (br.live_block.matches(block_id) || br.snapshot_block.matches(block_id))
+                {
+                    return Some(affect);
+                }
+            }
+        }
+        None
+    }
+
     pub fn eval_attachment(
         &self,
         holder_kind: rr_api::AttachmentHolderKind,

@@ -112,6 +112,11 @@ const RUNTIME_FILES: &[&str] = &[
     "api/api_eval.rs",
     "api/api_custom_state.rs",
     "api/api_selective_globals.rs",
+    "api/api_selective_blocks.rs",
+    "api/api_selective_entities.rs",
+    "api/api_selective_entities_mobs.rs",
+    "api/api_selective_entities_world.rs",
+    "api/api_selective_players.rs",
     "api/api_bridge.rs",
     "api/api_actions.rs",
     "api/api_commands_json.rs",
@@ -168,7 +173,7 @@ fn assemble_runtime(src_dir: &Path) {
     combat::PlayerCredit,
     commands::OtherEntity,
     dispenser,
-    dragon::{Crystal, Dragon},
+    dragon::{Breath, Crystal, Dragon},
     fangs::Fangs,
     fishing,
     functions::Scheduled,
@@ -176,11 +181,14 @@ fn assemble_runtime(src_dir: &Path) {
     lan::LanHost,
     machines::HopperState,
     persist::PassengerSlot,
+    potions::{potion_cloud_from_nbt, potion_cloud_to_nbt},
 };
 use horizon_gameplay::{
     boats::{Boat, Status as BoatStatus},
+    fireworks::Rocket,
     minecarts::{CartKind, Minecart, CART_KEY_Y},
     tnt::PrimedTnt,
+    trident::ThrownTrident,
 };
 use mod_api::{KeyAction, WorldPhase};
 use crate::game::books::rreturn_books::{BookScreenSnapshot, BooksExt};

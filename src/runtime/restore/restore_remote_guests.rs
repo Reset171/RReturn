@@ -93,12 +93,13 @@ pub fn restore_lan_guests_on_rollback(
             let uuid = host.hub.guests[gi].uuid;
             let conn = host.hub.guests[gi].conn;
             let guest_name = host.hub.guests[gi].name.clone();
-            let p_policy = with_state(|st| {
+            let base_p_policy = with_state(|st| {
                 resolve_player_effective_policy(st, policy, is_scrub, uuid, Some(&guest_name))
             });
             let is_singleplayer = host.hub.guests.len() == 1
                 || host.owner.as_ref().is_some_and(|o| o.uuid == uuid);
             let is_owner = host.owner.as_ref().is_some_and(|o| o.uuid == uuid);
+            let is_anchor = snap.anchor_ids.contains(&uuid) || is_owner;
             let guest_snap = snap.guests.get(&uuid).or_else(|| {
                 if is_singleplayer {
                     snap.guests.values().next()
@@ -106,9 +107,104 @@ pub fn restore_lan_guests_on_rollback(
                     None
                 }
             });
+            let api_player_ctrl = with_active_api_plan(|plan_opt| {
+                plan_opt.map(|plan| {
+                    let mut p_pol = api_effective_player_policy(
+                        base_p_policy,
+                        uuid,
+                        Some(&guest_name),
+                        is_anchor,
+                        plan,
+                    );
+                    let custom_res = guest_snap.and_then(|gs| {
+                        let g_ref = &host.hub.guests[gi];
+                        let ctx = rreturn::api::PlayerEvalCtx {
+                            uuid,
+                            name: &guest_name,
+                            is_anchor,
+                            is_death_rollback: plan.is_death_rollback,
+                            is_scrub,
+                            live_dim: &g_ref.dimension,
+                            snapshot_dim: &gs.dimension,
+                            live_pos: g_ref.position,
+                            snapshot_pos: gs.position,
+                            live_health: g_ref.health,
+                            snapshot_health: gs.health,
+                            live_xp_total: g_ref.xp_total,
+                            snapshot_xp_total: gs.xp_total,
+                        };
+                        api_eval_player_custom(plan, &ctx)
+                    });
+                    if let Some(ref cr) = custom_res {
+                        if let Some(v) = cr.restore_position { p_pol.player_position = v; }
+                        if let Some(v) = cr.restore_motion { p_pol.player_motion = v; }
+                        if let Some(v) = cr.restore_inventory { p_pol.player_inventory = v; }
+                        if let Some(v) = cr.restore_ender_chest { p_pol.player_ender_chest = v; }
+                        if let Some(v) = cr.restore_effects { p_pol.player_potion_effects = v; }
+                        if let Some(v) = cr.restore_experience { p_pol.player_experience = v; }
+                    }
+                    let dim_allow = custom_res
+                        .as_ref()
+                        .and_then(|c| c.restore_dimension)
+                        .unwrap_or_else(|| {
+                            api_player_dimension_allowed(
+                                plan,
+                                uuid,
+                                Some(&guest_name),
+                                is_anchor,
+                                p_pol.player_position,
+                            )
+                        });
+                    let adv_allow = api_player_advancements_allowed(
+                        plan,
+                        uuid,
+                        Some(&guest_name),
+                        is_anchor,
+                    );
+                    let (hp_act, food_act, xp_act) =
+                        api_player_field_actions(plan, uuid, Some(&guest_name), is_anchor);
+                    let (inv_mode, ec_mode, eff_mode) =
+                        api_player_inv_modes(plan, uuid, Some(&guest_name), is_anchor);
+                    (
+                        p_pol,
+                        dim_allow,
+                        adv_allow,
+                        plan.ext_policy.vehicle_mounts,
+                        plan.ext_policy.guest_attachments,
+                        plan.has_attachments,
+                        plan.is_death_rollback,
+                        hp_act,
+                        food_act,
+                        xp_act,
+                        inv_mode,
+                        ec_mode,
+                        eff_mode,
+                        custom_res,
+                        plan.clone(),
+                    )
+                })
+            });
+            let p_policy = api_player_ctrl
+                .as_ref()
+                .map_or(base_p_policy, |c| c.0);
+            let dim_allow = api_player_ctrl
+                .as_ref()
+                .map_or(p_policy.player_position, |c| c.1);
+            let adv_allow = api_player_ctrl
+                .as_ref()
+                .map_or(true, |c| c.2);
+            let allow_vehicle = api_player_ctrl
+                .as_ref()
+                .map_or(true, |c| c.3);
+            let allow_guest_att = api_player_ctrl
+                .as_ref()
+                .map_or(true, |c| c.4);
+            let has_att_rules = api_player_ctrl
+                .as_ref()
+                .is_some_and(|c| c.5);
             let prev_guest_dim = Dim::from_id(&host.hub.guests[gi].dimension);
             let dim_changed = guest_snap.is_some_and(|gs| {
-                p_policy.player_position && host.hub.guests[gi].dimension != gs.dimension
+                dim_allow && host.hub.guests[gi].dimension != gs.dimension
             });
             let tracked = host.hub.guests[gi].tracker.ids();
             if is_scrub && !dim_changed {
@@ -169,7 +265,13 @@ pub fn restore_lan_guests_on_rollback(
 
             if let Some(gs) = guest_snap {
                 let ent_id = host.hub.guests[gi].entity_id as i32;
-                let old_effects: Vec<&'static str> = if p_policy.player_potion_effects {
+                let has_eff_mode = api_player_ctrl
+                    .as_ref()
+                    .is_some_and(|c| !matches!(c.12, rreturn::api::EffectsRestoreMode::Default));
+                let has_inv_mode = api_player_ctrl
+                    .as_ref()
+                    .is_some_and(|c| !matches!(c.10, rreturn::api::InventoryRestoreMode::Default));
+                let old_effects: Vec<&'static str> = if p_policy.player_potion_effects || has_eff_mode {
                     let mut ids = std::collections::HashSet::new();
                     for e in &host.hub.guests[gi].effects.list {
                         ids.insert(e.id);
@@ -187,8 +289,17 @@ pub fn restore_lan_guests_on_rollback(
                     Vec::new()
                 };
                 host.hub.guests.update(gi, |g| {
-                    if p_policy.player_position {
-                        g.dimension = gs.dimension.clone();
+                    if let Some(ov_pos) = api_player_ctrl
+                        .as_ref()
+                        .and_then(|c| c.13.as_ref().and_then(|cr| cr.override_pos))
+                    {
+                        g.position = ov_pos;
+                        g.previous_position = ov_pos;
+                        g.first_good = ov_pos;
+                    } else if p_policy.player_position {
+                        if dim_allow {
+                            g.dimension = gs.dimension.clone();
+                        }
                         g.position = gs.position;
                         g.previous_position = gs.position;
                         g.first_good = gs.position;
@@ -196,6 +307,8 @@ pub fn restore_lan_guests_on_rollback(
                         g.pitch = gs.pitch;
                         g.head_yaw = gs.head_yaw;
                         g.on_ground = gs.on_ground;
+                    } else if dim_allow && g.dimension != gs.dimension {
+                        g.dimension = gs.dimension.clone();
                     }
                     if p_policy.player_abilities {
                         g.game_mode = gs.game_mode;
@@ -228,25 +341,27 @@ pub fn restore_lan_guests_on_rollback(
                     g.sent_bed = None;
                     g.sleep_timer = gs.sleep_timer;
 
-                    let prev_vehicle = g.vehicle;
-                    g.vehicle = gs.vehicle;
-                    g.vehicle_order = gs.vehicle_order;
-                    g.vehicle_good = gs.vehicle_good;
-                    g.vehicle_rests = false;
-                    g.vehicle_floating = false;
-                    g.above_ground_vehicle_ticks = 0;
-                    if prev_vehicle != gs.vehicle {
-                        if let Some(old_v) = prev_vehicle {
-                            g.send(&C::SetPassengers(play::SetPassengers {
-                                vehicle: old_v as i32,
-                                passengers: Vec::new(),
-                            }));
-                        }
-                        if let Some(new_v) = gs.vehicle {
-                            g.send(&C::SetPassengers(play::SetPassengers {
-                                vehicle: new_v as i32,
-                                passengers: vec![g.entity_id],
-                            }));
+                    if allow_vehicle {
+                        let prev_vehicle = g.vehicle;
+                        g.vehicle = gs.vehicle;
+                        g.vehicle_order = gs.vehicle_order;
+                        g.vehicle_good = gs.vehicle_good;
+                        g.vehicle_rests = false;
+                        g.vehicle_floating = false;
+                        g.above_ground_vehicle_ticks = 0;
+                        if prev_vehicle != gs.vehicle {
+                            if let Some(old_v) = prev_vehicle {
+                                g.send(&C::SetPassengers(play::SetPassengers {
+                                    vehicle: old_v as i32,
+                                    passengers: Vec::new(),
+                                }));
+                            }
+                            if let Some(new_v) = gs.vehicle {
+                                g.send(&C::SetPassengers(play::SetPassengers {
+                                    vehicle: new_v as i32,
+                                    passengers: vec![g.entity_id],
+                                }));
+                            }
                         }
                     }
 
@@ -255,21 +370,87 @@ pub fn restore_lan_guests_on_rollback(
                         g.respawn_elsewhere = gs.respawn_elsewhere.clone();
                     }
                     g.last_death = gs.last_death.clone();
-                    if p_policy.player_health {
+                    if let Some(ov_hp) = api_player_ctrl
+                        .as_ref()
+                        .and_then(|c| c.13.as_ref().and_then(|cr| cr.override_health))
+                    {
+                        g.health = ov_hp.max(1.0);
+                        g.saved_absorption = Some(gs.absorption);
+                    } else if let Some(ref c) = api_player_ctrl
+                        && c.7 != rreturn::api::PlayerFieldAction::Default
+                    {
+                        g.health = api_resolve_f32(c.7, g.health, gs.health, p_policy.player_health, c.6).max(1.0);
+                        if g.health == gs.health.max(1.0) {
+                            g.saved_absorption = Some(gs.absorption);
+                        }
+                    } else if p_policy.player_health {
                         g.health = gs.health.max(1.0);
                         g.saved_absorption = Some(gs.absorption);
                     }
-                    if p_policy.player_hunger {
+                    if let Some(ref c) = api_player_ctrl
+                        && c.8 != rreturn::api::PlayerFieldAction::Default
+                    {
+                        let target_food = api_resolve_i32(c.8, g.food, gs.food, p_policy.player_hunger, c.6);
+                        if target_food == gs.food {
+                            g.saturation = gs.saturation;
+                        }
+                        g.food = target_food;
+                    } else if p_policy.player_hunger {
                         g.food = gs.food;
                         g.saturation = gs.saturation;
                     }
-                    if p_policy.player_experience {
+                    if let Some(ref c) = api_player_ctrl
+                        && c.9 != rreturn::api::PlayerFieldAction::Default
+                    {
+                        let want_xp = api_resolve_i32(c.9, g.xp_total, gs.xp_total, p_policy.player_experience, c.6);
+                        if want_xp == gs.xp_total {
+                            g.xp_level = gs.xp_level;
+                            g.xp_progress = gs.xp_progress;
+                            g.xp_total = gs.xp_total;
+                            g.xp_seed = gs.xp_seed;
+                        }
+                    } else if p_policy.player_experience {
                         g.xp_level = gs.xp_level;
                         g.xp_progress = gs.xp_progress;
                         g.xp_total = gs.xp_total;
                         g.xp_seed = gs.xp_seed;
                     }
-                    if p_policy.player_inventory {
+                    if let Some(ref c) = api_player_ctrl
+                        && !matches!(c.10, rreturn::api::InventoryRestoreMode::Default)
+                    {
+                        g.inventory = api_merge_inventory_slots(
+                            &c.10,
+                            uuid,
+                            false,
+                            &g.inventory,
+                            &gs.inventory,
+                            p_policy.player_inventory,
+                            is_scrub,
+                        );
+                        let (armor, off) = api_merge_armor_and_offhand(
+                            &c.10,
+                            &g.armor,
+                            &gs.armor,
+                            &g.offhand,
+                            &gs.offhand,
+                            p_policy.player_inventory,
+                        );
+                        g.armor = armor;
+                        g.offhand = off;
+                        if matches!(c.10, rreturn::api::InventoryRestoreMode::Overwrite)
+                            || (p_policy.player_inventory
+                                && !matches!(
+                                    c.10,
+                                    rreturn::api::InventoryRestoreMode::KeepHotbar
+                                        | rreturn::api::InventoryRestoreMode::PreserveLive
+                                ))
+                        {
+                            g.selected = gs.selected;
+                        }
+                        g.craft_grid = gs.craft_grid.clone();
+                        g.craft_result = gs.craft_result.clone();
+                        g.carried = gs.carried.clone();
+                    } else if p_policy.player_inventory {
                         g.inventory = gs.inventory.clone();
                         g.armor = gs.armor.clone();
                         g.offhand = gs.offhand.clone();
@@ -278,10 +459,33 @@ pub fn restore_lan_guests_on_rollback(
                         g.craft_result = gs.craft_result.clone();
                         g.carried = gs.carried.clone();
                     }
-                    if p_policy.player_ender_chest {
+                    if let Some(ref c) = api_player_ctrl
+                        && !matches!(c.11, rreturn::api::InventoryRestoreMode::Default)
+                    {
+                        g.ender_items = api_merge_inventory_slots(
+                            &c.11,
+                            uuid,
+                            true,
+                            &g.ender_items,
+                            &gs.ender_items,
+                            p_policy.player_ender_chest,
+                            is_scrub,
+                        );
+                    } else if p_policy.player_ender_chest {
                         g.ender_items = gs.ender_items.clone();
                     }
-                    if p_policy.player_potion_effects {
+                    if let Some(ref c) = api_player_ctrl
+                        && !matches!(c.12, rreturn::api::EffectsRestoreMode::Default)
+                    {
+                        g.effects.list = api_merge_potion_effects(
+                            &c.12,
+                            &g.effects.list,
+                            &gs.effects,
+                            p_policy.player_potion_effects,
+                        );
+                        g.effects.tick_count = gs.effects_tick_count;
+                        g.effects.changes = gs.effects_changes;
+                    } else if p_policy.player_potion_effects {
                         g.effects.list = gs.effects.clone();
                         g.effects.tick_count = gs.effects_tick_count;
                         g.effects.changes = gs.effects_changes;
@@ -294,9 +498,11 @@ pub fn restore_lan_guests_on_rollback(
                             }),
                         }));
                     }
-                    g.advancements = gs.advancements.clone();
-                    g.advancements_visible.clear();
-                    g.advancements_changed.clear();
+                    if adv_allow {
+                        g.advancements = gs.advancements.clone();
+                        g.advancements_visible.clear();
+                        g.advancements_changed.clear();
+                    }
                     g.dead = false;
                     g.death_time = 0;
                     g.loading = false;
@@ -319,7 +525,26 @@ pub fn restore_lan_guests_on_rollback(
                     g.seen_credits = gs.seen_credits;
                     g.post_effects = gs.post_effects.clone();
                     g.post_effects_dirty = true;
-                    g.attachments = gs.attachments.clone();
+                    if let Some(ref c) = api_player_ctrl {
+                        if has_att_rules {
+                            let merged = api_merge_attachments(
+                                &g.attachments,
+                                &gs.attachments,
+                                rreturn::api::AttachmentHolderKind::Guest,
+                                &g.dimension,
+                                None,
+                                None,
+                                Some(uuid),
+                                allow_guest_att,
+                                &c.14,
+                            );
+                            *g.attachments = merged;
+                        } else if allow_guest_att {
+                            g.attachments = gs.attachments.clone();
+                        }
+                    } else {
+                        g.attachments = gs.attachments.clone();
+                    }
                     g.saved = gs.saved.clone();
                     g.equipment = Default::default();
                     g.anticheat = Default::default();
@@ -450,9 +675,9 @@ pub fn restore_lan_guests_on_rollback(
                             ),
                         ],
                     }));
-                    if p_policy.player_inventory {
+                    if p_policy.player_inventory || has_inv_mode {
                         g.send(&C::SetHeldSlot(play::SetHeldSlot {
-                            slot: gs.selected as i32,
+                            slot: g.selected as i32,
                         }));
                     }
 
@@ -665,12 +890,13 @@ pub fn restore_lan_guests_on_rollback(
                         }
                     }
                 }
-                if p_policy.player_inventory {
+                if p_policy.player_inventory || has_inv_mode {
                     host.hub.send_inventory(gi);
                 }
-                if p_policy.player_potion_effects {
+                if p_policy.player_potion_effects || has_eff_mode {
+                    let final_effs = host.hub.guests[gi].effects.list.clone();
                     for old_id in old_effects {
-                        if !gs.effects.iter().any(|new_e| new_e.id == old_id) {
+                        if !final_effs.iter().any(|new_e| new_e.id == old_id) {
                             let full_id = if old_id.contains(':') {
                                 old_id.to_string()
                             } else {

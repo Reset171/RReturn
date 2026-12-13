@@ -421,6 +421,8 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
     let target_t = s.current_time;
     s.prev_applied_time = target_t;
     let anchor_tick = s.anchor_tick;
+    let min_tick = s.min_tick;
+    let playback_speed = s.playback_speed;
     let settled = s.playback_speed.abs() <= 1e-4 && (s.target_time - s.current_time).abs() < 0.05;
     let old_applied = s.applied_block_tick;
     let new_applied = target_t.round() as i64;
@@ -447,6 +449,15 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
         let t_br_0 = std::time::Instant::now();
         apply_block_rewind_to_game(game, effective_from, new_applied);
         block_rewind_us = t_br_0.elapsed().as_micros() as u64;
+        api_preview_scrub_custom_tick(new_applied);
+        api_on_scrub_seek(
+            anchor_tick,
+            target_t,
+            min_tick,
+            anchor_tick,
+            playback_speed.abs() > 1e-4,
+            playback_speed,
+        );
     }
     stream_scrub_audio_frame(game, prev_t, target_t, dt_sec);
     if new_applied < anchor_tick

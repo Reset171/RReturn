@@ -246,6 +246,7 @@ pub fn tick_autosave_on_server(game: &mut Game<'_>) {
                 .map(|g| g.uuid)
         });
         if let Some(uuid) = initial_player {
+            let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Autosave);
             if create_checkpoint_on_server(game, Some(uuid)) {
                 with_state_mut(|st| {
                     st.current_interval_ticks = if st.use_random_interval {
@@ -285,6 +286,7 @@ pub fn tick_autosave_on_server(game: &mut Game<'_>) {
                 .as_ref()
                 .is_some_and(|h| h.hub.guests.iter().any(|g| is_guest_safe(game, g)));
             if safe {
+                let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::BossDefeat);
                 if create_checkpoint_on_server(game, None) && with_state(|st| st.logs) {
                     log::info!("[RReturn] Boss defeat checkpoint created.");
                 }
@@ -325,21 +327,25 @@ pub fn tick_autosave_on_server(game: &mut Game<'_>) {
             }
             count > 0
         });
-        if all_anchors_safe && create_checkpoint_on_server(game, None) {
-            with_state_mut(|st| {
-                st.current_interval_ticks = if st.use_random_interval {
-                    let min = st.random_min_sec.max(5);
-                    let max = st.random_max_sec.max(min + 1);
-                    let mut rng = LegacyRandom::new(now);
-                    let extra = rng.next_int_bound((max - min) + 1).unwrap_or(0);
-                    i64::from(min + extra) * 20
-                } else {
-                    i64::from(st.fixed_interval_sec.max(5)) * 20
-                };
-            });
-            if with_state(|st| st.logs) {
-                log::info!("[RReturn] Auto-saved checkpoint.");
+        if all_anchors_safe {
+            let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Autosave);
+            if create_checkpoint_on_server(game, None) {
+                with_state_mut(|st| {
+                    st.current_interval_ticks = if st.use_random_interval {
+                        let min = st.random_min_sec.max(5);
+                        let max = st.random_max_sec.max(min + 1);
+                        let mut rng = LegacyRandom::new(now);
+                        let extra = rng.next_int_bound((max - min) + 1).unwrap_or(0);
+                        i64::from(min + extra) * 20
+                    } else {
+                        i64::from(st.fixed_interval_sec.max(5)) * 20
+                    };
+                });
+                if with_state(|st| st.logs) {
+                    log::info!("[RReturn] Auto-saved checkpoint.");
+                }
             }
+            return;
         }
         return;
     }
@@ -420,7 +426,10 @@ pub fn tick_autosave_on_server(game: &mut Game<'_>) {
         trigger && since_last > min_gap
     });
 
-    if should_save && create_checkpoint_on_server(game, None) && with_state(|st| st.logs) {
-        log::info!("[RReturn] Adaptive checkpoint created.");
+    if should_save {
+        let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Autosave);
+        if create_checkpoint_on_server(game, None) && with_state(|st| st.logs) {
+            log::info!("[RReturn] Adaptive checkpoint created.");
+        }
     }
 }

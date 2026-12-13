@@ -87,8 +87,85 @@ pub fn apply_timeline_snapshot_on_server_opts(
     let t_start = std::time::Instant::now();
     mark_det_rng_server_thread(true);
     clear_det_rng_transient_caches();
-    set_tnt_window_anchor(snap.game_time);
     let is_scrub = matches!(origin, RollbackOrigin::ScrubSnapshot { .. });
+    let live_policy_raw = with_state(|st| if is_scrub { st.scrub_policy } else { st.policy });
+    let prelim_dim = resolve_rollback_target_dim(game, snap, &live_policy_raw, is_scrub);
+    let pending_death = with_state(|st| st.pending_death_rollback);
+    let (api_reason, api_init_ov) = current_rollback_ctx(
+        is_scrub,
+        snap.game_time,
+        pending_death.is_some(),
+        pending_death,
+    );
+    let orig_slot = match origin {
+        RollbackOrigin::DiskSlot(s) => s,
+        RollbackOrigin::ScrubSnapshot { .. } => "scrub",
+    };
+    let (eff_slot_str, dim_override, api_overrides) = match api_before_rollback(
+        game,
+        &api_reason,
+        orig_slot,
+        snap.game_time,
+        prelim_dim.id(),
+        is_scrub,
+        api_init_ov,
+    ) {
+        Ok(res) => res,
+        Err(_) => {
+            api_after_rollback(
+                &api_reason,
+                orig_slot,
+                snap.game_time,
+                prelim_dim.id(),
+                is_scrub,
+                false,
+                0,
+                0,
+                0.0,
+            );
+            return false;
+        }
+    };
+    let alt_snap = if !is_scrub && eff_slot_str != orig_slot {
+        let loaded = get_slot_snapshot_clone(&eff_slot_str).or_else(|| {
+            prepare_disk_for_slot_rollback(game, &eff_slot_str, true);
+            hydrate_slot_from_disk_on_server(game, &eff_slot_str)
+        });
+        if loaded.is_none() {
+            api_after_rollback(
+                &api_reason,
+                &eff_slot_str,
+                snap.game_time,
+                prelim_dim.id(),
+                is_scrub,
+                false,
+                0,
+                0,
+                0.0,
+            );
+            return false;
+        }
+        loaded
+    } else {
+        None
+    };
+    let snap = alt_snap.as_deref().unwrap_or(snap);
+    let origin = if !is_scrub {
+        RollbackOrigin::DiskSlot(eff_slot_str.as_str())
+    } else {
+        origin
+    };
+    let plan = Arc::new(ApiExecutionPlan::build(
+        live_policy_raw,
+        is_scrub,
+        matches!(api_reason, rr_api::RollbackReason::DeathRollback { .. }),
+        Some(&api_overrides),
+    ));
+    let _plan_guard = ApiActivePlanGuard::push(Arc::clone(&plan));
+    let policy = &plan.ext_policy.core;
+    let ext = &plan.ext_policy;
+
+    set_tnt_window_anchor(snap.game_time);
     let prev_dim = game.dim;
     bench_begin_fast(true, snap.game_time);
 
@@ -114,8 +191,14 @@ pub fn apply_timeline_snapshot_on_server_opts(
     }
     bench_accum(Phase::FlushSave, t_flush);
 
-    let live_policy = with_state(|st| if is_scrub { st.scrub_policy } else { st.policy });
-    let target_dim = resolve_rollback_target_dim(game, snap, &live_policy, is_scrub);
+    let fallback_dim = resolve_rollback_target_dim(game, snap, policy, is_scrub);
+    let target_dim = api_resolve_rollback_dim_with_plan(
+        game,
+        snap.levels.contains_key(&fallback_dim),
+        fallback_dim,
+        &plan,
+        dim_override,
+    );
 
     let (need_force_disk, is_hot_rollback, disk_files_changed, disk_mca_changed) = match origin {
         RollbackOrigin::DiskSlot(slot) => {
@@ -152,7 +235,6 @@ pub fn apply_timeline_snapshot_on_server_opts(
     }
 
     bench_add_players(snap.guests.len());
-    let policy = &live_policy;
 
     let t_globals = std::time::Instant::now();
     if policy.world_time {
@@ -166,20 +248,22 @@ pub fn apply_timeline_snapshot_on_server_opts(
     if policy.world_weather {
         game.world.weather = snap.weather;
     }
-    if policy.server_game_rules {
-        game.ui.rules = (*snap.rules).clone();
-        game.world.health_rules = snap.health_rules;
+    if ext.core.server_game_rules || plan.has_globals {
+        api_apply_selective_gamerules(&mut game.ui.rules, &snap.rules, &plan);
+        if ext.core.server_game_rules {
+            game.world.health_rules = snap.health_rules;
+            let _ = game.clock.stop_sprint();
+            let _ = game.clock.stop_step();
+            game.clock.set_frozen_ticks_to_run(0);
+            game.clock.set_rate(snap.clock_rate);
+            game.clock.set_frozen(snap.clock_frozen);
+        }
         game.sync_rules();
-        let _ = game.clock.stop_sprint();
-        let _ = game.clock.stop_step();
-        game.clock.set_frozen_ticks_to_run(0);
-        game.clock.set_rate(snap.clock_rate);
-        game.clock.set_frozen(snap.clock_frozen);
     }
-    if snap.det_rng_uniquifier != 0 {
+    if ext.det_rng && snap.det_rng_uniquifier != 0 {
         set_det_rng_uniquifier(snap.det_rng_uniquifier);
     }
-    if policy.world_level_rng {
+    if ext.det_rng {
         let u = if snap.det_rng_uniquifier != 0 {
             snap.det_rng_uniquifier
         } else {
@@ -226,57 +310,41 @@ pub fn apply_timeline_snapshot_on_server_opts(
     if policy.server_world_border {
         game.border = snap.border.clone();
     }
-    if policy.world_scoreboard {
-        if need_disk_restore {
-            game.load_scoreboard();
-        } else {
-            game.score.loaded = true;
-        }
-        game.score.board = (*snap.scoreboard).clone();
-        if let Some(storage) = &snap.command_storage {
-            game.score.storage = (**storage).clone();
-        } else if let RollbackOrigin::DiskSlot(slot) = origin
-            && need_disk_restore
-        {
-            let cp_slot_dir = slot_dir(&game.world_root, slot);
-            game.score.storage =
-                horizon_client::command_storage::CommandStorage::load(&cp_slot_dir);
-        }
-        if let Some(elapsed) = &snap.stopwatches_elapsed {
-            if elapsed.is_empty() {
-                game.score.stopwatches = horizon_client::stopwatches::Stopwatches::default();
+    if ext.core.world_scoreboard || ext.command_storage || ext.stopwatches || plan.has_globals {
+        if ext.core.world_scoreboard {
+            if need_disk_restore {
+                game.load_scoreboard();
             } else {
-                game.score.stopwatches = restore_stopwatches_elapsed(&game.world_root, elapsed);
+                game.score.loaded = true;
             }
-        } else if let RollbackOrigin::DiskSlot(slot) = origin
-            && need_disk_restore
-        {
-            let cp_slot_dir = slot_dir(&game.world_root, slot);
-            game.score.stopwatches = horizon_client::stopwatches::Stopwatches::load(&cp_slot_dir);
         }
+        api_apply_selective_scoreboard(&mut game.score.board, &snap.scoreboard, &plan);
+        let cp_slot_dir_opt = match origin {
+            RollbackOrigin::DiskSlot(slot) if need_disk_restore => {
+                Some(slot_dir(&game.world_root, slot))
+            }
+            _ => None,
+        };
+        if let Some(storage) = &snap.command_storage {
+            api_apply_selective_command_storage(&mut game.score.storage, storage, &plan);
+        } else if let Some(ref cp_dir) = cp_slot_dir_opt {
+            let disk_storage = horizon_client::command_storage::CommandStorage::load(cp_dir);
+            api_apply_selective_command_storage(&mut game.score.storage, &disk_storage, &plan);
+        }
+        api_apply_selective_stopwatches(
+            &game.world_root,
+            &mut game.score.stopwatches,
+            snap.stopwatches_elapsed.as_ref(),
+            cp_slot_dir_opt.as_deref(),
+            &plan,
+        );
         game.sync_score_registries();
     }
     bench_accum(Phase::ServerGlobals, t_globals);
     let globals_ms = (std::time::Instant::now() - t_globals).as_secs_f64() * 1000.0;
 
     let t_bosses = std::time::Instant::now();
-    if policy.server_bossbars {
-        if need_disk_restore {
-            game.load_bossbars();
-        } else {
-            game.bosses.loaded = true;
-        }
-        if !need_disk_restore
-            && matches!(&snap.bossbars, horizon_core::nbt::Tag::Compound(m) if m.is_empty())
-            && game.ui.registries.bossbars.is_empty()
-        {
-            game.bosses.bars = Default::default();
-        } else {
-            let bars = BossBars::unpack(&snap.bossbars);
-            game.bosses.bars = bars;
-            game.ui.registries.bossbars = game.bosses.bars.ids();
-        }
-    }
+    api_apply_selective_bossbars(game, &snap.bossbars, need_disk_restore, &plan);
     if policy.world_dragon_fight {
         if matches!(origin, RollbackOrigin::DiskSlot(_)) && need_disk_restore {
             let fight_path = fight_dat_path(&game.world_root);
@@ -296,16 +364,20 @@ pub fn apply_timeline_snapshot_on_server_opts(
         }
     }
 
-    game.sculk.tracker = snap.sculk_tracker;
-    game.sculk.tracker_loaded = true;
-    game.sculk.darkness = snap.sculk_darkness;
-    game.adv.toasts.clear();
-    game.adv.last_inventory = None;
-    game.adv.levitation = None;
-    game.adv.marks = Default::default();
-    game.adv.changed.clear();
-    game.adv.unlocked.clear();
-    game.adv.announced.clear();
+    if ext.sculk {
+        game.sculk.tracker = snap.sculk_tracker;
+        game.sculk.tracker_loaded = true;
+        game.sculk.darkness = snap.sculk_darkness;
+    }
+    if ext.advancements {
+        game.adv.toasts.clear();
+        game.adv.last_inventory = None;
+        game.adv.levitation = None;
+        game.adv.marks = Default::default();
+        game.adv.changed.clear();
+        game.adv.unlocked.clear();
+        game.adv.announced.clear();
+    }
     let mut restored_next = snap.next_entity.max(other_dims_entity_ceiling(target_dim));
     if let Some(host) = game.lan.as_ref() {
         for g in host.hub.guests.as_slice() {
@@ -363,22 +435,109 @@ pub fn apply_timeline_snapshot_on_server_opts(
     if policy.block_entities && (!game.lid_openers.is_empty() || !snap.lid_openers.is_empty()) {
         game.lid_openers = snap.lid_openers.clone();
     }
-    if !game.entity_attachments.is_empty() || !snap.entity_attachments.is_empty() {
-        game.entity_attachments = snap.entity_attachments.clone();
-    }
-    game.player_state.attachments.clone_from(&snap.player_attachments);
-    if let Some(host) = game.lan.as_mut() {
-        host.hub.guests.update_all(|g| {
-            if let Some(att) = snap.guest_attachments.get(&g.uuid) {
-                *g.attachments = att.clone();
+    if !plan.has_attachments {
+        if ext.entity_attachments
+            && (!game.entity_attachments.is_empty() || !snap.entity_attachments.is_empty())
+        {
+            game.entity_attachments = snap.entity_attachments.clone();
+        }
+        if ext.player_attachments {
+            game.player_state
+                .attachments
+                .clone_from(&snap.player_attachments);
+        }
+        if ext.guest_attachments
+            && let Some(host) = game.lan.as_mut()
+        {
+            host.hub.guests.update_all(|g| {
+                if let Some(att) = snap.guest_attachments.get(&g.uuid) {
+                    *g.attachments = att.clone();
+                }
+            });
+        }
+    } else {
+        if ext.entity_attachments || plan.has_attachments {
+            let cur_ids: Vec<u32> = game
+                .entity_attachments
+                .keys()
+                .chain(snap.entity_attachments.keys())
+                .copied()
+                .collect();
+            let mut next_att = FxHashMap::default();
+            for eid in cur_ids {
+                if next_att.contains_key(&eid) {
+                    continue;
+                }
+                let live_a = game
+                    .entity_attachments
+                    .get(&eid)
+                    .cloned()
+                    .unwrap_or_default();
+                let snap_a = snap
+                    .entity_attachments
+                    .get(&eid)
+                    .cloned()
+                    .unwrap_or_default();
+                let merged = api_merge_attachments(
+                    &live_a,
+                    &snap_a,
+                    rr_api::AttachmentHolderKind::Entity,
+                    target_dim.id(),
+                    None,
+                    None,
+                    game.persist.uuids.get(&eid).copied().map(uuid_i32x4_to_u128),
+                    ext.entity_attachments,
+                    &plan,
+                );
+                if !merged.to_nbt().is_empty() {
+                    next_att.insert(eid, merged);
+                }
             }
-        });
+            game.entity_attachments = next_att;
+        }
+        let owner_uuid = game
+            .lan
+            .as_ref()
+            .and_then(|h| h.owner.as_ref().map(|o| o.uuid));
+        let merged_player = api_merge_attachments(
+            &game.player_state.attachments,
+            &snap.player_attachments,
+            rr_api::AttachmentHolderKind::Player,
+            target_dim.id(),
+            None,
+            None,
+            owner_uuid,
+            ext.player_attachments,
+            &plan,
+        );
+        *game.player_state.attachments = merged_player;
+        if let Some(host) = game.lan.as_mut() {
+            let dim_str = target_dim.id();
+            host.hub.guests.update_all(|g| {
+                let snap_att = snap
+                    .guest_attachments
+                    .get(&g.uuid)
+                    .cloned()
+                    .unwrap_or_default();
+                let merged = api_merge_attachments(
+                    &g.attachments,
+                    &snap_att,
+                    rr_api::AttachmentHolderKind::Guest,
+                    dim_str,
+                    None,
+                    None,
+                    Some(g.uuid),
+                    ext.guest_attachments,
+                    &plan,
+                );
+                *g.attachments = merged;
+            });
+        }
     }
     if policy.player_stats {
         game.stats.events.clear();
     }
-    if !game.fns.schedule.is_empty() || !snap.scheduled_events.is_empty() {
-        game.fns.schedule = snap.scheduled_events.clone();
+    if api_apply_selective_scheduled(&mut game.fns.schedule, &snap.scheduled_events, &plan) {
         game.sync_schedule_registry();
     }
     if !game.cmds.post_effects.is_empty() || !snap.cmd_post_effects.is_empty() {
@@ -388,35 +547,37 @@ pub fn apply_timeline_snapshot_on_server_opts(
     game.maps = Default::default();
     game.rand_sequences = (*snap.rand_sequences).clone();
 
-    match &origin {
-        RollbackOrigin::DiskSlot(_) if need_disk_restore => {
-            let trader_path = trader_dat_path(&game.world_root);
-            if let Some(bytes) = &snap.trader_dat {
-                if let Some(parent) = trader_path.parent() {
-                    let _ = fs::create_dir_all(parent);
+    if ext.wandering_trader {
+        match &origin {
+            RollbackOrigin::DiskSlot(_) if need_disk_restore => {
+                let trader_path = trader_dat_path(&game.world_root);
+                if let Some(bytes) = &snap.trader_dat {
+                    if let Some(parent) = trader_path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::write(&trader_path, bytes);
+                } else if snap.trader_tag.is_none() {
+                    let _ = fs::remove_file(&trader_path);
                 }
-                let _ = fs::write(&trader_path, bytes);
-            } else if snap.trader_tag.is_none() {
-                let _ = fs::remove_file(&trader_path);
+                if snap.trader_tag.is_some() || snap.trader_dirty {
+                    game.rreturn_restore_trader_scrub(
+                        snap.trader_tag.as_ref(),
+                        None,
+                        snap.trader_tick_delay,
+                        snap.trader_dirty,
+                    );
+                } else {
+                    game.rreturn_restore_trader_disk(snap.trader_tick_delay);
+                }
             }
-            if snap.trader_tag.is_some() || snap.trader_dirty {
+            RollbackOrigin::DiskSlot(_) | RollbackOrigin::ScrubSnapshot { .. } => {
                 game.rreturn_restore_trader_scrub(
                     snap.trader_tag.as_ref(),
                     None,
                     snap.trader_tick_delay,
                     snap.trader_dirty,
                 );
-            } else {
-                game.rreturn_restore_trader_disk(snap.trader_tick_delay);
             }
-        }
-        RollbackOrigin::DiskSlot(_) | RollbackOrigin::ScrubSnapshot { .. } => {
-            game.rreturn_restore_trader_scrub(
-                snap.trader_tag.as_ref(),
-                None,
-                snap.trader_tick_delay,
-                snap.trader_dirty,
-            );
         }
     }
     bench_accum(Phase::Bosses, t_bosses);
@@ -620,7 +781,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
             game.streaming.center = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
         }
     }
-    if snap.det_rng_uniquifier != 0 {
+    if ext.det_rng && snap.det_rng_uniquifier != 0 {
         set_det_rng_uniquifier(snap.det_rng_uniquifier);
         let _ = horizon_client::random_source::set_thread_uniquifier(snap.det_rng_uniquifier);
     }
@@ -669,6 +830,8 @@ pub fn apply_timeline_snapshot_on_server_opts(
     });
     set_client_slot_snapshot(slot_key, client_snap);
     bump_rollback_epoch();
+    publish_client_policy_hint(get_rollback_epoch(), &plan);
+    api_restore_custom_states(game, slot_key, &api_reason, snap, is_scrub);
     bench_accum(Phase::ClientSnapUpdate, t_cs);
 
     let hydrate_ns = bench_phase_ns(Phase::HydrateSnapshot);
@@ -754,6 +917,18 @@ pub fn apply_timeline_snapshot_on_server_opts(
     if let Ok(mut tr) = loop_tracker().write() {
         tr.on_rollback(snap.game_time);
     }
+    clear_death_intercept_dedup();
+    api_after_rollback(
+        &api_reason,
+        slot_key,
+        snap.game_time,
+        target_dim.id(),
+        is_scrub,
+        true,
+        chunks_changed,
+        mobs,
+        total_ms,
+    );
 
     true
 }

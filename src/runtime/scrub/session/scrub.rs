@@ -178,6 +178,30 @@ pub fn start_scrub(game: &mut Game<'_>) {
         }
     };
 
+    let min_tick_raw = min_tick.min(max_tick);
+    if api_before_scrub_start(
+        srv_now_tick.unwrap_or(client_now_tick).max(max_tick),
+        min_tick_raw,
+        max_tick,
+        game.dim.id(),
+    )
+    .is_err()
+    {
+        if let Some(server) = &game.integrated {
+            let _ = server.call(move |srv| {
+                srv.clock.set_frozen(srv_frozen);
+                if let Some(host) = srv.lan.as_ref() {
+                    let pkt = C::TickingState(play::TickingState {
+                        rate: srv.clock.rate(),
+                        frozen: srv_frozen,
+                    });
+                    host.hub.broadcast_level(&pkt);
+                }
+            });
+        }
+        return;
+    }
+
     s.active = true;
     s.anchor_tick = match srv_now_tick {
         Some(srv_t) => srv_t.max(max_tick),
@@ -312,6 +336,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
 
         let pre_fence = next_remote_fence_nonce();
         let post_fence = next_remote_fence_nonce();
+        let pending_api_ov = take_pending_scrub_commit_overrides();
         let t_srv_call = std::time::Instant::now();
         let (did_rollback, restored_frozen, pre_fenced, post_fenced, mat_us, srb_us) = if let Some(server) = &game.integrated {
             server
@@ -323,6 +348,12 @@ pub fn commit_scrub(game: &mut Game<'_>) {
                         let mat_us = t_mat_0.elapsed().as_micros() as u64;
                         let pre_fenced = send_owner_remote_fence(srv, pre_fence);
                         let t_srb_0 = std::time::Instant::now();
+                        let _rb_guard = ApiRollbackCtxGuard::push(
+                            rr_api::RollbackReason::ScrubCommit {
+                                target_tick: final_tick,
+                            },
+                            pending_api_ov,
+                        );
                         let ok = apply_timeline_snapshot_on_server(
                             srv,
                             &snap,
@@ -362,6 +393,12 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             {
                 let mat_us = t_mat_0.elapsed().as_micros() as u64;
                 let t_srb_0 = std::time::Instant::now();
+                let _rb_guard = ApiRollbackCtxGuard::push(
+                    rr_api::RollbackReason::ScrubCommit {
+                        target_tick: final_tick,
+                    },
+                    pending_api_ov,
+                );
                 let ok = apply_timeline_snapshot_on_server(
                     game,
                     &snap,
@@ -408,8 +445,11 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             SCRUB_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
             let t_ui_0 = std::time::Instant::now();
             let pol = resolve_local_client_policy(game, true);
-            if let Some(ui) = target_ui {
-                restore_client_ui_on_scrub_commit(game, &ui, &pol);
+            let client_hint = current_client_policy_hint(game, true);
+            if !client_hint.skip_client_ui {
+                if let Some(ui) = target_ui {
+                    restore_client_ui_on_scrub_commit(game, &ui, &pol);
+                }
             }
             if let Some(vfx) = target_visual_fx {
                 restore_client_visual_fx_exact(game, &vfx, pol.player_potion_effects);
@@ -505,7 +545,9 @@ pub fn commit_scrub(game: &mut Game<'_>) {
 
         let dt = (anchor - final_tick) as f64 / 20.0;
         let dt_str = format!("{:.1}", dt);
-        mod_chat(game, &tr_args("message.rreturn.scrub.commit", &[&dt_str]));
+        if !current_client_policy_hint(game, true).silent_chat {
+            mod_chat(game, &tr_args("message.rreturn.scrub.commit", &[&dt_str]));
+        }
     } else {
         SCRUB_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
         if let Some(anchor_state) = saved_anchor {
@@ -563,6 +605,7 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
     }
 
     let anchor = s.anchor_tick;
+    let abandoned_time = s.current_time;
     let applied = s.applied_block_tick;
     let was_frozen = s.was_frozen_before_scrub;
     let srv_was_frozen = s.server_was_frozen_before_scrub;
@@ -639,6 +682,7 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
     if !game.rreturn_pointer_captured() {
         game.rreturn_set_cursor_pos(saved_real_cursor[0], saved_real_cursor[1]);
     }
+    api_on_scrub_cancel(anchor, abandoned_time);
     mod_chat(game, &tr("message.rreturn.scrub.cancel"));
 }
 

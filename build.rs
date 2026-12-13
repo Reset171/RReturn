@@ -108,6 +108,14 @@ const RUNTIME_FILES: &[&str] = &[
     "scrub/disk/scrub_disk_store.rs",
     "scrub/disk/scrub_disk_workers.rs",
     "scrub/disk/scrub_disk_lru.rs",
+    "api/api_nbt_conv.rs",
+    "api/api_eval.rs",
+    "api/api_custom_state.rs",
+    "api/api_selective_globals.rs",
+    "api/api_bridge.rs",
+    "api/api_actions.rs",
+    "api/api_commands_json.rs",
+    "api/api_commands.rs",
     "core/hooks.rs",
     "core/hooks_input.rs",
 ];
@@ -275,7 +283,7 @@ use horizon_client::{
 use horizon_core::{
     biome::{obfuscate_seed, BiomeZoom},
     geometry::{Direction, Vec3},
-    nbt::{self, Limits as NbtLimits, Tag},
+    nbt::{self, Compound, JavaString, Limits as NbtLimits, Tag},
     paletted::PalettedContainer,
     position::{BlockPos, ChunkPos},
     random::{EntityRandom, LegacyRandom, LevelRandom, RandomSource},
@@ -297,6 +305,7 @@ use horizon_world::{
     piston_shape::MovingPistonState,
     registry::BlockStateId,
 };
+use rreturn::api as rr_api;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
@@ -335,6 +344,7 @@ use std::{
             if trimmed.starts_with("use super::")
                 || trimmed.starts_with("use horizon_")
                 || trimmed.starts_with("use std::")
+                || trimmed.starts_with("use rreturn::")
             {
                 if trimmed.ends_with(';') {
                     continue;

@@ -593,6 +593,11 @@ pub fn build_rreturn_globals_tag(
         let entries: Vec<(&str, Tag)> = sw.iter().map(|(k, &v)| (k.as_str(), Tag::Long(v))).collect();
         globals_entries.push(("stopwatches_elapsed", Tag::compound(entries)));
     }
+    if let Some(cs) = &snap.custom_states
+        && !cs.is_empty()
+    {
+        globals_entries.push(("custom_states", encode_custom_states_tag(cs)));
+    }
     Tag::compound(globals_entries)
 }
 

@@ -329,6 +329,7 @@ pub fn capture_timeline_snapshot_in_memory(game: &Game<'_>) -> Arc<TimelineSnaps
         client_use_duration: game.use_duration,
         client_use_ticks_set: false,
         client_crossbow_sounds: game.crossbow_sounds,
+        custom_states: api_capture_custom_states(game, "scrub", &rr_api::SaveReason::Autosave, true),
     })
 }
 
@@ -349,7 +350,17 @@ pub fn create_slot_checkpoint_on_server_opts(
     if !is_valid_slot_name(slot.trim()) {
         return false;
     }
-    if queue_disk && !is_slot_storage_writable(&game.world_root, slot) {
+    let save_reason = current_save_reason(rr_api::SaveReason::Command);
+    let (eff_queue_disk, _silent_chat) =
+        match api_before_save(game, &save_reason, slot, queue_disk, false) {
+            Ok(v) => v,
+            Err(_) => {
+                api_after_save(&save_reason, slot, game.world.game_time, false, 0, 0, 0.0);
+                return false;
+            }
+        };
+    if eff_queue_disk && !is_slot_storage_writable(&game.world_root, slot) {
+        api_after_save(&save_reason, slot, game.world.game_time, false, 0, 0, 0.0);
         return false;
     }
     let t_capture_start = std::time::Instant::now();
@@ -516,6 +527,7 @@ pub fn create_slot_checkpoint_on_server_opts(
         client_use_duration: game.use_duration,
         client_use_ticks_set: false,
         client_crossbow_sounds: game.crossbow_sounds,
+        custom_states: api_capture_custom_states(game, slot, &save_reason, false),
     });
     bench_accum(Phase::CaptureGlobals, t_globals);
 
@@ -548,7 +560,7 @@ pub fn create_slot_checkpoint_on_server_opts(
     record_scrub_checkpoint_marker(game.world.game_time);
 
     let t_queue = std::time::Instant::now();
-    if queue_disk {
+    if eff_queue_disk {
         enqueue_pending_disk_persist(&game.world_root, slot, timeline);
     }
     let queue_persist_ns = t_queue.elapsed().as_nanos().min(u64::MAX as u128) as u64;
@@ -580,6 +592,15 @@ pub fn create_slot_checkpoint_on_server_opts(
         cow_entity_lists_reused,
     };
     with_state_mut(|st| st.last_save_benchmark = Some(save_bench));
-    enqueue_save_bench_log(&game.world_root, slot, save_bench, queue_disk);
+    enqueue_save_bench_log(&game.world_root, slot, save_bench, eff_queue_disk);
+    api_after_save(
+        &save_reason,
+        slot,
+        now,
+        true,
+        total_chunks,
+        total_mobs,
+        save_bench.total_ms,
+    );
     true
 }

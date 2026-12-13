@@ -473,6 +473,10 @@ pub fn load_slot_from_disk(world_root: &Path, slot: &str) -> Option<TimelineSnap
         mob_players.insert(k, v);
     }
 
+    let custom_states = decode_custom_states_tag(
+        globals_tag.as_ref().and_then(|t| t.get("custom_states")),
+    );
+
     Some(TimelineSnapshot {
         anchor_ids,
         policy: RollbackPolicy::from(core.policy),
@@ -571,6 +575,7 @@ pub fn load_slot_from_disk(world_root: &Path, slot: &str) -> Option<TimelineSnap
         client_use_duration: 0,
         client_use_ticks_set: false,
         client_crossbow_sounds: [false; 2],
+        custom_states,
     })
 }
 

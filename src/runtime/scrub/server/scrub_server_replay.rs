@@ -484,6 +484,7 @@ impl ServerScrubJournal {
             client_use_duration: rec.client_use_duration,
             client_use_ticks_set: false,
             client_crossbow_sounds: rec.client_crossbow_sounds,
+            custom_states: api_get_scrub_custom_frame(rec.game_time),
         }))
     }
 

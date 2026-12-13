@@ -94,6 +94,7 @@ pub fn execute_rreturn_command(
         }
         "trigger" => handle_trigger_subcommand(game, &words[2..], requester),
         "scrub" => handle_scrub_subcommand(game, &words[2..], requester),
+        "api" => handle_api_subcommand(game, &words[2..], requester),
         "perf" => {
             if words.get(2).copied() == Some("reset") {
                 reset_perf();
@@ -208,7 +209,7 @@ pub fn execute_rreturn_command(
                 }
             }
         }
-        _ => "[RReturn] Usage: /rreturn <set|load|json|status|slot|policy|metrics|anchor|death|autosave|tnt_window|scrub|settings|bench|f3|dev>".to_owned(),
+        _ => "[RReturn] Usage: /rreturn <set|load|json|status|slot|policy|metrics|anchor|death|autosave|tnt_window|scrub|api|settings|bench|f3|dev>".to_owned(),
     };
     vec![reply]
 }
@@ -231,6 +232,10 @@ fn command_save_slot(trimmed: &str) -> Option<&str> {
             let slot = it.next().unwrap_or("default");
             is_valid_slot_name(slot).then_some(slot)
         }
+        "api" if matches!(it.next(), Some("save")) => {
+            let slot = it.next().unwrap_or("default");
+            is_valid_slot_name(slot).then_some(slot)
+        }
         _ => None,
     }
 }
@@ -250,6 +255,10 @@ fn command_load_slot(trimmed: &str) -> Option<&str> {
             is_valid_slot_name(slot).then_some(slot)
         }
         "trigger" if it.next() == Some("rewind") => {
+            let slot = it.next().unwrap_or("default");
+            is_valid_slot_name(slot).then_some(slot)
+        }
+        "api" if matches!(it.next(), Some("rollback" | "load")) => {
             let slot = it.next().unwrap_or("default");
             is_valid_slot_name(slot).then_some(slot)
         }
@@ -318,6 +327,16 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         return;
     }
 
+    if trimmed == "rreturn api scrub" || trimmed.starts_with("rreturn api scrub ") {
+        let words: Vec<&str> = trimmed.split_whitespace().collect();
+        let line = handle_api_client_subcommand(game, &words[3..]);
+        if is_telemetry_output_command(trimmed) {
+            mark_telemetry_chat_text(&line);
+        }
+        mod_chat(game, &line);
+        return;
+    }
+
     if trimmed.starts_with("rreturn scrub") {
         let permitted = has_level_4_permission(game, None);
         if !permitted {
@@ -338,7 +357,9 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         || trimmed == "rreturn rewind"
         || trimmed.starts_with("rreturn rewind ")
         || trimmed.starts_with("rreturn slot load ")
-        || trimmed.starts_with("rreturn trigger rewind");
+        || trimmed.starts_with("rreturn trigger rewind")
+        || trimmed == "rreturn api rollback"
+        || trimmed.starts_with("rreturn api rollback ");
     let ui_save = command_save_slot(trimmed).map(|s| (s.to_owned(), capture_client_ui_snapshot(game)));
     let is_bench_telemetry = is_bench_telemetry_command(trimmed);
     let is_telemetry_output = is_telemetry_output_command(trimmed);
@@ -347,6 +368,10 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         || trimmed.starts_with("rreturn slot delete ")
         || trimmed == "rreturn slots delete"
         || trimmed.starts_with("rreturn slots delete ")
+        || trimmed == "rreturn api rule"
+        || trimmed.starts_with("rreturn api rule ")
+        || trimmed == "rreturn api slot"
+        || trimmed.starts_with("rreturn api slot ")
         || trimmed.starts_with("rreturn bench run")
         || trimmed.starts_with("rreturn benchmark run")
         || trimmed == "rreturn dev"
@@ -444,11 +469,12 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     let t_cli = std::time::Instant::now();
                     close_client_container_local(game);
                     game.screen = super::super::Screen::Playing;
+                    let hint = current_client_policy_hint(game, false);
                     apply_client_rollback_with_ui_preopened(
                         game,
                         &actual_slot,
-                        true,
-                        true,
+                        !hint.skip_client_ui,
+                        !hint.silent_chat,
                         preopened,
                     );
                     let client_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
@@ -509,7 +535,13 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         }
         if is_rollback {
             let slot = with_state(|st| st.current_slot.clone());
-            apply_client_rollback_with_ui(game, &slot, true);
+            let hint = current_client_policy_hint(game, false);
+            apply_client_rollback_with_ui_opts(
+                game,
+                &slot,
+                !hint.skip_client_ui,
+                !hint.silent_chat,
+            );
         }
         for line in lines {
             if is_telemetry_output {
@@ -542,6 +574,8 @@ fn is_telemetry_output_command(trimmed: &str) -> bool {
         || trimmed.starts_with("rreturn metrics ")
         || trimmed == "rreturn perf json"
         || trimmed == "rreturn perf --json"
+        || trimmed == "rreturn api"
+        || trimmed.starts_with("rreturn api ")
         || matches!(
             trimmed,
             "rreturn slots" | "rreturn slot" | "rreturn slots list" | "rreturn slot list"
@@ -616,6 +650,12 @@ pub fn intercept_guest_command(
         || trimmed.starts_with("rreturn slot delete ")
         || trimmed == "rreturn slots delete"
         || trimmed.starts_with("rreturn slots delete ")
+        || trimmed == "rreturn api rollback"
+        || trimmed.starts_with("rreturn api rollback ")
+        || trimmed == "rreturn api rule"
+        || trimmed.starts_with("rreturn api rule ")
+        || trimmed == "rreturn api slot"
+        || trimmed.starts_with("rreturn api slot ")
         || trimmed.starts_with("rreturn trigger rewind")
         || trimmed == "rreturn dev"
         || trimmed.starts_with("rreturn dev ");

@@ -415,7 +415,24 @@ pub fn apply_level_snapshot_in_place_opts(
     if policy.block_events {
         game.world.moving_piston_fallback.clear();
     }
-    game.world.attachments = snap.world_attachments.clone();
+    let dim_str = dim.id();
+    game.world.attachments = with_active_api_plan(|plan_opt| {
+        if let Some(plan) = plan_opt {
+            api_merge_attachments(
+                &game.world.attachments,
+                &snap.world_attachments,
+                rr_api::AttachmentHolderKind::Level,
+                dim_str,
+                None,
+                None,
+                None,
+                plan.ext_policy.world_attachments,
+                plan,
+            )
+        } else {
+            snap.world_attachments.clone()
+        }
+    });
     game.world.attachment_syncs.clear();
 
     if !game.last_hurt_by_player.is_empty() || !snap.last_hurt_by_player.is_empty() {

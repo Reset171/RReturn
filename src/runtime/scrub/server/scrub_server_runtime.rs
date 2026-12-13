@@ -155,6 +155,7 @@ fn record_server_tick_mode(game: &mut Game<'_>, only_if_empty: bool) {
         j.record_tick_inner(game);
         update_cached_server_range(j.time_range());
     });
+    api_record_scrub_custom_tick(game.world.game_time);
 }
 
 pub fn handle_server_chunks_snapshot_or_unload(
@@ -326,6 +327,7 @@ pub fn get_server_snapshot_for_tick(target_tick: i64) -> Option<Arc<TimelineSnap
 
 pub fn truncate_server_scrub_after(max_tick: i64) {
     clear_cached_materialization();
+    api_truncate_scrub_custom_after(max_tick);
     SERVER_JOURNAL.with(|cell| {
         let mut j = cell.borrow_mut();
         j.truncate_after_inner(max_tick);
@@ -410,6 +412,7 @@ pub fn clear_server_scrub() {
     cancel_pre_materialize_target();
     PRE_MAT_CACHE_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
     clear_cached_materialization();
+    api_clear_scrub_custom();
     SERVER_JOURNAL.with(|cell| {
         let mut j = cell.borrow_mut();
         j.clear_inner();

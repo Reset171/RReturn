@@ -335,6 +335,7 @@ pub struct TimelineSnapshot {
     pub client_use_duration: i32,
     pub client_use_ticks_set: bool,
     pub client_crossbow_sounds: [bool; 2],
+    pub custom_states: Option<Arc<BTreeMap<String, Vec<u8>>>>,
 }
 
 #[derive(Clone)]

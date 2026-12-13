@@ -39,7 +39,8 @@ pub fn apply_client_rollback_with_ui_preopened(
 ) {
     let t_total = std::time::Instant::now();
     let mut cli_bench = apply_client_level_rollback_inner(game, slot, None);
-    if restore_ui && slot != "scrub" {
+    let hint = current_client_policy_hint(game, slot == "scrub");
+    if restore_ui && slot != "scrub" && !hint.skip_client_ui {
         let policy = resolve_local_client_policy(game, false);
         let (poll_ns, ui_apply_ns) = match preopened {
             Some((Some(ui_snap), srv_gm)) => {

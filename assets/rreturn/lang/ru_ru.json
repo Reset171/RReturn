@@ -127,7 +127,7 @@
   "rreturn.ui.group.sys_reset": "СБРОС",
 
   "rreturn.ui.group.slots_create": "КОММИТ ИЛИ НОВАЯ ВЕТКА",
-  "rreturn.ui.group.slots_list": "ВЕТКИ И ИСТОРИЯ",
+  "rreturn.ui.group.slots_list": "ВЕТКИ",
   "rreturn.ui.slots.name_placeholder": "Имя ветки или текст коммита...",
   "rreturn.ui.slots.rename_placeholder": "Новое имя ветки...",
   "rreturn.ui.slots.create_btn": "Новая ветка",

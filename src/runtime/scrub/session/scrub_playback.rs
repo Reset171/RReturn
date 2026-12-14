@@ -466,7 +466,7 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
         let should_send = LAST_PREMAT_SENT.with(|cell| {
             let (last_tick, last_at) = *cell.borrow();
             (settled && new_applied != last_tick)
-                || ((new_applied - last_tick).abs() >= 4
+                || (new_applied.abs_diff(last_tick) >= 4
                     && last_at.is_none_or(|t| t.elapsed().as_millis() >= 90))
         });
         if should_send && request_pre_materialize_target(new_applied) {

@@ -1,4 +1,5 @@
 use super::super::{Game, Screen};
+use super::hooks_input::clear_suppress_screen_char;
 use super::policy::{OverrideValue, PlayerProfileOverrides, RollbackPolicy};
 use super::scrub::{apply_scrub_wheel_delta, is_scrubbing};
 use super::scrub_hud::{
@@ -50,6 +51,7 @@ pub fn sync_settings_player_heads(game: &mut Game<'_>) {
 }
 
 pub fn open_global_settings_modal() {
+    clear_suppress_screen_char();
     load_global_settings();
     UI_STATE.with(|cell| {
         let mut ui = cell.borrow_mut();
@@ -103,6 +105,7 @@ pub fn request_open_settings_ui(game: &mut Game<'_>) {
 }
 
 pub fn request_open_settings_tab(game: &mut Game<'_>, tab: Option<UiTab>) {
+    clear_suppress_screen_char();
     if let Some(server) = &game.integrated {
         let _ = server.call(|srv| {
             let players = collect_online_players(srv);

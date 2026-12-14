@@ -170,11 +170,7 @@ pub fn prepare_new_commit_target(
         }
     };
 
-    let msg = if message.trim().is_empty() {
-        default_commit_message(kind).to_owned()
-    } else {
-        message.trim().to_owned()
-    };
+    let msg = message.trim().to_owned();
     let id = generate_commit_id(
         parent.as_deref(),
         &msg,
@@ -214,16 +210,6 @@ pub fn prepare_new_commit_target(
         write_head(world_root, &final_head)?;
     }
     Ok((rec, final_head))
-}
-
-fn default_commit_message(kind: CommitKind) -> &'static str {
-    match kind {
-        CommitKind::Manual => "Ручное сохранение",
-        CommitKind::Hotkey => "Быстрое сохранение",
-        CommitKind::Autosave => "Автосохранение",
-        CommitKind::Boss => "Победа над боссом",
-        CommitKind::Api => "Сохранение мода",
-    }
 }
 
 pub fn finalize_commit_record(

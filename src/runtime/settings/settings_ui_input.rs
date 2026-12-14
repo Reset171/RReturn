@@ -197,6 +197,8 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
             ui.slot_input = name;
             ui.slot_input_focused = true;
             ui.search_focused = false;
+            ui.scroll_y = 0.0;
+            ui.target_scroll_y = 0.0;
             ui.slot_feedback = None;
         }),
         HitAction::DeleteBranch(name) => with_ui_state_cell(|cell| {

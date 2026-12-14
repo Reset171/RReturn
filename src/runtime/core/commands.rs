@@ -459,7 +459,8 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
     });
     let rollback_plan = if is_rollback {
         let rev_hint = command_load_slot(trimmed).unwrap_or("HEAD");
-        let expected_cid = rr_vcs::resolve_commit_id(&game.world_root, rev_hint)
+        let ui_world_root = resolve_ui_world_root(&game.world_root);
+        let expected_cid = rr_vcs::resolve_commit_id(&ui_world_root, rev_hint)
             .ok()
             .or_else(|| with_state(|st| st.head_commit.clone()));
         let preloaded_ui = expected_cid.as_deref().and_then(get_cached_client_ui_slot);
@@ -487,14 +488,17 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     None,
                     String::new(),
                     None,
+                    None,
                 );
             }
             let epoch_before = get_rollback_epoch();
+            with_state_mut(|st| st.last_created_commit_id = None);
             let lines = execute_rreturn_command(srv, None, &cmd_owned);
+            let created_cid = with_state_mut(|st| st.last_created_commit_id.take());
             let head_now = with_state(|st| st.head_state.clone());
             let cid_now = with_state(|st| st.head_commit.clone()).unwrap_or_default();
             if let Some(ui_disk) = ui_disk_opt
-                && !cid_now.is_empty()
+                && let Some(ref saved_cid) = created_cid
                 && !lines.iter().any(|l| {
                     l.contains("Failed")
                         || l.contains("Не удалось")
@@ -503,7 +507,7 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                         || l.contains("прав")
                 })
             {
-                let path = rr_vcs::commit_dir(&root, &cid_now).join("ui.rrsn");
+                let path = rr_vcs::commit_dir(&root, saved_cid).join("ui.rrsn");
                 enqueue_ui_disk_persist(path, ui_disk);
             }
             let did_rollback = is_rollback && get_rollback_epoch() != epoch_before;
@@ -514,14 +518,40 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     .filter(|_| expected_cid.as_deref() == Some(cid_now.as_str()));
                 let preopened =
                     preopen_client_ui_on_server(srv, &cid_now, matched_ui, &local_policy);
-                (true, root, lines, true, Some(head_now), cid_now, Some(preopened))
+                (
+                    true,
+                    root,
+                    lines,
+                    true,
+                    Some(head_now),
+                    cid_now,
+                    created_cid,
+                    Some(preopened),
+                )
             } else {
-                (true, root, lines, false, Some(head_now), cid_now, None)
+                (
+                    true,
+                    root,
+                    lines,
+                    false,
+                    Some(head_now),
+                    cid_now,
+                    created_cid,
+                    None,
+                )
             }
         });
         let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        if let Some((allowed, srv_root, lines, did_rollback, head_now, actual_cid, preopened)) =
-            call_res
+        if let Some((
+            allowed,
+            srv_root,
+            lines,
+            did_rollback,
+            head_now,
+            actual_cid,
+            created_cid,
+            preopened,
+        )) = call_res
         {
             set_active_ui_world_root(&srv_root);
             if allowed {
@@ -534,7 +564,7 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     });
                 }
                 if let Some(ui_snap) = ui_save
-                    && !actual_cid.is_empty()
+                    && let Some(ref saved_cid) = created_cid
                     && !lines.iter().any(|l| {
                         l.contains("Failed")
                             || l.contains("Не удалось")
@@ -544,10 +574,10 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     })
                 {
                     if let Some(cur) = pre_cursor {
-                        record_client_commit_cursor(&actual_cid, game.dim, cur);
+                        record_client_commit_cursor(saved_cid, game.dim, cur);
                     }
                     let t_ui = std::time::Instant::now();
-                    cache_client_ui_slot(&actual_cid, std::sync::Arc::new(ui_snap));
+                    cache_client_ui_slot(saved_cid, std::sync::Arc::new(ui_snap));
                     let ui_ns = t_ui.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                     let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                     with_state_mut(|st| {
@@ -624,9 +654,11 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
             close_client_container_local(game);
             game.screen = super::super::Screen::Playing;
         }
+        with_state_mut(|st| st.last_created_commit_id = None);
         let lines = execute_rreturn_command(game, None, &cmd_owned);
+        let created_cid = with_state_mut(|st| st.last_created_commit_id.take());
         if let Some(ui_snap) = ui_save
-            && let Some(ref cid) = with_state(|st| st.head_commit.clone())
+            && let Some(ref cid) = created_cid
             && !lines.iter().any(|l| {
                 l.contains("Failed")
                     || l.contains("Не удалось")

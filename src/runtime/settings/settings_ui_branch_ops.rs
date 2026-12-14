@@ -15,8 +15,8 @@ use super::settings_ui_state::{is_world_settings_ui_open, with_ui_state_cell};
 use super::telemetry::mod_chat;
 use super::types::{tr, tr_args, with_state, with_state_mut, SlotUiEntry, MOD_ID};
 use super::ui_snapshot::{
-    cache_client_ui_slot, get_cached_client_ui_slot, set_active_ui_world_root, ClientUiSnapshot,
-    UiScreenKind,
+    cache_client_ui_slot, get_cached_client_ui_slot, resolve_ui_world_root,
+    set_active_ui_world_root, ClientUiSnapshot, UiScreenKind,
 };
 use super::ui_snapshot_menus::capture_client_ui_snapshot;
 use super::ui_snapshot_restore::{close_client_container_local, preopen_client_ui_on_server};
@@ -514,7 +514,8 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
                 set_branch_feedback(tr("rreturn.ui.slots.remote_unsupported"), true);
                 return;
             };
-            let expected_cid = rr_vcs::resolve_commit_id(&game.world_root, &branch).ok();
+            let ui_root = resolve_ui_world_root(&game.world_root);
+            let expected_cid = rr_vcs::resolve_commit_id(&ui_root, &branch).ok();
             let preloaded_ui = expected_cid.as_deref().and_then(get_cached_client_ui_slot);
             let local_policy = resolve_local_client_policy(game, false);
             let res = server.call(move |srv| {

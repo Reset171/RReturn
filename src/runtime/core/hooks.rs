@@ -422,9 +422,10 @@ pub fn handle_tick(game: &mut Game<'_>) {
                 p.health.indicated_dir = None;
             }
             if let Some(server) = &game.integrated {
+                let ui_world_root = resolve_ui_world_root(&game.world_root);
                 let expected_cid = death_slot_override
                     .as_deref()
-                    .and_then(|spec| rr_vcs::resolve_commit_id(&game.world_root, spec).ok())
+                    .and_then(|spec| rr_vcs::resolve_commit_id(&ui_world_root, spec).ok())
                     .or_else(|| with_state(|st| st.head_commit.clone()));
                 let preloaded_ui = expected_cid.as_deref().and_then(get_cached_client_ui_slot);
                 let local_policy = resolve_local_client_policy(game, false);

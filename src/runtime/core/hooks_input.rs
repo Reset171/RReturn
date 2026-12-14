@@ -47,7 +47,15 @@ pub enum ScreenHotkeyAction {
 
 thread_local! {
     static PENDING_SCREEN_HOTKEY: RefCell<Option<(String, ScreenHotkeyAction)>> = const { RefCell::new(None) };
-    static SUPPRESS_SCREEN_CHAR: RefCell<bool> = const { RefCell::new(false) };
+    static SUPPRESS_SCREEN_CHAR: RefCell<Option<std::time::Instant>> = const { RefCell::new(None) };
+}
+
+fn arm_suppress_screen_char() {
+    SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = Some(std::time::Instant::now()));
+}
+
+pub fn clear_suppress_screen_char() {
+    SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = None);
 }
 
 fn mod_key_binding(game: &Game<'_>, id: &str, default_key: &str) -> (String, u32) {
@@ -125,7 +133,7 @@ pub fn handle_screen_key_pressed_any(
 
     if is_scrubbing() {
         if !repeat && is_scrub_key_match(key, cur_mods, &scrub_key, scrub_mods) {
-            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            arm_suppress_screen_char();
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::CommitScrub))
             });
@@ -147,7 +155,7 @@ pub fn handle_screen_key_pressed_any(
             return true;
         }
         if key == "key.keyboard.left" || key == "key.keyboard.a" {
-            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            arm_suppress_screen_char();
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::StepScrub(-1.0)))
             });
@@ -155,7 +163,7 @@ pub fn handle_screen_key_pressed_any(
             return true;
         }
         if key == "key.keyboard.right" || key == "key.keyboard.d" {
-            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            arm_suppress_screen_char();
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::StepScrub(1.0)))
             });
@@ -163,7 +171,7 @@ pub fn handle_screen_key_pressed_any(
             return true;
         }
         if !repeat && key == "key.keyboard.space" {
-            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            arm_suppress_screen_char();
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::ToggleScrubPlay))
             });
@@ -171,7 +179,7 @@ pub fn handle_screen_key_pressed_any(
             return true;
         }
         if !repeat && key == "key.keyboard.j" {
-            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            arm_suppress_screen_char();
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::ScrubJkl(-1)))
             });
@@ -179,7 +187,7 @@ pub fn handle_screen_key_pressed_any(
             return true;
         }
         if !repeat && key == "key.keyboard.k" {
-            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            arm_suppress_screen_char();
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::ScrubJkl(0)))
             });
@@ -187,7 +195,7 @@ pub fn handle_screen_key_pressed_any(
             return true;
         }
         if !repeat && key == "key.keyboard.l" {
-            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            arm_suppress_screen_char();
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::ScrubJkl(1)))
             });
@@ -195,7 +203,7 @@ pub fn handle_screen_key_pressed_any(
             return true;
         }
         if key == "key.keyboard.left_bracket" || key == "key.keyboard.minus" {
-            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            arm_suppress_screen_char();
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::StepScrubSpeed(-1)))
             });
@@ -203,7 +211,7 @@ pub fn handle_screen_key_pressed_any(
             return true;
         }
         if key == "key.keyboard.right_bracket" || key == "key.keyboard.equal" {
-            SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+            arm_suppress_screen_char();
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::StepScrubSpeed(1)))
             });
@@ -239,7 +247,7 @@ pub fn handle_screen_key_pressed_any(
         let focused = is_text_input_focused(game);
         if !focused || ctrl {
             if !ctrl {
-                SUPPRESS_SCREEN_CHAR.with(|c| *c.borrow_mut() = true);
+                arm_suppress_screen_char();
             }
             PENDING_SCREEN_HOTKEY.with(|c| {
                 *c.borrow_mut() = Some((key.to_owned(), ScreenHotkeyAction::ToggleScrub))
@@ -258,7 +266,11 @@ pub fn handle_screen_char_typed_dispatch(
     modifiers: u32,
     canceled: &mut bool,
 ) {
-    let suppressed = SUPPRESS_SCREEN_CHAR.with(|c| std::mem::replace(&mut *c.borrow_mut(), false));
+    let suppressed = SUPPRESS_SCREEN_CHAR.with(|c| {
+        c.borrow_mut()
+            .take()
+            .is_some_and(|at| at.elapsed() <= std::time::Duration::from_millis(60))
+    });
     if suppressed || is_scrubbing() {
         *canceled = true;
         return;

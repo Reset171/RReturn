@@ -8,6 +8,7 @@ use super::policy::RollbackPolicy;
 use super::restore::apply_timeline_snapshot_on_server;
 use super::restore_client::apply_client_level_rollback;
 use super::scrub_audio::{reset_scrub_audio_tape, stream_scrub_audio_frame};
+use super::scrub_continuity::capture_client_continuity_tick;
 use super::scrub_disk_store::{scrub_disk_prefetch_client, scrub_disk_truncate_after};
 use super::scrub_hud::*;
 use super::scrub_interpolate::{
@@ -226,7 +227,7 @@ pub fn start_scrub(game: &mut Game<'_>) {
     drop(s);
 
     let anchor_snapshot = capture_anchor_client_state(game);
-    with_scrub_ring_mut(|r| {
+    let sync_anchor_cont = with_scrub_ring_mut(|r| {
         r.pending_disk_dim_snapshots.remove(&anchor_snapshot.dim);
         r.dim_snapshots
             .insert(anchor_snapshot.dim, anchor_snapshot.chunks.clone());
@@ -235,7 +236,13 @@ pub fn start_scrub(game: &mut Game<'_>) {
             .insert(anchor_snapshot.dim, anchor_snapshot.dim_visual.clone());
         r.dim_snapshot_ticks
             .insert(anchor_snapshot.dim, anchor_tick_for_ring);
+        r.frames
+            .back()
+            .is_some_and(|f| f.game_time == anchor_tick_for_ring)
     });
+    if sync_anchor_cont {
+        capture_client_continuity_tick(game, anchor_tick_for_ring);
+    }
     ANCHOR_STATE.with(|cell| {
         *cell.borrow_mut() = Some(anchor_snapshot);
     });

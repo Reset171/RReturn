@@ -190,6 +190,17 @@ pub fn restore_level_chunks_and_biomes(
                 game.world.chunks.insert(k, arc);
                 changed_chunks.push(k);
             }
+            if !game.world.chunks.keys().eq(snap.chunks.keys()) {
+                let ordered: Vec<((i32, i32), Arc<Chunk>)> = snap
+                    .chunks
+                    .iter()
+                    .map(|(&k, c)| (k, Arc::clone(c)))
+                    .collect();
+                game.world.chunks.clear();
+                for (k, c) in ordered {
+                    game.world.chunks.insert(k, c);
+                }
+            }
         }
 
         if !changed_chunks.is_empty() || !removed_chunks.is_empty() {
@@ -216,7 +227,7 @@ pub fn restore_level_chunks_and_biomes(
                     host.hub.resend_biomes(&game.world, &biome_chunks);
                 }
             }
-        } else if game.world.inhabited.len() != snap.inhabited.len() {
+        } else if game.world.inhabited != *snap.inhabited {
             game.world.inhabited = (*snap.inhabited).clone();
         }
 

@@ -222,19 +222,15 @@ pub fn request_pre_materialize_target(target_tick: i64) -> bool {
     if PRE_MAT_CACHED_TICK.load(std::sync::atomic::Ordering::Acquire) == target_tick {
         return false;
     }
-    if PRE_MAT_IN_FLIGHT
+    PRE_MAT_WANTED_TICK.store(target_tick, std::sync::atomic::Ordering::Release);
+    PRE_MAT_IN_FLIGHT
         .compare_exchange(
             false,
             true,
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
         )
-        .is_err()
-    {
-        return false;
-    }
-    PRE_MAT_WANTED_TICK.store(target_tick, std::sync::atomic::Ordering::Release);
-    true
+        .is_ok()
 }
 
 pub fn cancel_pre_materialize_target() {
@@ -297,21 +293,35 @@ fn materialize_server_scrub_inner(
 
 pub fn pre_materialize_server_scrub(game: &Game<'_>, target_tick: i64) {
     let _guard = PreMatFlightGuard;
-    if !is_scrubbing()
-        || PRE_MAT_WANTED_TICK.load(std::sync::atomic::Ordering::Acquire) != target_tick
-    {
-        return;
+    let mut cur = target_tick;
+    for _ in 0..4 {
+        if !is_scrubbing()
+            || cur == i64::MIN
+            || PRE_MAT_WANTED_TICK.load(std::sync::atomic::Ordering::Acquire) != cur
+        {
+            let latest = PRE_MAT_WANTED_TICK.load(std::sync::atomic::Ordering::Acquire);
+            if is_scrubbing() && latest != i64::MIN && latest != cur {
+                cur = latest;
+                continue;
+            }
+            return;
+        }
+        let already_cached = CACHED_SERVER_SCRUB.with(|c| {
+            c.borrow()
+                .as_ref()
+                .is_some_and(|m| m.target_tick == cur)
+        });
+        if already_cached {
+            PRE_MAT_CACHED_TICK.store(cur, std::sync::atomic::Ordering::Release);
+        } else {
+            let _ = materialize_server_scrub_inner(game, cur, false);
+        }
+        let latest = PRE_MAT_WANTED_TICK.load(std::sync::atomic::Ordering::Acquire);
+        if !is_scrubbing() || latest == i64::MIN || latest == cur {
+            break;
+        }
+        cur = latest;
     }
-    let already_cached = CACHED_SERVER_SCRUB.with(|c| {
-        c.borrow()
-            .as_ref()
-            .is_some_and(|m| m.target_tick == target_tick)
-    });
-    if already_cached {
-        PRE_MAT_CACHED_TICK.store(target_tick, std::sync::atomic::Ordering::Release);
-        return;
-    }
-    let _ = materialize_server_scrub_inner(game, target_tick, false);
 }
 
 pub fn materialize_server_scrub(

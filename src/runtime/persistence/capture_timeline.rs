@@ -706,6 +706,7 @@ fn create_commit_internal(
             st.has_checkpoint = true;
         }
         if !ephemeral {
+            st.last_created_commit_id = Some(commit_id.clone());
             st.last_save_tick = now;
             st.current_intensity = 0.0;
             st.peak_intensity = 0.0;

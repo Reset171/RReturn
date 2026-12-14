@@ -252,6 +252,7 @@ def test_130_mass_tnt_fill_11x11_chain_determinism(h):
 
         h.rreturn("load tnt11_base")
         h.wait(2)
+        h.rreturn("scrub clear")
         h.rreturn("scrub on")
         h.wait(4)
         h.command("tick unfreeze")

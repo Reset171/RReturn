@@ -270,10 +270,15 @@ def test_148_scrub_seamless_commit_prematerialize_and_speed_fov(h):
         res_s = h.rreturn("scrub start")
         assert "started" in str(res_s).lower(), res_s
         _scrub_seek_to_tick(h, phase1_tick)
-        # Pause briefly so non-blocking server.post pre-materializes the settled target tick.
-        h.wait(5)
+        # Wait briefly for non-blocking server.post pre-materialization of settled target tick.
         st_prev = _parse_res(h.rreturn("scrub status"))
         target_tick = int(round(float(st_prev["current_time"])))
+        for _ in range(25):
+            st_prev = _parse_res(h.rreturn("scrub status"))
+            target_tick = int(round(float(st_prev["current_time"])))
+            if int(st_prev["premat_cached_tick"]) == target_tick:
+                break
+            h.wait(2)
         hits_before = int(st_prev["premat_cache_hits"])
         assert int(st_prev["premat_cached_tick"]) == target_tick, (
             f"Background pre-materialization did not warm target tick {target_tick}: {st_prev}"

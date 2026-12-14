@@ -8,11 +8,12 @@ def setup_clean_env(h):
     h.command("tick rate 20")
     h.command("forceload remove all")
     h.rreturn("policy reset")
-    h.rreturn("slot select default")
+    h.rreturn("branch switch main")
     h.rreturn("death on")
     h.rreturn("autosave off")
     h.rreturn("scrub sensitivity 15")
     h.rreturn("scrub off")
+    h.rreturn("tnt_window 0")
 
     st = h.state()
     scr = st.get("screen")

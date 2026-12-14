@@ -38,6 +38,7 @@ def test_140_scrub_seamless_hand_swing_and_block_breaking_continuity(h):
             prog_m = float(sh_m.get("mining_progress", 0.0))
             if sh_m.get("mining", False) and 0.15 <= prog_m <= 0.65:
                 mid_break_tick = int(snap_m.get("game_time", 0))
+                h.wait(3)
                 break
         h.rreturn("scrub start")
         h.raw_send("mouse left up")
@@ -288,8 +289,17 @@ def test_142_scrub_seamless_particle_position_velocity_and_age_continuity(h):
 
         origin = [0.5, 162.5, 2.5]
         h.command("particle minecraft:flame 0.5 162.5 2.5 0.0 0.0 0.0 0.08 16")
-        h.wait(3)
-        t_mid = int(_parse_res(h.rreturn("scrub continuity")).get("game_time", 0))
+        t_mid = None
+        for _ in range(8):
+            h.wait(1)
+            snap_f = _parse_res(h.rreturn("scrub continuity"))
+            flames_f = [p for p in snap_f.get("particles", []) if p.get("ty") == "Flame"]
+            if len(flames_f) == 16 and min(p.get("age", 0) for p in flames_f) >= 2:
+                t_mid = int(snap_f.get("game_time", 0))
+                break
+        assert t_mid is not None, (
+            f"Flame particles did not reach age >= 2 in preview warmup: {_parse_res(h.rreturn('scrub continuity'))}"
+        )
         h.wait(6)
 
         h.rreturn("scrub start")

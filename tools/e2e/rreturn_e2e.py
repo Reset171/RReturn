@@ -1,5 +1,6 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import os
 import sys
 import tempfile
 import time
@@ -429,6 +430,26 @@ def build_test_catalog():
     ]
 
 
+def _ensure_worker_world_healthy(h, active_world, label, force_reopen=False, keep_worlds=False):
+    try:
+        st = h.state()
+    except Exception:
+        st = None
+    scr = st.get("screen") if isinstance(st, dict) else None
+    healthy_playing = scr == "playing" and bool(st.get("player"))
+    if healthy_playing and h.world == active_world and not force_reopen:
+        return
+    if st is not None:
+        try:
+            h.open_world(active_world, seed=12345)
+            return
+        except Exception as exc:
+            print(f" [{label}] open_world recovery failed ({exc}); restarting client...", flush=True)
+    else:
+        print(f" [{label}] Client connection unhealthy; restarting isolated client...", flush=True)
+    h.restart_instance(world_name=active_world, keep_worlds=keep_worlds)
+
+
 def run_worker_batch(worker_idx, batch, use_default_socket=False, fresh_worlds=True, keep_worlds=False):
     stamp = int(time.time())
     base_world = f"rreturn_e2e_w{worker_idx}_{stamp}"
@@ -436,7 +457,7 @@ def run_worker_batch(worker_idx, batch, use_default_socket=False, fresh_worlds=T
         h = RReturnHarness(world=base_world, attach_live=True)
         label = ""
     else:
-        sock = Path(tempfile.gettempdir()) / f"rreturn_w{worker_idx}_{stamp}.sock"
+        sock = Path(tempfile.gettempdir()) / f"rreturn_w{worker_idx}_{os.getpid()}_{stamp}.sock"
         h = RReturnHarness(socket_path=sock, world=base_world)
         label = f"W{worker_idx}"
 
@@ -446,22 +467,43 @@ def run_worker_batch(worker_idx, batch, use_default_socket=False, fresh_worlds=T
     else:
         h.wait_ready(timeout=60)
     runner = TestRunner(h, worker_label=label)
+    active_world = h.world
 
     try:
         light_tests = [t for t in batch if t[2] not in HEAVY_WORLD_GROUPS]
         heavy_tests = [t for t in batch if t[2] in HEAVY_WORLD_GROUPS]
 
         if light_tests:
+            prev_failed = False
             for test_id, name, _, fn in light_tests:
+                if fresh_worlds and not use_default_socket:
+                    _ensure_worker_world_healthy(
+                        h, active_world, label, force_reopen=prev_failed, keep_worlds=keep_worlds
+                    )
+                prev_fails_before = runner.failed
                 runner.run_test(test_id, name, fn)
+                prev_failed = runner.failed > prev_fails_before
 
         if heavy_tests:
             last_group = None
+            prev_failed = False
             for idx, (test_id, name, grp, fn) in enumerate(heavy_tests):
                 if fresh_worlds and (grp != last_group or (idx == 0 and light_tests)):
-                    h.open_world(f"{base_world}_{grp}", seed=12345)
+                    active_world = f"{base_world}_{grp}"
+                    if not use_default_socket:
+                        _ensure_worker_world_healthy(
+                            h, active_world, label, force_reopen=True, keep_worlds=keep_worlds
+                        )
+                    else:
+                        h.open_world(active_world, seed=12345)
                     last_group = grp
+                elif fresh_worlds and not use_default_socket:
+                    _ensure_worker_world_healthy(
+                        h, active_world, label, force_reopen=prev_failed, keep_worlds=keep_worlds
+                    )
+                prev_fails_before = runner.failed
                 runner.run_test(test_id, name, fn)
+                prev_failed = runner.failed > prev_fails_before
     finally:
         if use_default_socket:
             if fresh_worlds:

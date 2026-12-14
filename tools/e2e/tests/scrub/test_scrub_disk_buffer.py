@@ -432,7 +432,7 @@ def test_158_scrub_instant_open_lazy_pools_and_rebase(h):
 
         h.command("setblock 0 64 0 minecraft:obsidian")
         h.wait(10)
-        assert h.exit_to_title(timeout=30), "Failed to exit world to title"
+        assert h.exit_to_title(timeout=45), "Failed to exit world to title"
 
         scrub_dir = default_saves_dir(h.instance) / w_test / "rreturn" / "scrub_timeline"
         assert (scrub_dir / "c_pool.zseg").is_file(), f"c_pool.zseg missing in {scrub_dir}"

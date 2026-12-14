@@ -266,8 +266,8 @@ def test_134_mob_creation_rng_and_uuid_determinism(h):
             (2032, "minecraft:salmon_spawn_egg"),
         ]
         for bx, egg in eggs:
-            h.command(f"fill {bx-3} 65 1998 {bx+3} 69 2004 minecraft:stone")
-            h.command(f"fill {bx-2} 65 1999 {bx+2} 68 2003 minecraft:air")
+            h.command(f"fill {bx-3} 65 1998 {bx+3} 70 2004 minecraft:stone")
+            h.command(f"fill {bx-2} 65 1999 {bx+2} 69 2003 minecraft:air")
             if "salmon" in egg:
                 h.command(f"fill {bx-2} 65 1999 {bx+2} 68 2003 minecraft:water")
             h.command(f"setblock {bx} 66 1998 minecraft:dispenser[facing=south]")

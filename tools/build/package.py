@@ -34,6 +34,15 @@ def _ensure_mod_enabled(instance_dir: Path, mod_id: str, force: bool = False) ->
         mods_file.write_text(updated, encoding="utf-8")
 
 
+def _default_instance_name(data_home: Path) -> str | None:
+    env_inst = os.environ.get("HORIZON_INSTANCE")
+    if env_inst:
+        return env_inst
+    if (data_home / "horizon" / "instances" / "rreturn").is_dir():
+        return "rreturn"
+    return None
+
+
 def deploy_to_instance(
     out_path: Path,
     mod_id: str,
@@ -43,12 +52,13 @@ def deploy_to_instance(
     enable: bool = False,
 ) -> list[Path]:
     data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    eff_instance = instance or _default_instance_name(data_home)
     targets: list[Path] = []
-    if instance:
-        if instance == "horizon":
+    if eff_instance:
+        if eff_instance == "horizon":
             targets.append(data_home / "horizon" / "horizon-native-mods")
         else:
-            targets.append(data_home / "horizon" / "instances" / instance / "horizon-native-mods")
+            targets.append(data_home / "horizon" / "instances" / eff_instance / "horizon-native-mods")
     else:
         selected_dir = None
         try:
@@ -361,9 +371,11 @@ impl mod_api::Hooks for Mod {
 
 
 def run_native_build(instance: str | None = None):
+    data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    eff_instance = instance or _default_instance_name(data_home)
     cmd = ["horizon-launcher", "native-build", "--trust-native-code"]
-    if instance:
-        cmd.extend(["--instance", instance])
+    if eff_instance:
+        cmd.extend(["--instance", eff_instance])
     subprocess.run(cmd, cwd=ROOT, check=True)
 
 

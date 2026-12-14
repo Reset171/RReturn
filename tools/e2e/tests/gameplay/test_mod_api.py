@@ -55,6 +55,7 @@ def test_160_api_status_plan_slots_and_selective_blocks_and_be(h):
         assert isinstance(st, dict), f"Expected JSON status dict: {st}"
         assert st.get("world_active") is True, f"Expected active world: {st}"
         assert st.get("active_rule_count") == 0, f"Expected 0 initial rules: {st}"
+        assert "head_state" in st and "current_branch" in st and "head_commit" in st, st
 
         h.command("fill 1 64 -2 6 64 6 minecraft:stone")
         h.command("fill 1 65 -2 6 67 6 minecraft:air")
@@ -120,9 +121,9 @@ def test_160_api_status_plan_slots_and_selective_blocks_and_be(h):
         assert isinstance(plan, dict) and "testapi:blocks_be" in plan.get("active_rules", []), f"Unexpected plan: {plan}"
         assert plan.get("block_rule_count") == 3 and plan.get("block_entity_rule_count") == 3, plan
 
-        save_res = str(h.rreturn("api save default"))
-        assert "Saved slot 'default'" in save_res, f"Save failed: {save_res}"
-        copy_res = str(h.rreturn("api slot copy default copy_tmp"))
+        save_res = str(h.rreturn("api save main"))
+        assert "Saved slot 'main'" in save_res, f"Save failed: {save_res}"
+        copy_res = str(h.rreturn("api slot copy main copy_tmp"))
         assert "Copied slot" in copy_res, f"Copy failed: {copy_res}"
         del_res = str(h.rreturn("api slot delete copy_tmp"))
         assert "Deleted slot" in del_res, f"Delete failed: {del_res}"
@@ -139,7 +140,7 @@ def test_160_api_status_plan_slots_and_selective_blocks_and_be(h):
         h.command("data merge block 4 65 4 {cooking_total_time:999}")
         h.wait(4)
 
-        rb_res = str(h.rreturn("api rollback default"))
+        rb_res = str(h.rreturn("api rollback main"))
         assert "Rolled back" in rb_res or "Откат" in rb_res or rb_res, rb_res
         h.wait(8)
 

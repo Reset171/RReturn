@@ -12,6 +12,7 @@ from .. import setup_clean_env
 def test_11_slots_branching(h):
     setup_clean_env(h)
 
+    # 1. Branch creation & isolated history switching ("save <branch>" + "load <branch>")
     h.tp(50.5, 75.0, 50.5)
     h.wait(8)
     h.rreturn("save slot_alpha")
@@ -22,10 +23,10 @@ def test_11_slots_branching(h):
     h.rreturn("save slot_beta")
     h.wait(4)
 
-    slots = h.rreturn("slots")
-    slot_names = [s["slot"] for s in slots.get("slots", [])]
-    assert "slot_alpha" in slot_names, f"slot_alpha missing from slots: {slots}"
-    assert "slot_beta" in slot_names, f"slot_beta missing from slots: {slots}"
+    blist = h.rreturn("branch list")
+    branch_names = [b["name"] for b in blist.get("branches", [])]
+    assert "slot_alpha" in branch_names, f"slot_alpha missing from branches: {blist}"
+    assert "slot_beta" in branch_names, f"slot_beta missing from branches: {blist}"
 
     h.rreturn("load slot_alpha")
     h.wait(8)
@@ -37,36 +38,118 @@ def test_11_slots_branching(h):
     pos_b = h.state()["player"]["position"]
     assert abs(pos_b[0] - 0.5) < 1.5 and abs(pos_b[2] - 0.5) < 1.5, f"Did not rewind to beta: {pos_b}"
 
-    invalid_res = h.rreturn("slot save ../bad")
-    assert "Invalid slot name" in str(invalid_res), f"Invalid slot name was not rejected: {invalid_res}"
+    # 2. Invalid branch name rejection & read-only storage I/O guard
+    invalid_res = h.rreturn("branch create ../bad")
+    assert "Invalid branch name" in str(invalid_res), f"Invalid branch name was not rejected: {invalid_res}"
 
     h.tp(25.5, 75.0, 25.5)
     h.wait(4)
     h.rreturn("save slot_io_guard")
     h.wait(4)
-    slots_dir = default_saves_dir(h.instance) / h.world / "rreturn" / "slots"
-    if slots_dir.is_dir() and hasattr(os, "geteuid") and os.geteuid() != 0:
+    commits_dir = default_saves_dir(h.instance) / h.world / "rreturn" / "commits"
+    if commits_dir.is_dir() and hasattr(os, "geteuid") and os.geteuid() != 0:
         h.tp(60.5, 75.0, 60.5)
         h.wait(4)
-        os.chmod(slots_dir, 0o555)
+        os.chmod(commits_dir, 0o555)
         try:
             io_res = h.rreturn("save slot_io_guard")
         finally:
-            os.chmod(slots_dir, 0o755)
+            os.chmod(commits_dir, 0o755)
         err_text = str(io_res).lower()
         assert "failed" in err_text or "ошибка" in err_text or "i/o" in err_text, (
-            f"Unwritable checkpoint save did not report I/O failure: {io_res}"
+            f"Unwritable commit did not report I/O failure: {io_res}"
         )
         h.rreturn("load slot_io_guard")
         h.wait(6)
         pos_guard = h.state()["player"]["position"]
         assert abs(pos_guard[0] - 25.5) < 1.5 and abs(pos_guard[2] - 25.5) < 1.5, (
-            f"Known-good checkpoint corrupted after I/O failure: {pos_guard}"
+            f"Known-good commit corrupted after I/O failure: {pos_guard}"
         )
 
-    h.rreturn("slot delete slot_io_guard")
-    h.rreturn("slot delete slot_alpha")
-    h.rreturn("slot delete slot_beta")
+    # 3. Detached HEAD checkout, detached child commit, and rescuing into a new branch
+    h.rreturn("switch -c git_work")
+    h.tp(15.5, 75.0, 15.5)
+    h.wait(4)
+    h.rreturn("commit First git commit")
+    h.wait(4)
+    first_cid = h.rreturn("status --json")["head_commit"]
+    h.tp(35.5, 75.0, 35.5)
+    h.wait(4)
+    h.rreturn("commit Second git commit")
+    h.wait(4)
+    second_cid = h.rreturn("status --json")["head_commit"]
+    assert first_cid != second_cid
+
+    h.rreturn("checkout HEAD~1")
+    h.wait(6)
+    st_det = h.rreturn("status --json")
+    assert st_det.get("head_state") == "detached", f"Expected Detached HEAD: {st_det}"
+    assert st_det.get("head_commit") == first_cid, f"Expected first commit active: {st_det}"
+    pos_det = h.state()["player"]["position"]
+    assert abs(pos_det[0] - 15.5) < 1.5, f"Checkout HEAD~1 did not restore first commit pos: {pos_det}"
+
+    # Commit in Detached HEAD must leave git_work untouched.
+    h.tp(45.5, 75.0, 45.5)
+    h.wait(4)
+    h.rreturn("commit Detached experiment")
+    h.wait(4)
+    st_det2 = h.rreturn("status --json")
+    assert st_det2.get("head_state") == "detached", st_det2
+    detached_cid = st_det2.get("head_commit")
+    assert detached_cid not in (first_cid, second_cid)
+    bmap = {b["name"]: b for b in h.rreturn("branch list").get("branches", [])}
+    assert bmap["git_work"]["tip_commit"] == second_cid, f"git_work tip moved during detached commit: {bmap}"
+
+    # Create a branch from Detached HEAD without rolling back live progress.
+    h.rreturn("switch -c detached_rescue")
+    h.wait(2)
+    st_res = h.rreturn("status --json")
+    assert st_res.get("head_state") == "branch" and st_res.get("current_branch") == "detached_rescue", st_res
+    assert st_res.get("head_commit") == detached_cid, st_res
+
+    # 4. Isolated autosave branch must not hijack user HEAD (restore safe HP and ground state first).
+    h.command("tp @s 0.5 65.0 0.5")
+    h.command("kill @e[type=!player,distance=..16]")
+    h.command("effect clear @s")
+    for _ in range(10):
+        p = h.state().get("player", {})
+        if p.get("health", 0) >= 19.5 and p.get("on_ground", False):
+            break
+        h.command("effect give @s minecraft:instant_health 1 10 true")
+        h.wait(2)
+    h.command("effect clear @s")
+    h.wait(2)
+    h.rreturn("branch delete autosave")
+    h.rreturn("autosave on 300")
+    for _ in range(10):
+        bl = {b["name"]: b for b in h.rreturn("branch list").get("branches", [])}
+        if "autosave" in bl and bl["autosave"].get("tip_commit"):
+            break
+        h.wait(4)
+    bl = {b["name"]: b for b in h.rreturn("branch list").get("branches", [])}
+    assert "autosave" in bl and bl["autosave"].get("tip_commit"), f"autosave branch not created: {bl}"
+    st_auto = h.rreturn("status --json")
+    assert st_auto.get("current_branch") == "detached_rescue", (
+        f"Autosave hijacked player HEAD: {st_auto}"
+    )
+    h.rreturn("autosave off")
+
+    # 5. Every branch (including main, active, and last) can be deleted; next commit recreates main.
+    h.rreturn("branch switch main")
+    all_branches = [b["name"] for b in h.rreturn("branch list").get("branches", [])]
+    for bname in all_branches:
+        del_out = str(h.rreturn(f"branch delete {bname}"))
+        assert "Deleted branch" in del_out, f"Failed deleting branch {bname}: {del_out}"
+    bl_empty = h.rreturn("branch list")
+    assert bl_empty.get("branches") == [] and bl_empty.get("head_state") == "none", bl_empty
+    gc_out = h.rreturn("gc")
+    assert isinstance(gc_out, dict), f"gc returned unexpected output: {gc_out}"
+
+    h.rreturn("commit Fresh main after full delete")
+    h.wait(4)
+    st_reborn = h.rreturn("status --json")
+    assert st_reborn.get("head_state") == "branch" and st_reborn.get("current_branch") == "main", st_reborn
+    assert st_reborn.get("head_commit"), st_reborn
 
 
 def test_41_disk_checkpoint_reopen_and_rollback(h):
@@ -168,8 +251,19 @@ def test_44_disk_checkpoint_singleplayer_uuid_fallback(h):
     live_uuid = h.rreturn("json")["player"]["uuid"]
     h.rreturn("set")
     h.wait(4)
+    bl_44 = h.rreturn("branch list")
+    head_cid = h.rreturn("status --json").get("head_commit")
+    assert head_cid, f"Expected head_commit after set: {bl_44}"
 
-    cp_file = default_saves_dir(h.instance) / h.world / "rreturn" / "checkpoint" / "checkpoint.rrsn"
+    cp_file = (
+        default_saves_dir(h.instance)
+        / h.world
+        / "rreturn"
+        / "commits"
+        / head_cid
+        / "tree"
+        / "checkpoint.rrsn"
+    )
     assert cp_file.is_file(), f"checkpoint.rrsn not found at {cp_file}"
 
     raw = bytearray(cp_file.read_bytes())
@@ -185,6 +279,8 @@ def test_44_disk_checkpoint_singleplayer_uuid_fallback(h):
     new_crc = zlib.crc32(core) & 0xFFFFFFFF
     raw[32:36] = struct.pack("<I", new_crc)
     raw[48 : 48 + core_len] = core
+    # Break hardlink into objects/ before patching commit tree checkpoint in-place.
+    cp_file.unlink()
     cp_file.write_bytes(bytes(raw))
 
     h.rreturn("purge_memory")
@@ -410,11 +506,14 @@ def test_155_fast_cow_hot_rollback_and_rrch_cold_load(h):
     )
 
     # 2. Ensure background disk persist completed & wrote chunks_fast.rrch + checkpoint.rrsn, then test cold load
-    slots_info = h.rreturn("slot list")
-    slot_names = [s.get("slot") for s in slots_info.get("slots", [])]
-    assert slot in slot_names, f"Slot {slot} missing from slot list: {slots_info}"
+    bl_info = h.rreturn("branch list")
+    branch_map = {b["name"]: b for b in bl_info.get("branches", [])}
+    assert slot in branch_map and branch_map[slot].get("tip_commit"), (
+        f"Branch {slot} missing or has no tip_commit: {bl_info}"
+    )
+    tip_cid = branch_map[slot]["tip_commit"]
 
-    slot_dir = default_saves_dir(h.instance) / h.world / "rreturn" / "slots" / slot
+    slot_dir = default_saves_dir(h.instance) / h.world / "rreturn" / "commits" / tip_cid / "tree"
     assert (slot_dir / "chunks_fast.rrch").is_file(), f"Missing chunks_fast.rrch in {slot_dir}"
     assert (slot_dir / "checkpoint.rrsn").is_file(), f"Missing checkpoint.rrsn in {slot_dir}"
 
@@ -445,11 +544,11 @@ def test_155_fast_cow_hot_rollback_and_rrch_cold_load(h):
     after_block = h.block(1800, 64, 1800).get("block", "")
     assert after_block == before_block, f"Microbench modified ground block: {before_block} -> {after_block}"
 
-    slots_after = [s.get("slot") for s in h.rreturn("slot list").get("slots", [])]
+    slots_after = [b.get("name") for b in h.rreturn("branch list").get("branches", [])]
     assert "__bench_tmp__" not in slots_after, f"Temporary bench slot leaked: {slots_after}"
 
-    h.rreturn("slot select default")
-    h.rreturn(f"slot delete {slot}")
+    h.rreturn("branch switch main")
+    h.rreturn(f"branch delete {slot}")
     h.command("kill @e[type=!player,distance=..64]")
     h.command("fill 1796 64 1796 1804 70 1804 minecraft:air")
     h.wait(2)
@@ -467,6 +566,12 @@ def test_157_slots_ui_management_and_screenshots(h):
             orig_lang = lang_res.get("value")
     except Exception:
         orig_lang = None
+    if orig_lang != "en_us":
+        try:
+            h.raw_send("options-set lang en_us")
+            time.sleep(0.25)
+        except Exception:
+            pass
 
     def ui_bounds():
         res = h.rreturn("ui bounds")
@@ -477,16 +582,60 @@ def test_157_slots_ui_management_and_screenshots(h):
         b = ui_bounds()
         controls = b["controls"]
         if tag not in controls:
+            def _wait_scroll_settle(prev_b):
+                for _ in range(8):
+                    time.sleep(0.06)
+                    nb = ui_bounds()
+                    if tag in nb["controls"]:
+                        return nb
+                    if abs(float(nb.get("scroll_y", 0.0)) - float(nb.get("target_scroll_y", 0.0))) < 1.5:
+                        return nb
+                    prev_b = nb
+                return prev_b
+
             win = b.get("window", [40, 20, 400, 220])
             sx = int(round(win[0] + win[2] * 0.65))
             sy = int(round(win[1] + win[3] * 0.65))
-            for _ in range(12):
-                h.raw_send(f"scroll-at {sx} {sy} -2")
-                time.sleep(0.1)
-                controls = ui_bounds()["controls"]
+            cur_b = b
+            for step_idx in range(64):
+                prev_target = float(cur_b.get("target_scroll_y", 0.0))
+                max_scroll = float(cur_b.get("max_scroll_y", 0.0))
+                cur_scroll = float(cur_b.get("scroll_y", 0.0))
+                if step_idx > 0 and max_scroll > 0.5 and cur_scroll >= max_scroll - 0.5:
+                    break
+                h.raw_send(f"scroll-at {sx} {sy} -1")
+                cur_b = _wait_scroll_settle(cur_b)
+                controls = cur_b["controls"]
                 if tag in controls:
                     return controls[tag]
-        assert tag in controls, f"Missing UI control '{tag}' in {sorted(controls.keys())}"
+                if max_scroll > 0.5 and float(cur_b.get("target_scroll_y", 0.0)) == prev_target and prev_target < max_scroll - 1.0:
+                    h.raw_send("key down tap")
+                    cur_b = _wait_scroll_settle(cur_b)
+                    controls = cur_b["controls"]
+                    if tag in controls:
+                        return controls[tag]
+            for step_idx in range(64):
+                prev_target = float(cur_b.get("target_scroll_y", 0.0))
+                cur_scroll = float(cur_b.get("scroll_y", 0.0))
+                if step_idx > 0 and cur_scroll <= 0.5:
+                    break
+                h.raw_send(f"scroll-at {sx} {sy} 1")
+                cur_b = _wait_scroll_settle(cur_b)
+                controls = cur_b["controls"]
+                if tag in controls:
+                    return controls[tag]
+                if float(cur_b.get("target_scroll_y", 0.0)) == prev_target and prev_target > 1.0:
+                    h.raw_send("key up tap")
+                    cur_b = _wait_scroll_settle(cur_b)
+                    controls = cur_b["controls"]
+                    if tag in controls:
+                        return controls[tag]
+            b = cur_b
+        assert tag in controls, (
+            f"Missing UI control '{tag}' in {sorted(controls.keys())} "
+            f"(scroll={b.get('scroll_y')}/{b.get('max_scroll_y')}, "
+            f"branches={[br.get('name') for br in b.get('branches', [])]})"
+        )
         return controls[tag]
 
     try:
@@ -507,49 +656,54 @@ def test_157_slots_ui_management_and_screenshots(h):
         time.sleep(0.2)
         b0 = ui_bounds()
         assert b0["active_tab"] == "slots", b0
-        assert "slot.input" in b0["controls"] and "slot.create" in b0["controls"], b0["controls"]
-        assert "slot.save.default" in b0["controls"], b0["controls"]
-        assert "slot.delete.default" not in b0["controls"], "default slot must never have delete button"
+        assert "slot.input" in b0["controls"] and "branch.commit" in b0["controls"] and "branch.create" in b0["controls"], b0["controls"]
+        assert "branch.delete.main" in b0["controls"], "main branch must allow deletion like any git branch"
 
-        # Invalid slot name validation & clear button.
+        # Invalid branch name validation when creating branch & clear button.
         ix, iy = ui_pt("slot.input")
         h.raw_send(f"click-at {ix} {iy}")
         h.wait(2)
-        h.raw_send("type bad slot!")
+        h.raw_send("type bad branch!")
         h.wait(2)
         b_inv = ui_bounds()
-        assert b_inv.get("slot_input") == "bad slot!", b_inv
+        assert b_inv.get("slot_input") == "bad branch!", b_inv
         assert "slot.input_clear" in b_inv["controls"], b_inv["controls"]
         cx, cy = ui_pt("slot.input_clear")
         h.raw_send(f"click-at {cx} {cy}")
         h.wait(2)
-        assert ui_bounds().get("slot_input") == "", "Expected slot input cleared"
+        assert ui_bounds().get("slot_input") == "", "Expected branch input cleared"
 
-        # Create named slot 'speedrun_1' from UI.
+        # Create branch 'speedrun_1' from UI (switch -c, preserves live blocks) and commit onto it.
         h.raw_send("type speedrun_1")
         h.wait(2)
-        crx, cry = ui_pt("slot.create")
-        t_ui_save_0 = time.perf_counter()
+        crx, cry = ui_pt("branch.create")
         h.raw_send(f"click-at {crx} {cry}")
+        h.wait(3)
+        st_cr = h.rreturn("status --json")
+        assert st_cr.get("current_branch") == "speedrun_1", f"Expected HEAD -> speedrun_1: {st_cr}"
+
+        cmx, cmy = ui_pt("branch.commit")
+        t_ui_save_0 = time.perf_counter()
+        h.raw_send(f"click-at {cmx} {cmy}")
         h.wait(4)
         ui_save_elapsed_ms = (time.perf_counter() - t_ui_save_0) * 1000.0
         st_after_ui_save = h.rreturn("status --json")
         save_bench = st_after_ui_save.get("last_save_benchmark") or {}
         assert save_bench.get("total_ms", 9999.0) < 250.0, (
-            f"Slots UI save blocked too long on server: {save_bench}"
+            f"Branches UI commit blocked too long on server: {save_bench}"
         )
         assert ui_save_elapsed_ms < 2500.0, (
-            f"Slots UI save stalled wall clock: {ui_save_elapsed_ms:.1f} ms"
+            f"Branches UI commit stalled wall clock: {ui_save_elapsed_ms:.1f} ms"
         )
         b1 = ui_bounds()
-        assert b1.get("slot_input") == "", f"Slot input did not reset after create: {b1}"
-        slot_names_1 = [s["name"] for s in b1.get("slots", [])]
-        assert "speedrun_1" in slot_names_1, f"speedrun_1 missing in UI slots: {b1}"
-        sr1 = next(s for s in b1["slots"] if s["name"] == "speedrun_1")
-        assert sr1["is_active"] is True and sr1["exists"] is True, sr1
-        assert h.rreturn("status --json").get("current_slot") == "speedrun_1"
+        assert b1.get("slot_input") == "", f"Branch input did not reset after commit: {b1}"
+        branch_names_1 = [b["name"] for b in b1.get("branches", [])]
+        assert "speedrun_1" in branch_names_1, f"speedrun_1 missing in UI branches: {b1}"
+        sr1 = next(b for b in b1["branches"] if b["name"] == "speedrun_1")
+        assert sr1["is_active"] is True and sr1["tip_commit"], sr1
+        assert st_after_ui_save.get("current_branch") == "speedrun_1"
 
-        # Modify world & items, create 'speedrun_2' via UI.
+        # Modify world & items, create 'speedrun_2' via UI & commit.
         h.raw_send("key esc tap")
         time.sleep(0.15)
         assert h.screen().get("screen") == "playing", h.screen()
@@ -569,55 +723,58 @@ def test_157_slots_ui_management_and_screenshots(h):
         h.wait(2)
         h.raw_send("type speedrun_2")
         h.wait(2)
-        crx, cry = ui_pt("slot.create")
+        crx, cry = ui_pt("branch.create")
         h.raw_send(f"click-at {crx} {cry}")
+        h.wait(3)
+        cmx, cmy = ui_pt("branch.commit")
+        h.raw_send(f"click-at {cmx} {cmy}")
         h.wait(4)
 
         b_both = ui_bounds()
-        both_names = [s["name"] for s in b_both.get("slots", [])]
+        both_names = [b["name"] for b in b_both.get("branches", [])]
         assert "speedrun_1" in both_names and "speedrun_2" in both_names, b_both
-        h.raw_send(f"screenshot {scratch_dir / 'slots_ui_en.png'}")
+        h.raw_send(f"screenshot {scratch_dir / 'branches_ui_en.png'}")
         time.sleep(0.15)
 
         # Verify Russian locale rendering at 1280x720 too.
         try:
             h.raw_send("options-set lang ru_ru")
             time.sleep(0.3)
-            h.raw_send(f"screenshot {scratch_dir / 'slots_ui_ru.png'}")
+            h.raw_send(f"screenshot {scratch_dir / 'branches_ui_ru.png'}")
             time.sleep(0.15)
         finally:
-            if orig_lang:
-                try:
-                    h.raw_send(f"options-set lang {orig_lang}")
-                    time.sleep(0.2)
-                except Exception:
-                    pass
+            try:
+                h.raw_send("options-set lang en_us")
+                h.wait(6)
+                time.sleep(0.35)
+            except Exception:
+                pass
 
-        # Load 'speedrun_1' from UI -> settings must close & world/inventory must rewind.
-        lx, ly = ui_pt("slot.load.speedrun_1")
+        # Switch to 'speedrun_1' from UI -> settings must close & world/inventory must rewind.
+        lx, ly = ui_pt("branch.switch.speedrun_1")
         t_ui_load_0 = time.perf_counter()
         h.raw_send(f"click-at {lx} {ly}")
         h.wait(6)
         ui_load_elapsed_ms = (time.perf_counter() - t_ui_load_0) * 1000.0
         assert h.screen().get("screen") == "playing", (
-            f"Expected UI to close cleanly on slot load, got: {h.screen()}"
+            f"Expected UI to close cleanly on branch switch, got: {h.screen()}"
         )
         load_bench = h.rreturn("status --json").get("last_benchmark") or {}
         assert load_bench.get("flush_save_ns", 999_999_999) < 100_000_000, (
-            f"Slots UI load stalled waiting for unrelated disk flush: {load_bench}"
+            f"Branches UI switch stalled waiting for unrelated disk flush: {load_bench}"
         )
         assert ui_load_elapsed_ms < 2500.0, (
-            f"Slots UI load stalled wall clock: {ui_load_elapsed_ms:.1f} ms"
+            f"Branches UI switch stalled wall clock: {ui_load_elapsed_ms:.1f} ms"
         )
         assert "diamond_block" in h.block(10, 70, 12).get("block", ""), (
-            f"Block did not rewind to diamond_block via UI load: {h.block(10, 70, 12)}"
+            f"Block did not rewind to diamond_block via UI switch: {h.block(10, 70, 12)}"
         )
         assert h.inventory().get("counts", {}).get("minecraft:emerald") == 5, (
-            f"Inventory emeralds did not rewind via UI load: {h.inventory()}"
+            f"Inventory emeralds did not rewind via UI switch: {h.inventory()}"
         )
-        assert h.rreturn("status --json").get("current_slot") == "speedrun_1"
+        assert h.rreturn("status --json").get("current_branch") == "speedrun_1"
 
-        # Reopen UI: select 'default' active, double-click delete 'speedrun_2' & 'speedrun_1'.
+        # Reopen UI: rename 'speedrun_2' -> 'speedrun_2_ren', then double-click delete both branches.
         h.raw_send("key k tap")
         time.sleep(0.2)
         if ui_bounds()["active_tab"] != "slots":
@@ -625,27 +782,37 @@ def test_157_slots_ui_management_and_screenshots(h):
             h.raw_send(f"click-at {sx} {sy}")
             time.sleep(0.2)
 
-        sel_x, sel_y = ui_pt("slot.select.default")
-        h.raw_send(f"click-at {sel_x} {sel_y}")
+        rnx, rny = ui_pt("branch.rename.speedrun_2")
+        h.raw_send(f"click-at {rnx} {rny}")
+        h.wait(2)
+        assert ui_bounds().get("renaming_branch") == "speedrun_2", ui_bounds()
+        cx, cy = ui_pt("slot.input_clear")
+        h.raw_send(f"click-at {cx} {cy}")
+        h.wait(1)
+        h.raw_send("type speedrun_2_ren")
+        h.wait(2)
+        apx, apy = ui_pt("branch.rename_apply")
+        h.raw_send(f"click-at {apx} {apy}")
         h.wait(3)
-        assert h.rreturn("status --json").get("current_slot") == "default"
+        ren_names = [b["name"] for b in ui_bounds().get("branches", [])]
+        assert "speedrun_2_ren" in ren_names and "speedrun_2" not in ren_names, ren_names
 
-        for target in ("speedrun_2", "speedrun_1"):
-            dx, dy = ui_pt(f"slot.delete.{target}")
+        for target in ("speedrun_2_ren", "speedrun_1"):
+            dx, dy = ui_pt(f"branch.delete.{target}")
             h.raw_send(f"click-at {dx} {dy}")
             time.sleep(0.15)
-            # First click arms confirmation; slot still exists.
-            assert any(s["name"] == target for s in ui_bounds().get("slots", [])), (
+            # First click arms confirmation; branch still exists.
+            assert any(b["name"] == target for b in ui_bounds().get("branches", [])), (
                 f"Single click deleted {target} without confirmation!"
             )
-            dx2, dy2 = ui_pt(f"slot.delete.{target}")
+            dx2, dy2 = ui_pt(f"branch.delete.{target}")
             h.raw_send(f"click-at {dx2} {dy2}")
             h.wait(4)
-            assert not any(s["name"] == target for s in ui_bounds().get("slots", [])), (
+            assert not any(b["name"] == target for b in ui_bounds().get("branches", [])), (
                 f"{target} still present in UI after confirm delete"
             )
-            slot_dir = default_saves_dir(h.instance) / h.world / "rreturn" / "slots" / target
-            assert not slot_dir.exists(), f"{target} directory still exists on disk: {slot_dir}"
+            ref_file = default_saves_dir(h.instance) / h.world / "rreturn" / "refs" / "heads" / f"{target}.ref"
+            assert not ref_file.exists(), f"{target} ref file still exists on disk: {ref_file}"
 
         h.raw_send("key esc tap")
         time.sleep(0.15)
@@ -664,9 +831,10 @@ def test_157_slots_ui_management_and_screenshots(h):
                 h.raw_send(f"options-set lang {orig_lang}")
             except Exception:
                 pass
-        h.rreturn("slot select default")
-        h.rreturn("slot delete speedrun_1")
-        h.rreturn("slot delete speedrun_2")
+        h.rreturn("branch switch main")
+        h.rreturn("branch delete speedrun_1")
+        h.rreturn("branch delete speedrun_2")
+        h.rreturn("branch delete speedrun_2_ren")
         h.command("clear @s")
         h.command("fill 8 69 8 12 73 12 minecraft:air")
         h.wait(2)

@@ -4,14 +4,28 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 DEFAULT_SOCKET = Path(os.environ.get("HORIZON_CONTROL", f"/run/user/{os.getuid()}/horizon-control.sock"))
-DEFAULT_INSTANCE = os.environ.get("HORIZON_INSTANCE")
+DEFAULT_INSTANCE = os.environ.get("HORIZON_INSTANCE") or "rreturn"
 LAUNCHER_BIN = shutil.which("horizon-launcher") or "/usr/lib/horizon-launcher/horizon-launcher"
 DEFAULT_CONNECT_TIMEOUT = int(os.environ.get("HORIZON_CONNECT_TIMEOUT", "45"))
 DEFAULT_READY_TIMEOUT = int(os.environ.get("HORIZON_READY_TIMEOUT", "60"))
+
+_THREAD_LOCAL = threading.local()
+_UNSET = object()
+
+
+def get_thread_game_dir():
+    return getattr(_THREAD_LOCAL, "game_dir", None)
+
+
+def set_thread_game_dir(path):
+    prev = getattr(_THREAD_LOCAL, "game_dir", None)
+    _THREAD_LOCAL.game_dir = Path(path) if path is not None else None
+    return prev
 
 
 def _tail_log(log_path, max_lines=40):
@@ -27,27 +41,20 @@ def _tail_log(log_path, max_lines=40):
 
 
 def default_saves_dir(instance=DEFAULT_INSTANCE):
+    thread_gd = get_thread_game_dir()
+    if thread_gd is not None:
+        return Path(thread_gd) / "saves"
+    game_dir = os.environ.get("HORIZON_GAME_DIR")
+    if game_dir:
+        return Path(game_dir) / "saves"
     horizon_home = os.environ.get("HORIZON_HOME")
     if horizon_home:
         return Path(horizon_home) / "saves"
     data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
-    if not instance:
-        try:
-            out = subprocess.check_output(
-                [LAUNCHER_BIN, "--json", "instance", "list"],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=5,
-            )
-            for item in json.loads(out):
-                if item.get("selected") and item.get("home"):
-                    return Path(item["home"]) / "saves"
-        except Exception:
-            pass
+    eff_instance = instance or DEFAULT_INSTANCE
+    if eff_instance == "horizon":
         return data_home / "horizon" / "saves"
-    if instance == "horizon":
-        return data_home / "horizon" / "saves"
-    return data_home / "horizon" / "instances" / instance / "saves"
+    return data_home / "horizon" / "instances" / eff_instance / "saves"
 
 
 def make_isolated_socket(prefix="rreturn_iso"):
@@ -75,33 +82,27 @@ def cleanup_stale_sockets(prefix="rreturn_"):
 
 
 def purge_test_worlds_on_disk(instance=DEFAULT_INSTANCE):
-    data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
-    saves_dirs = [
-        default_saves_dir(instance),
-        data_home / "horizon" / "saves",
-    ]
-    inst_root = data_home / "horizon" / "instances"
-    if inst_root.is_dir():
-        for d in inst_root.iterdir():
-            if d.is_dir():
-                saves_dirs.append(d / "saves")
-    for s_dir in saves_dirs:
-        if not s_dir.is_dir():
-            continue
-        for entry in s_dir.iterdir():
-            if entry.is_dir() and (
-                entry.name.startswith("rreturn_e2e_") or entry.name.startswith("rreturn_bench_")
-            ):
-                shutil.rmtree(entry, ignore_errors=True)
+    s_dir = default_saves_dir(instance)
+    if not s_dir.is_dir():
+        return
+    for entry in s_dir.iterdir():
+        if entry.is_dir() and (
+            entry.name.startswith("rreturn_e2e_") or entry.name.startswith("rreturn_bench_")
+        ):
+            shutil.rmtree(entry, ignore_errors=True)
 
 
 class RReturnHarness:
+    cleanup_stale_sockets = staticmethod(cleanup_stale_sockets)
+
     def __init__(
         self,
         socket_path=None,
-        instance=DEFAULT_INSTANCE,
+        instance=None,
         world=None,
         attach_live=False,
+        game_dir=None,
+        isolate_dir=True,
     ):
         if socket_path is None:
             self.socket_path = DEFAULT_SOCKET if attach_live else make_isolated_socket()
@@ -109,7 +110,23 @@ class RReturnHarness:
         else:
             self.socket_path = Path(socket_path)
             self._owns_socket = self.socket_path != DEFAULT_SOCKET
-        self.instance = instance
+        self.instance = instance or DEFAULT_INSTANCE
+        self.game_dir = None
+        self._owns_game_dir = False
+        self._prev_thread_game_dir = _UNSET
+        if not attach_live and self.socket_path != DEFAULT_SOCKET:
+            if game_dir is not None:
+                self.game_dir = Path(game_dir)
+            elif get_thread_game_dir() is not None:
+                self.game_dir = get_thread_game_dir()
+            elif os.environ.get("HORIZON_GAME_DIR"):
+                self.game_dir = Path(os.environ["HORIZON_GAME_DIR"])
+            elif os.environ.get("HORIZON_CLIENT_BIN"):
+                self.game_dir = None
+            elif isolate_dir:
+                self.game_dir = Path(tempfile.mkdtemp(prefix="rreturn_e2e_gd_"))
+                self._owns_game_dir = True
+                self._prev_thread_game_dir = set_thread_game_dir(self.game_dir)
         if world is None:
             world = f"rreturn_e2e_{int(time.time())}_{os.getpid()}"
         self.world = world
@@ -170,6 +187,7 @@ class RReturnHarness:
                     socket_path=self.socket_path,
                     player_dir=self.player_dir,
                     log_path=self.log_path,
+                    game_dir=self.game_dir,
                 )
                 launched = True
             time.sleep(0.4)
@@ -184,11 +202,41 @@ class RReturnHarness:
             scr = st.get("screen")
             if scr == "title":
                 return True
+            if scr not in ("paused", "playing", None):
+                try:
+                    self.raw_send("key esc tap")
+                    time.sleep(0.15)
+                    st = self.state()
+                    scr = st.get("screen")
+                except Exception:
+                    pass
             if scr != "paused":
                 self.raw_send("pause")
                 time.sleep(0.2)
-            self.raw_send("click save-and-quit-to-title")
-            self.raw_send(f"wait-for screen title --timeout {int(timeout)}")
+            clicked = False
+            for slug in ("save-and-quit-to-title", "сохранить-и-выйти", "disconnect"):
+                res = self.raw_send(f"click {slug}")
+                if isinstance(res, dict) and not res.get("error"):
+                    clicked = True
+                    break
+            if not clicked:
+                scr_info = self.screen()
+                btns = [
+                    b
+                    for b in (scr_info.get("buttons") or [])
+                    if b.get("enabled", True) and float(b.get("w", 0.0)) >= 150.0
+                ]
+                if btns:
+                    target = max(btns, key=lambda b: float(b.get("y", 0.0)))
+                    cx = int(round(float(target["x"]) + float(target["w"]) * 0.5))
+                    cy = int(round(float(target["y"]) + float(target["h"]) * 0.5))
+                    res = self.raw_send(f"click-at {cx} {cy}")
+                    clicked = not (isinstance(res, dict) and res.get("error"))
+            if not clicked:
+                return False
+            wait_res = self.raw_send(f"wait-for screen title --timeout {int(timeout)}")
+            if isinstance(wait_res, dict) and wait_res.get("error"):
+                return False
             return True
         except Exception:
             return False
@@ -197,7 +245,8 @@ class RReturnHarness:
         eff_timeout = max(timeout, DEFAULT_READY_TIMEOUT)
         self.world = world_name
         self.created_worlds.add(world_name)
-        self.exit_to_title(timeout=30)
+        if not self.exit_to_title(timeout=max(30, min(eff_timeout, 45))):
+            raise RuntimeError(f"Failed to exit current world to title before opening '{world_name}'")
         cmd = f"open {world_name} {int(seed)}"
         if mode and mode != "survival":
             cmd += f" {mode}"
@@ -274,6 +323,27 @@ class RReturnHarness:
         if self.player_dir is not None and self.player_dir.exists():
             shutil.rmtree(self.player_dir, ignore_errors=True)
             self.player_dir = None
+        if self._prev_thread_game_dir is not _UNSET:
+            set_thread_game_dir(self._prev_thread_game_dir)
+            self._prev_thread_game_dir = _UNSET
+        if self._owns_game_dir and self.game_dir is not None and not keep_worlds:
+            if self.game_dir.exists():
+                shutil.rmtree(self.game_dir, ignore_errors=True)
+            self.game_dir = None
+
+    def restart_instance(self, world_name=None, keep_worlds=False, timeout=90):
+        was_owned_gd = self._owns_game_dir
+        target_world = world_name or self.world
+        self.stop_instance(keep_worlds=keep_worlds)
+        if was_owned_gd and self.game_dir is None:
+            self.game_dir = Path(tempfile.mkdtemp(prefix="rreturn_e2e_gd_"))
+            self._prev_thread_game_dir = set_thread_game_dir(self.game_dir)
+        self.world = target_world
+        self.created_worlds = {self.world}
+        self.launched_new_process = False
+        self.connect(timeout=max(60, int(timeout)))
+        self.wait_ready(timeout=max(60, int(timeout)))
+        return self.world
 
     def raw_send(self, line):
         if not self.sock:
@@ -456,25 +526,37 @@ class RReturnHarness:
 
 
 def launch_game(
-    instance=DEFAULT_INSTANCE,
+    instance=None,
     world="rreturn_e2e_world",
     offscreen=True,
     socket_path=None,
     player_dir=None,
     audio=False,
     log_path=None,
+    game_dir=None,
 ):
+    eff_instance = instance or DEFAULT_INSTANCE
+    eff_game_dir = (
+        Path(game_dir)
+        if game_dir is not None
+        else (
+            get_thread_game_dir()
+            or (Path(os.environ["HORIZON_GAME_DIR"]) if os.environ.get("HORIZON_GAME_DIR") else None)
+        )
+    )
     client_bin = os.environ.get("HORIZON_CLIENT_BIN")
     resources_dir = os.environ.get("HORIZON_RESOURCES")
     if client_bin and resources_dir:
-        horizon_home = os.environ.get("HORIZON_HOME") or str(default_saves_dir(instance).parent)
-        game_dir = os.environ.get("HORIZON_GAME_DIR") or horizon_home
+        horizon_home = os.environ.get("HORIZON_HOME") or str(default_saves_dir(eff_instance).parent)
+        resolved_gd = os.environ.get("HORIZON_GAME_DIR") or (
+            str(eff_game_dir) if eff_game_dir is not None else horizon_home
+        )
         cmd = [
             client_bin,
             "--resources",
             resources_dir,
             "--game-dir",
-            game_dir,
+            resolved_gd,
             "--home",
             horizon_home,
             "--world",
@@ -492,9 +574,9 @@ def launch_game(
         cmd = [
             LAUNCHER_BIN,
             "play",
+            "--instance",
+            eff_instance,
         ]
-        if instance:
-            cmd += ["--instance", instance]
         version = os.environ.get("HORIZON_VERSION")
         if version:
             cmd += ["--version", version]
@@ -504,6 +586,18 @@ def launch_game(
         ]
         if offscreen:
             cmd += ["--arg", "--offscreen"]
+        if eff_game_dir is not None:
+            eff_game_dir.mkdir(parents=True, exist_ok=True)
+            cmd += [
+                "--arg",
+                "--game-dir",
+                "--arg",
+                str(eff_game_dir),
+                "--arg",
+                "--home",
+                "--arg",
+                str(eff_game_dir),
+            ]
         if socket_path is not None:
             cmd += ["--arg", "--control-socket", "--arg", str(socket_path)]
         else:

@@ -38,6 +38,7 @@ horizon-launcher native-build --trust-native-code
 | `/rreturn f3 [on\|off]` | Toggle F3+B mob hitbox color comparison against the previous loop |
 | `/rreturn status` / `/rreturn json` / `/rreturn metrics` | Status and threat metrics (text or JSON) |
 | `/rreturn bench` | Show timing breakdown of the last rollback |
+| `/rreturn api <status\|plan\|rule\|...>` | Programmatic & CLI mod control ([API docs](docs/api/README.md)) |
 
 ```sh
 python3 tools/build/pr_ready.py --quick

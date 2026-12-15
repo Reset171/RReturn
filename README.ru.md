@@ -38,6 +38,7 @@ horizon-launcher native-build --trust-native-code
 | `/rreturn f3 [on\|off]`                                   | Подсветка хитбоксов мобов (F3+B) относительно прошлой петли       |
 | `/rreturn status` / `/rreturn json` / `/rreturn metrics`  | Статус и метрики угрозы (текст или JSON)                          |
 | `/rreturn bench`                                          | Пофазная сводка времени последнего отката                         |
+| `/rreturn api <status\|plan\|rule\|...>`                  | Программное и CLI-управление модами ([документация API](docs/api/README.md)) |
 
 ```sh
 python3 tools/build/pr_ready.py --quick

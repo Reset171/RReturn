@@ -434,6 +434,38 @@ fn is_region_rel_path(rel: &str) -> bool {
         && matches!(parts[3], "region" | "entities" | "poi")
 }
 
+fn seed_stage_region_file(
+    world_root: &Path,
+    stage_dir: &Path,
+    dim_root: &Path,
+    folder: &str,
+    rx: i32,
+    rz: i32,
+    blobs: &BTreeMap<String, String>,
+) {
+    let Ok(dim_rel) = dim_root.strip_prefix(stage_dir) else {
+        return;
+    };
+    let rel = format!(
+        "{}/{}/r.{}.{}.mca",
+        dim_rel.to_string_lossy().replace('\\', "/"),
+        folder,
+        rx,
+        rz
+    );
+    let Some(sha) = blobs.get(&rel) else {
+        return;
+    };
+    let dst = dim_root.join(folder).join(format!("r.{}.{}.mca", rx, rz));
+    if dst.exists() {
+        return;
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::copy(rr_vcs::object_path(world_root, sha), dst);
+}
+
 fn worker_process_persist_commit(
     mut job: DiskCommitPersistJob,
     stat_cache: &mut HashMap<String, (u64, i128, String)>,
@@ -470,6 +502,21 @@ fn worker_process_persist_commit(
             }
             let dim_root = dimension_dir(&stage_dir, dim.id());
             let _ = fs::create_dir_all(&dim_root);
+            let mut regions: HashSet<(i32, i32)> = HashSet::new();
+            for &((cx, cz), _) in &ents {
+                regions.insert((cx.div_euclid(32), cz.div_euclid(32)));
+            }
+            for (rx, rz) in regions {
+                seed_stage_region_file(
+                    &job.world_root,
+                    &stage_dir,
+                    &dim_root,
+                    "entities",
+                    rx,
+                    rz,
+                    &blobs,
+                );
+            }
             let sd = SaveDir::new(dim_root, shape);
             let _ = sd.save_entities(ents);
         }
@@ -480,6 +527,30 @@ fn worker_process_persist_commit(
             }
             let dim_root = dimension_dir(&stage_dir, dim.id());
             let _ = fs::create_dir_all(&dim_root);
+            let mut regions: HashSet<(i32, i32)> = HashSet::new();
+            for c in &chunks {
+                regions.insert((c.x.div_euclid(32), c.z.div_euclid(32)));
+            }
+            for (rx, rz) in regions {
+                seed_stage_region_file(
+                    &job.world_root,
+                    &stage_dir,
+                    &dim_root,
+                    "region",
+                    rx,
+                    rz,
+                    &blobs,
+                );
+                seed_stage_region_file(
+                    &job.world_root,
+                    &stage_dir,
+                    &dim_root,
+                    "poi",
+                    rx,
+                    rz,
+                    &blobs,
+                );
+            }
             let sd = SaveDir::new(dim_root, shape);
             if let Some(tables) = &job.save_tables {
                 let _ = sd.tables.set(Arc::clone(tables));

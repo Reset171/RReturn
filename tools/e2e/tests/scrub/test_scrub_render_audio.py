@@ -166,10 +166,14 @@ def test_147_scrub_streaming_audio_tape(h):
     """Verify streaming tape-scrub audio captures volume/pitch, streams reverse & forward PCM, and silences immediately on pause."""
     _setup_scrub(h)
     try:
+        h.command("gamerule spawn_mobs false")
         h.command("fill -2 64 -2 2 64 2 minecraft:stone")
         h.command("fill -2 65 -2 2 69 2 minecraft:air")
         h.command("tp @s 0.5 65.0 0.5 0 0")
+        h.command("kill @e[type=!player]")
         h.wait(6)
+        h.rreturn("scrub clear")
+        h.wait(2)
 
         # Trigger a loud, sustained positional sound with explicit non-default volume & pitch.
         h.command("stopsound @s")
@@ -228,6 +232,7 @@ def test_147_scrub_streaming_audio_tape(h):
             h.rreturn("scrub cancel")
         except Exception:
             pass
+        h.command("gamerule spawn_mobs true")
         h.rreturn("scrub off")
         h.wait(2)
 

@@ -65,7 +65,7 @@ def test_35_item_frame_duplication_safety(h):
         "summon minecraft:item_frame 1520 65 1521 {Facing:2b,Tags:['frame_hero'],Item:{id:'minecraft:diamond_sword',count:1}}"
     )
     h.command(
-        "summon minecraft:armor_stand 1521.5 65 1520.5 {Tags:['stand_hero'],ArmorItems:[{},{},{},{id:'minecraft:diamond_helmet',count:1}]}"
+        'summon minecraft:armor_stand 1521.5 65 1520.5 {Tags:["stand_hero"],equipment:{head:{id:"minecraft:diamond_helmet",count:1}}}'
     )
     h.wait(3)
 
@@ -84,7 +84,7 @@ def test_35_item_frame_duplication_safety(h):
     assert not h.has_entity("@e[tag=duped_drop]"), "Dropped item from broken frame leaked into past (duplication!)"
     frame_item = h.data_get_entity("@e[tag=frame_hero,limit=1]", "Item")
     assert "diamond_sword" in frame_item, f"ItemFrame sword was not restored: {frame_item}"
-    stand_armor = h.data_get_entity("@e[tag=stand_hero,limit=1]", "ArmorItems")
+    stand_armor = h.data_get_entity("@e[tag=stand_hero,limit=1]", "equipment")
     assert "diamond_helmet" in stand_armor, f"ArmorStand helmet was not restored: {stand_armor}"
     h.command("kill @e[tag=frame_hero]")
     h.command("kill @e[tag=stand_hero]")

@@ -316,6 +316,28 @@ impl mod_api::Hooks for Mod {
     ) -> mod_api::Flow {
         mod_api::Flow::Continue
     }
+
+    fn screen_key_pressed_pre(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        _: &mut mod_api::ScreenKeyPressedPreEvent<'_>,
+    ) -> mod_api::Flow {
+        mod_api::Flow::Continue
+    }
+
+    fn key_mapping_pre(
+        &self,
+        _: &mut dyn mod_api::ClientHost,
+        _: &mut mod_api::KeyMappingPreEvent,
+    ) -> mod_api::Flow {
+        mod_api::Flow::Continue
+    }
+
+    fn client_chunk_unload(
+        &self,
+        _: &mut dyn mod_api::ClientHost,
+        _: &mut mod_api::ClientChunkUnloadEvent<'_>,
+    ) {}
 }
 """
             files["src/lib.rs"] = lib_text.encode("utf-8")

@@ -52,6 +52,7 @@ pub fn preopen_client_ui_on_server(
     } else {
         None
     };
+    queue_owner_rollback_fence_on_server(srv);
     (ui_arc, srv_game_mode)
 }
 
@@ -112,13 +113,23 @@ fn restore_client_ui_on_rollback_inner(
         if let Some(r) = game.remote.as_mut() {
             r.rreturn_set_use_target(remote_target);
         }
+        let fence = take_owner_rollback_fence();
         let t_poll = std::time::Instant::now();
-        let _ = game.poll_remote();
+        if fence.is_some() && game.remote.is_some() {
+            game.rreturn_drain_remote_until_fence(fence, false);
+        } else {
+            let _ = game.poll_remote();
+        }
         poll_remote_ns = t_poll.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         srv_game_mode = pre_gm;
     } else {
+        let fence = take_owner_rollback_fence();
         let t_poll1 = std::time::Instant::now();
-        let _ = game.poll_remote();
+        if fence.is_some() && game.remote.is_some() {
+            game.rreturn_drain_remote_until_fence(fence, false);
+        } else {
+            let _ = game.poll_remote();
+        }
         poll_remote_ns =
             poll_remote_ns.saturating_add(t_poll1.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         if let Some(server) = &game.integrated
@@ -133,13 +144,21 @@ fn restore_client_ui_on_rollback_inner(
                 r.rreturn_set_use_target(remote_target);
             }
             let ui_srv = ui.clone();
-            srv_game_mode = server
+            let (gm_opt, reopen_fence) = server
                 .call(move |srv| {
-                    reopen_guest_container_on_server_opts(srv, &ui_srv, restore_items, false)
+                    let gm = reopen_guest_container_on_server_opts(srv, &ui_srv, restore_items, false);
+                    let n = next_remote_fence_nonce();
+                    let fenced = send_owner_remote_fence(srv, n);
+                    (gm, fenced.then_some(n))
                 })
-                .flatten();
+                .unwrap_or((None, None));
+            srv_game_mode = gm_opt;
             let t_poll2 = std::time::Instant::now();
-            let _ = game.poll_remote();
+            if reopen_fence.is_some() && game.remote.is_some() {
+                game.rreturn_drain_remote_until_fence(reopen_fence, false);
+            } else {
+                let _ = game.poll_remote();
+            }
             poll_remote_ns = poll_remote_ns
                 .saturating_add(t_poll2.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         }

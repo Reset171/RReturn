@@ -217,6 +217,23 @@ pub fn should_suppress_mode_inventory_reset() -> bool {
     UI_MODE_GUARD_TICKS.load(Ordering::Acquire) > 0 || is_scrubbing()
 }
 
+static PENDING_OWNER_ROLLBACK_FENCE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+pub fn queue_owner_rollback_fence_on_server(srv: &Game<'_>) {
+    let nonce = next_remote_fence_nonce();
+    if send_owner_remote_fence(srv, nonce) {
+        PENDING_OWNER_ROLLBACK_FENCE.store(nonce, Ordering::Release);
+    } else {
+        PENDING_OWNER_ROLLBACK_FENCE.store(0, Ordering::Release);
+    }
+}
+
+pub fn take_owner_rollback_fence() -> Option<u64> {
+    let nonce = PENDING_OWNER_ROLLBACK_FENCE.swap(0, Ordering::AcqRel);
+    (nonce != 0).then_some(nonce)
+}
+
 pub fn close_client_container_local(game: &mut Game<'_>) {
     game.pad_clear_focus();
     game.mod_browser_closed();

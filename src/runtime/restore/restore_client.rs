@@ -52,6 +52,7 @@ pub fn apply_client_rollback_with_ui_preopened(
                 if let Some(ui_snap) = load_client_ui_slot(&ui_root, slot) {
                     restore_client_ui_on_rollback_timed(game, &ui_snap, &policy)
                 } else {
+                    let _ = take_owner_rollback_fence();
                     (0, 0)
                 }
             }
@@ -62,6 +63,8 @@ pub fn apply_client_rollback_with_ui_preopened(
             b.total_ns = t_total.elapsed().as_nanos().min(u64::MAX as u128) as u64;
             b.total_ms = b.total_ns as f64 / 1_000_000.0;
         }
+    } else {
+        let _ = take_owner_rollback_fence();
     }
     if let Some(b) = cli_bench {
         with_state_mut(|st| st.last_client_rollback_benchmark = Some(b));

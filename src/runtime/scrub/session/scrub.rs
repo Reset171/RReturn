@@ -54,12 +54,12 @@ use std::time::Instant;
 use super::scrub_anchor::*;
 use super::scrub_playback::*;
 
-fn next_remote_fence_nonce() -> u64 {
+pub fn next_remote_fence_nonce() -> u64 {
     static FENCE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     FENCE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-fn send_owner_remote_fence(srv: &Game<'_>, nonce: u64) -> bool {
+pub fn send_owner_remote_fence(srv: &Game<'_>, nonce: u64) -> bool {
     let Some(host) = srv.lan.as_ref() else {
         return false;
     };

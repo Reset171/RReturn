@@ -177,7 +177,7 @@ pub fn apply_chat_history_from_snapshot(
         let j = cell.borrow();
         let matches_state = j.entries == ui.chat_log
             && j.last_received == game.ui.chat.received
-            && game.ui.chat.recent == ui.chat_sent_recent
+            && game.ui.chat.recent.iter().eq(ui.chat_sent_recent.iter())
             && j.last_applied
                 .as_ref()
                 .is_some_and(|(l, r)| l == &ui.chat_log && r == &ui.chat_sent_recent);
@@ -216,7 +216,7 @@ pub fn apply_chat_history_from_snapshot(
         );
     }
     game.ui.chat.log = prev_log;
-    game.ui.chat.recent = ui.chat_sent_recent.clone();
+    game.ui.chat.recent = ui.chat_sent_recent.iter().cloned().collect();
     game.rreturn_set_remote_chat_lines(&plain_lines);
 
     let received = game.ui.chat.received;

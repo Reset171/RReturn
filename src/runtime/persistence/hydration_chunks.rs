@@ -55,7 +55,7 @@ pub fn decode_chunk_ticks_bin(entries: &[DiskChunkTicksEntry]) -> HashMap<(i32, 
 
 pub struct HydratedChunksResult {
     pub chunks: FxHashMap<(i32, i32), Arc<Chunk>>,
-    pub block_entities: HashMap<(i32, i32, i32), BlockEntity>,
+    pub block_entities: FxHashMap<(i32, i32, i32), BlockEntity>,
     pub be_ticker_order: Vec<(i32, i32, i32)>,
     pub be_asleep: Vec<(i32, i32, i32)>,
     pub block_names: FxHashMap<(i32, i32, i32), Tag>,
@@ -68,12 +68,12 @@ pub struct HydratedChunksResult {
     pub lid_openers: HashMap<(i32, i32, i32), i32>,
     pub lectern_pulses: Vec<((i32, i32, i32), i32)>,
     pub gateway_anims: Vec<([i32; 3], horizon_client::block_entity_anim::EndGateway)>,
-    pub comparator_outputs: HashMap<BlockPos, i32>,
+    pub comparator_outputs: FxHashMap<BlockPos, i32>,
     pub torch_toggles: Vec<(BlockPos, i64)>,
     pub moving_pistons: Vec<(BlockPos, MovingPiston)>,
     pub piston_pushes: Vec<(BlockPos, MovingPiston, f32)>,
     pub block_events: VecDeque<BlockEventData>,
-    pub hoppers: HashMap<(i32, i32, i32), super::super::machines::HopperState>,
+    pub hoppers: FxHashMap<(i32, i32, i32), super::super::machines::HopperState>,
     pub end_clock: i64,
     pub level_rng: Option<u64>,
     pub level_rng_gaussian: Option<f64>,
@@ -94,7 +94,7 @@ pub fn hydrate_chunks_from_disk(
     let mut disk_level_rng_gaussian: Option<f64> = None;
     let mut disk_random_tick_value: Option<i32> = None;
     let mut disk_end_clock: i64 = 0;
-    let mut disk_comparator_outputs = HashMap::new();
+    let mut disk_comparator_outputs = FxHashMap::default();
     let mut disk_torch_toggles = Vec::new();
     let mut disk_moving_pistons = Vec::new();
     let mut disk_piston_pushes = Vec::new();
@@ -104,8 +104,8 @@ pub fn hydrate_chunks_from_disk(
     let mut disk_lectern_pulses: Vec<((i32, i32, i32), i32)> = Vec::new();
     let mut disk_gateway_anims: Vec<([i32; 3], horizon_client::block_entity_anim::EndGateway)> =
         Vec::new();
-    let mut disk_hoppers: HashMap<(i32, i32, i32), super::super::machines::HopperState> =
-        HashMap::new();
+    let mut disk_hoppers: FxHashMap<(i32, i32, i32), super::super::machines::HopperState> =
+        FxHashMap::default();
     let mut has_disk_block_ticks = false;
     let mut disk_block_ticks: HashMap<(i32, i32), ChunkTicks> = HashMap::new();
     let mut has_disk_fluid_ticks = false;
@@ -229,7 +229,7 @@ pub fn hydrate_chunks_from_disk(
     candidate_chunks.sort_unstable();
 
     let mut chunks = FxHashMap::default();
-    let mut block_entities = HashMap::new();
+    let mut block_entities = FxHashMap::default();
     let mut block_names: FxHashMap<(i32, i32, i32), Tag> = FxHashMap::default();
     let mut be_attachments = Vec::new();
     let mut inhabited = FxHashMap::default();

@@ -1,4 +1,4 @@
-use super::super::{Dim, Game, chat::WorldClock, functions::Scheduled};
+use super::super::{Dim, Game, chat::WorldClock};
 use super::disk_schema::*;
 use super::fangs_ext::rreturn_build_fangs;
 use super::hydration_chunks::decode_chunk_ticks_bin;
@@ -337,6 +337,7 @@ pub fn disk_to_cow_guest(d: &DiskCowGuest) -> CowGuestRecord {
         recipe_book: Arc::new(recipe_book),
         advancements: Arc::new(Progress {
             criteria: m.advancements.clone(),
+            memo: None,
         }),
         stats: Arc::new(d.stats.clone()),
         seen_credits: m.seen_credits,
@@ -457,6 +458,7 @@ pub fn server_tick_to_disk(
                     warmup: fg.warmup,
                     life: fg.life,
                     owner: fg.owner,
+                    owner_uuid: fg.owner_uuid,
                     started: fg.started,
                     velocity: fg.velocity.map(|vel| [vel.x, vel.y, vel.z]),
                 })

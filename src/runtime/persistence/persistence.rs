@@ -103,7 +103,7 @@ pub fn build_disk_core_meta(
             .collect();
         guests.push(DiskGuestMeta {
             uuid: g.uuid,
-            dimension: g.dimension.clone(),
+            dimension: g.dimension.as_str().to_owned(),
             position: g.position,
             velocity: [g.velocity.x, g.velocity.y, g.velocity.z],
             yaw: g.yaw,

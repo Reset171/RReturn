@@ -1,4 +1,4 @@
-use super::super::{Dim, Game, combat::PlayerCredit, functions::Scheduled};
+use super::super::{Dim, Game, combat::PlayerCredit};
 use super::disk_schema::*;
 use super::fangs_ext::rreturn_build_fangs;
 use super::hydration_chunks::decode_chunk_ticks_bin;
@@ -157,6 +157,7 @@ pub fn disk_to_cow_level(
                         fg.warmup,
                         fg.life,
                         fg.owner,
+                        fg.owner_uuid,
                         fg.started,
                         fg.velocity,
                     )

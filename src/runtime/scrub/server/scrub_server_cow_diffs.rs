@@ -202,7 +202,7 @@ pub fn diff_mobs_cow(
 pub fn diff_block_entities_native_cow(
     game: &Game<'_>,
     world: &horizon_client::world::World,
-    hoppers: &HashMap<(i32, i32, i32), super::super::machines::HopperState>,
+    hoppers: &FxHashMap<(i32, i32, i32), super::super::machines::HopperState>,
     lid_openers: &HashMap<(i32, i32, i32), i32>,
     chunk_changes: &[((i32, i32), Option<Arc<Chunk>>)],
     player_chunks: &[(i32, i32)],

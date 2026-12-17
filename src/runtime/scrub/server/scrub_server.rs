@@ -621,7 +621,7 @@ impl ServerScrubJournal {
         let scheduled_events = if game.fns.schedule.is_empty() {
             empty_scheduled()
         } else {
-            Arc::new(game.fns.schedule.clone())
+            Arc::new(capture_timer_queue(&game.fns.schedule))
         };
 
         let record = ServerTickRecord {

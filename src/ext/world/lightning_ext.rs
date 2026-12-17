@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoltVisualSnapshot {
     pub id: u32,
+    pub uuid: Option<[i32; 4]>,
     pub at: [f64; 3],
     pub life: i32,
     pub flashes: i32,
@@ -22,6 +23,7 @@ impl LightningExt for Game<'_> {
             .iter()
             .map(|b| BoltVisualSnapshot {
                 id: b.id,
+                uuid: b.uuid,
                 at: b.at,
                 life: b.life,
                 flashes: b.flashes,
@@ -37,6 +39,7 @@ impl LightningExt for Game<'_> {
         for b in bolts {
             self.bolts.push(Bolt {
                 id: b.id,
+                uuid: b.uuid,
                 at: b.at,
                 life: b.life,
                 flashes: b.flashes,

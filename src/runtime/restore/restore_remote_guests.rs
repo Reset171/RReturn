@@ -298,7 +298,7 @@ pub fn restore_lan_guests_on_rollback(
                         g.first_good = ov_pos;
                     } else if p_policy.player_position {
                         if dim_allow {
-                            g.dimension = gs.dimension.clone();
+                            g.dimension = horizon_core::LevelName::from(gs.dimension.as_str());
                         }
                         g.position = gs.position;
                         g.previous_position = gs.position;
@@ -308,7 +308,7 @@ pub fn restore_lan_guests_on_rollback(
                         g.head_yaw = gs.head_yaw;
                         g.on_ground = gs.on_ground;
                     } else if dim_allow && g.dimension != gs.dimension {
-                        g.dimension = gs.dimension.clone();
+                        g.dimension = horizon_core::LevelName::from(gs.dimension.as_str());
                     }
                     if p_policy.player_abilities {
                         g.game_mode = gs.game_mode;
@@ -615,6 +615,7 @@ pub fn restore_lan_guests_on_rollback(
                         ticks_frozen: body_frozen,
                         invulnerable: false,
                         invulnerable_time: 0,
+                        impulse: Default::default(),
                     });
                     if let Some(values) = synced_attrs
                         && !values.is_empty()

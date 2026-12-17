@@ -201,11 +201,35 @@ pub struct RocketSnapshot {
     pub attached_to: Option<u32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scheduled {
+    pub id: String,
+    pub time: i64,
+    pub seq: u64,
+}
+
+pub fn capture_timer_queue(tq: &super::super::functions::TimerQueue) -> Vec<Scheduled> {
+    tq.iter()
+        .map(|(id, time, seq)| Scheduled {
+            id: id.to_owned(),
+            time,
+            seq,
+        })
+        .collect()
+}
+
+pub fn restore_timer_queue(tq: &mut super::super::functions::TimerQueue, items: &[Scheduled]) {
+    *tq = Default::default();
+    for item in items {
+        tq.schedule(&item.id, item.time);
+    }
+}
+
 #[derive(Clone)]
 pub struct LevelSnapshot {
     pub chunks: Arc<FxHashMap<(i32, i32), Arc<Chunk>>>,
     pub chunks_touch_cursor: Option<(u64, u64)>,
-    pub block_entities: Arc<HashMap<(i32, i32, i32), BlockEntity>>,
+    pub block_entities: Arc<FxHashMap<(i32, i32, i32), BlockEntity>>,
     pub block_entity_ticker_order: Vec<(i32, i32, i32)>,
     pub block_entity_asleep: Vec<(i32, i32, i32)>,
     pub block_names: Arc<FxHashMap<(i32, i32, i32), Tag>>,
@@ -226,12 +250,12 @@ pub struct LevelSnapshot {
     pub forced_chunks: HashSet<(i32, i32)>,
     pub chunk_ticks: Arc<HashMap<(i32, i32), (ChunkTicks, ChunkTicks)>>,
     pub random_tick_value: i32,
-    pub comparator_outputs: HashMap<BlockPos, i32>,
+    pub comparator_outputs: FxHashMap<BlockPos, i32>,
     pub torch_toggles: Vec<(BlockPos, i64)>,
     pub moving_pistons: Vec<(BlockPos, MovingPiston)>,
     pub piston_pushes: Vec<(BlockPos, MovingPiston, f32)>,
     pub block_events: VecDeque<BlockEventData>,
-    pub hoppers: HashMap<(i32, i32, i32), HopperState>,
+    pub hoppers: FxHashMap<(i32, i32, i32), HopperState>,
     pub mobs: Arc<JoinList<Mob>>,
     pub dropped: Arc<JoinList<ItemEntity>>,
     pub orbs: Arc<JoinList<ExperienceOrb>>,
@@ -317,7 +341,7 @@ pub struct TimelineSnapshot {
     pub entity_attachments: FxHashMap<u32, Attachments>,
     pub player_attachments: horizon_mod_runtime::attachments::ResidentAttachments,
     pub guest_attachments: HashMap<u128, Attachments>,
-    pub scheduled_events: Vec<super::super::functions::Scheduled>,
+    pub scheduled_events: Vec<Scheduled>,
     pub scoreboard: Arc<Scoreboard>,
     pub command_storage: Option<Arc<CommandStorage>>,
     pub stopwatches_elapsed: Option<BTreeMap<String, i64>>,
@@ -511,8 +535,8 @@ std::thread_local! {
         RefCell::new(HashMap::new());
     pub static RESTORE_COW_CACHE: RefCell<HashMap<Dim, RestoreDimCowCache>> =
         RefCell::new(HashMap::new());
-    static EMPTY_BES_ARC: Arc<HashMap<(i32, i32, i32), BlockEntity>> =
-        Arc::new(HashMap::new());
+    static EMPTY_BES_ARC: Arc<FxHashMap<(i32, i32, i32), BlockEntity>> =
+        Arc::new(FxHashMap::default());
     static EMPTY_BNAMES_ARC: Arc<FxHashMap<(i32, i32, i32), Tag>> =
         Arc::new(FxHashMap::default());
     static EMPTY_INHABITED_ARC: Arc<FxHashMap<(i32, i32), i64>> =
@@ -523,7 +547,7 @@ std::thread_local! {
         Arc::new(HashMap::new());
 }
 
-pub fn empty_bes_arc() -> Arc<HashMap<(i32, i32, i32), BlockEntity>> {
+pub fn empty_bes_arc() -> Arc<FxHashMap<(i32, i32, i32), BlockEntity>> {
     EMPTY_BES_ARC.with(Arc::clone)
 }
 

@@ -173,10 +173,10 @@ pub fn api_apply_selective_blocks(
 pub fn api_capture_live_be_state(
     game: &Game<'_>,
 ) -> (
-    HashMap<(i32, i32, i32), BlockEntity>,
+    FxHashMap<(i32, i32, i32), BlockEntity>,
     HashMap<(i32, i32, i32), Attachments>,
 ) {
-    let bes: HashMap<(i32, i32, i32), BlockEntity> = game
+    let bes: FxHashMap<(i32, i32, i32), BlockEntity> = game
         .world
         .block_entities
         .iter()
@@ -217,7 +217,7 @@ pub fn api_apply_selective_block_entities(
     game: &mut Game<'_>,
     dim_id: &str,
     snap: &LevelSnapshot,
-    live_bes: &HashMap<(i32, i32, i32), BlockEntity>,
+    live_bes: &FxHashMap<(i32, i32, i32), BlockEntity>,
     live_be_att: &HashMap<(i32, i32, i32), Attachments>,
     plan: &ApiExecutionPlan,
     is_scrub: bool,

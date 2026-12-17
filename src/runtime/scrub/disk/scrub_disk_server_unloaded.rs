@@ -198,6 +198,7 @@ pub fn entities_bundle_to_disk(game: &Game<'_>, e: &UnloadedChunkEntities) -> Di
                 warmup: fg.warmup,
                 life: fg.life,
                 owner: fg.owner,
+                owner_uuid: fg.owner_uuid,
                 started: fg.started,
                 velocity: fg.velocity.map(|v| [v.x, v.y, v.z]),
             })
@@ -386,6 +387,7 @@ pub fn disk_to_unloaded_entities(game: &Game<'_>, d: &DiskEntitiesBundle) -> Unl
                     fg.warmup,
                     fg.life,
                     fg.owner,
+                    fg.owner_uuid,
                     fg.started,
                     fg.velocity,
                 )

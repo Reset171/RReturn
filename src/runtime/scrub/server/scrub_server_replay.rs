@@ -310,7 +310,7 @@ impl ServerScrubJournal {
                 .into_iter()
                 .map(|(k, v)| (k, (*v).clone()))
                 .collect();
-            let block_entities: HashMap<(i32, i32, i32), BlockEntity> = reconstructed_bes
+            let block_entities: FxHashMap<(i32, i32, i32), BlockEntity> = reconstructed_bes
                 .remove(dim)
                 .unwrap_or_default()
                 .into_iter()

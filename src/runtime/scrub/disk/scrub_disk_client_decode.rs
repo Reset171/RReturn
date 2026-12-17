@@ -225,6 +225,7 @@ pub fn disk_to_client_frame(
                         fg.warmup,
                         fg.life,
                         fg.owner,
+                        fg.owner_uuid,
                         fg.started,
                         fg.velocity,
                     )

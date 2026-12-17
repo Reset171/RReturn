@@ -555,7 +555,7 @@ pub fn collect_online_players(game: &Game<'_>) -> Vec<OnlinePlayerInfo> {
         .map(|g| OnlinePlayerInfo {
             uuid: g.uuid,
             name: g.name.clone(),
-            dimension: g.dimension.clone(),
+            dimension: g.dimension.as_str().to_owned(),
             is_owner: owner_uuid == Some(g.uuid),
         })
         .collect();

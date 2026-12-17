@@ -320,6 +320,7 @@ pub fn client_frame_to_disk(
                     warmup: fg.warmup,
                     life: fg.life,
                     owner: fg.owner,
+                    owner_uuid: fg.owner_uuid,
                     started: fg.started,
                     velocity: fg.velocity.map(|vel| [vel.x, vel.y, vel.z]),
                 })

@@ -1,5 +1,5 @@
 use super::super::Game;
-use super::super::functions::Scheduled;
+use super::snapshots::{Scheduled, capture_timer_queue, restore_timer_queue};
 use super::api_eval::ApiExecutionPlan;
 use super::api_nbt_conv::{api_tag_to_horizon_compound, horizon_compound_to_api};
 use super::capture::restore_stopwatches_elapsed;
@@ -469,7 +469,7 @@ pub fn api_merge_attachments(
 }
 
 pub fn api_apply_selective_scheduled(
-    live: &mut Vec<Scheduled>,
+    live: &mut super::super::functions::TimerQueue,
     snap_sched: &[Scheduled],
     plan: &ApiExecutionPlan,
 ) -> bool {
@@ -478,12 +478,12 @@ pub fn api_apply_selective_scheduled(
     }
     if !plan.has_globals {
         if !live.is_empty() || !snap_sched.is_empty() {
-            *live = snap_sched.to_vec();
+            restore_timer_queue(live, snap_sched);
             return true;
         }
         return false;
     }
-    let prev = live.clone();
+    let prev = capture_timer_queue(live);
     let mut ids: Vec<String> = prev
         .iter()
         .chain(snap_sched.iter())
@@ -525,6 +525,6 @@ pub fn api_apply_selective_scheduled(
             out.push(item.clone());
         }
     }
-    *live = out;
+    restore_timer_queue(live, &out);
     true
 }

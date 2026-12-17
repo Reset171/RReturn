@@ -61,6 +61,7 @@ pub enum UiScreenKind {
     Win,
     Mod,
     Studio,
+    DemoIntro,
 }
 
 impl UiScreenKind {
@@ -90,6 +91,7 @@ impl UiScreenKind {
             Screen::Win => Self::Win,
             Screen::Mod => Self::Mod,
             Screen::Studio => Self::Studio,
+            Screen::DemoIntro => Self::DemoIntro,
         }
     }
 
@@ -119,6 +121,7 @@ impl UiScreenKind {
             Self::Win => "win",
             Self::Mod => "mod",
             Self::Studio => "studio",
+            Self::DemoIntro => "demo_intro",
         }
     }
 }

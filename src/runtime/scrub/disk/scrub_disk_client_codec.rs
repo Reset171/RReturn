@@ -263,6 +263,7 @@ pub fn visual_fx_to_disk(v: &ClientVisualFxSnapshot) -> DiskVisualFx {
         .iter()
         .map(|b| DiskBoltEntry {
             id: b.id,
+            uuid: b.uuid,
             at: b.at,
             life: b.life,
             flashes: b.flashes,
@@ -400,6 +401,7 @@ pub fn disk_to_visual_fx(d: &DiskVisualFx) -> ClientVisualFxSnapshot {
         .iter()
         .map(|b| BoltVisualSnapshot {
             id: b.id,
+            uuid: b.uuid,
             at: b.at,
             life: b.life,
             flashes: b.flashes,

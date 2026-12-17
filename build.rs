@@ -178,7 +178,6 @@ fn assemble_runtime(src_dir: &Path) {
     dragon::{Breath, Crystal, Dragon},
     fangs::Fangs,
     fishing,
-    functions::Scheduled,
     game_mode::mode_from_id,
     lan::LanHost,
     machines::HopperState,

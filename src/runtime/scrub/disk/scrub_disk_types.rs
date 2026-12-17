@@ -10,7 +10,7 @@ pub const SCRUB_DISK_CLIENT_MAGIC: [u8; 4] = *b"RRCG";
 pub const SCRUB_DISK_SERVER_MAGIC: [u8; 4] = *b"RRSG";
 pub const SCRUB_DISK_POOL_MAGIC: [u8; 4] = *b"RRSP";
 pub const SCRUB_DISK_UNLOADED_MAGIC: [u8; 4] = *b"RRSU";
-pub const SCRUB_DISK_FORMAT_VER: u16 = 3;
+pub const SCRUB_DISK_FORMAT_VER: u16 = 4;
 pub const SCRUB_DISK_CODEC_NONE: u8 = 0;
 pub const SCRUB_DISK_CODEC_LZ4: u8 = 1;
 pub const SCRUB_DISK_CODEC_ZLIB: u8 = 2;
@@ -285,6 +285,7 @@ pub struct DiskEntityPose {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DiskBoltEntry {
     pub id: u32,
+    pub uuid: Option<[i32; 4]>,
     pub at: [f64; 3],
     pub life: i32,
     pub flashes: i32,
@@ -368,6 +369,7 @@ pub struct DiskFangsEntry {
     pub warmup: i32,
     pub life: i32,
     pub owner: u32,
+    pub owner_uuid: Option<[i32; 4]>,
     pub started: bool,
     pub velocity: Option<[f64; 3]>,
 }

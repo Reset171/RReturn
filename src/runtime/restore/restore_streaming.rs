@@ -424,6 +424,7 @@ pub fn restore_future_mca_and_streaming(
             &game.level.enabled_features,
             game.res.biomes().clone(),
             None,
+            Some(&game.save),
         ) {
             fresh_streaming.center = game.streaming.center;
             fresh_streaming.extra = game.streaming.extra.clone();

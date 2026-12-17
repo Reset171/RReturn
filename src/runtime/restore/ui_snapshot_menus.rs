@@ -36,7 +36,7 @@ use super::ui_snapshot_chat::*;
 pub fn capture_client_ui_snapshot(game: &Game<'_>) -> ClientUiSnapshot {
     sync_chat_journal(game);
     let chat_log = snapshot_chat_journal_entries();
-    let chat_sent_recent = game.ui.chat.recent.clone();
+    let chat_sent_recent: Vec<String> = game.ui.chat.recent.iter().cloned().collect();
     let creative_tab_id = game
         .creative_screen
         .tabs

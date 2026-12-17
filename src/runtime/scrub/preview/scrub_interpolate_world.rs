@@ -640,19 +640,4 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
             game.world.revision = game.world.revision.wrapping_add(1);
         }
     }
-
-    if any_world_change {
-        let cam_block = game
-            .player
-            .as_ref()
-            .map(|p| {
-                [
-                    p.position.x.floor() as i32,
-                    p.position.y.floor() as i32,
-                    p.position.z.floor() as i32,
-                ]
-            })
-            .unwrap_or([0, 64, 0]);
-        game.world.mark_nearby_dirty_immediate(cam_block, 768.0, 256);
-    }
 }

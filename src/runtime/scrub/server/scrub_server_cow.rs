@@ -414,15 +414,15 @@ pub fn empty_torch_toggles() -> Arc<Vec<(BlockPos, i64)>> {
     Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
 }
 
-pub fn empty_comparators() -> Arc<HashMap<BlockPos, i32>> {
-    static E: OnceLock<Arc<HashMap<BlockPos, i32>>> = OnceLock::new();
-    Arc::clone(E.get_or_init(|| Arc::new(HashMap::new())))
+pub fn empty_comparators() -> Arc<FxHashMap<BlockPos, i32>> {
+    static E: OnceLock<Arc<FxHashMap<BlockPos, i32>>> = OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(FxHashMap::default())))
 }
 
-pub fn empty_hoppers() -> Arc<HashMap<(i32, i32, i32), super::super::machines::HopperState>> {
-    static E: OnceLock<Arc<HashMap<(i32, i32, i32), super::super::machines::HopperState>>> =
+pub fn empty_hoppers() -> Arc<FxHashMap<(i32, i32, i32), super::super::machines::HopperState>> {
+    static E: OnceLock<Arc<FxHashMap<(i32, i32, i32), super::super::machines::HopperState>>> =
         OnceLock::new();
-    Arc::clone(E.get_or_init(|| Arc::new(HashMap::new())))
+    Arc::clone(E.get_or_init(|| Arc::new(FxHashMap::default())))
 }
 
 pub fn empty_raids() -> Arc<Raids> {
@@ -490,8 +490,8 @@ pub fn empty_command_clocks() -> Arc<BTreeMap<String, (i64, super::super::chat::
     Arc::clone(E.get_or_init(|| Arc::new(BTreeMap::new())))
 }
 
-pub fn empty_scheduled() -> Arc<Vec<super::super::functions::Scheduled>> {
-    static E: OnceLock<Arc<Vec<super::super::functions::Scheduled>>> = OnceLock::new();
+pub fn empty_scheduled() -> Arc<Vec<Scheduled>> {
+    static E: OnceLock<Arc<Vec<Scheduled>>> = OnceLock::new();
     Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
 }
 

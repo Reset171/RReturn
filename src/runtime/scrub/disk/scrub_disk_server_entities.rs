@@ -389,9 +389,21 @@ pub fn projectile_to_disk_server(p: &Projectile) -> DiskProjectileServer {
     };
     let (kind_tag, tag_opt) = match &p.kind {
         ProjectileKind::Arrow { .. } => (0u8, entity_nbt::arrow_to_nbt(p, [0; 4], p.owner_uuid, None, None)),
-        ProjectileKind::Trident => (1u8, Some(horizon_client::save::item_to_nbt(
-            &p.arrow.as_ref().map(|a| a.pickup_item.clone()).unwrap_or_else(|| horizon_client::items::ItemStack::new("minecraft:trident", 1))
-        ))),
+        ProjectileKind::Trident { critical } => (
+            1u8,
+            Some(Tag::compound([
+                (
+                    "item",
+                    horizon_client::save::item_to_nbt(
+                        &p.arrow
+                            .as_ref()
+                            .map(|a| a.pickup_item.clone())
+                            .unwrap_or_else(|| horizon_client::items::ItemStack::new("minecraft:trident", 1)),
+                    ),
+                ),
+                ("crit", Tag::Byte(i8::from(*critical))),
+            ])),
+        ),
         ProjectileKind::LlamaSpit | ProjectileKind::ShulkerBullet { .. } => {
             (2u8, entity_nbt::spit_or_bullet_to_nbt(p, [0; 4], p.owner_uuid, None, None))
         }
@@ -454,10 +466,19 @@ pub fn disk_server_to_projectile(d: &DiskProjectileServer) -> Option<Projectile>
             pr
         }
         1 => {
-            let mut pr = Projectile::new(ProjectileKind::Trident, pos, owner);
+            let tag = unpack_tag_bytes(&d.nbt);
+            let critical = tag
+                .as_ref()
+                .and_then(|t| t.get("crit"))
+                .and_then(|c| match c {
+                    Tag::Byte(b) => Some(*b != 0),
+                    _ => None,
+                })
+                .unwrap_or(false);
+            let mut pr = Projectile::new(ProjectileKind::Trident { critical }, pos, owner);
             if let Some(a) = pr.arrow.as_mut()
-                && let Some(tag) = unpack_tag_bytes(&d.nbt)
-                && let Some(it) = horizon_client::save::item_from_nbt(&tag)
+                && let Some(item_tag) = tag.as_ref().and_then(|t| t.get("item").or(Some(t)))
+                && let Some(it) = horizon_client::save::item_from_nbt(item_tag)
             {
                 a.pickup_item = it;
             }

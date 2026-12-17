@@ -89,6 +89,7 @@ pub fn capture_guests_snapshot(game: &Game<'_>) -> (HashMap<u128, GuestSnapshot>
                         food_exhaustion: 0.0,
                         food_tick_timer: 0,
                         ticks_frozen: 0,
+                        impulse: Default::default(),
                     });
                     (
                         Vec3::new(body.velocity[0], body.velocity[1], body.velocity[2]),
@@ -168,7 +169,7 @@ pub fn capture_guests_snapshot(game: &Game<'_>) -> (HashMap<u128, GuestSnapshot>
                 g.uuid,
                 GuestSnapshot {
                     uuid: g.uuid,
-                    dimension: g.dimension.clone(),
+                    dimension: g.dimension.as_str().to_owned(),
                     position: g.position,
                     velocity,
                     yaw: g.yaw,
@@ -323,7 +324,7 @@ pub fn capture_timeline_snapshot_in_memory(game: &Game<'_>) -> Arc<TimelineSnaps
         guest_attachments: game.lan.as_ref().map(|host| {
             host.hub.guests.iter().map(|g| (g.uuid, (*g.attachments).clone())).collect()
         }).unwrap_or_default(),
-        scheduled_events: game.fns.schedule.clone(),
+        scheduled_events: capture_timer_queue(&game.fns.schedule),
         scoreboard: Arc::new(game.score.board.clone()),
         command_storage: Some(Arc::new(game.score.storage.clone())),
         stopwatches_elapsed: Some(snapshot_stopwatches_elapsed(&game.score.stopwatches)),
@@ -620,7 +621,7 @@ fn create_commit_internal(
                     .collect()
             })
             .unwrap_or_default(),
-        scheduled_events: game.fns.schedule.clone(),
+        scheduled_events: capture_timer_queue(&game.fns.schedule),
         scoreboard: Arc::new(game.score.board.clone()),
         command_storage: Some(Arc::new(game.score.storage.clone())),
         stopwatches_elapsed: Some(snapshot_stopwatches_elapsed(&game.score.stopwatches)),

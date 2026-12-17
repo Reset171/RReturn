@@ -447,7 +447,14 @@ pub trait FightExt {
 
 impl FightExt for Fight {
     fn rreturn_pack(&self) -> Tag {
-        let crystals: Vec<Tag> = self.respawn_crystals.iter().map(|v| pack_vec3(*v)).collect();
+        let crystals: Vec<Tag> = self
+            .respawn_crystals
+            .iter()
+            .map(|c| match c {
+                RespawnCrystal::Uuid(u) => Tag::IntArray(u.to_vec()),
+                RespawnCrystal::At(v) => pack_vec3(*v),
+            })
+            .collect();
         let mut fields = vec![
             ("loaded", Tag::Byte(i8::from(self.loaded))),
             ("needs_scan", Tag::Byte(i8::from(self.needs_scan))),
@@ -459,7 +466,6 @@ impl FightExt for Fight {
             ("crystal_scan", Tag::Int(self.crystal_scan)),
             ("player_scan", Tag::Int(self.player_scan)),
             ("players", Tag::Byte(i8::from(self.players))),
-            ("crystals_placed", Tag::Byte(i8::from(self.crystals_placed))),
             ("respawn_crystals", Tag::List(crystals)),
             ("dirty", Tag::Byte(i8::from(self.dirty))),
         ];
@@ -501,7 +507,6 @@ impl FightExt for Fight {
         f.crystal_scan = get_i32(tag.get("crystal_scan")).unwrap_or(0);
         f.player_scan = get_i32(tag.get("player_scan")).unwrap_or(0);
         f.players = get_bool(tag.get("players")).unwrap_or(false);
-        f.crystals_placed = get_bool(tag.get("crystals_placed")).unwrap_or(false);
         if let Some(Tag::String(s)) = tag.get("respawn_stage")
             && let Ok(name) = s.to_string()
         {
@@ -510,7 +515,12 @@ impl FightExt for Fight {
         if let Some(Tag::List(list)) = tag.get("respawn_crystals") {
             f.respawn_crystals = list
                 .iter()
-                .filter_map(|t| unpack_vec3(Some(t)))
+                .filter_map(|t| match t {
+                    Tag::IntArray(u) if u.len() == 4 => {
+                        Some(RespawnCrystal::Uuid([u[0], u[1], u[2], u[3]]))
+                    }
+                    _ => unpack_vec3(Some(t)).map(RespawnCrystal::At),
+                })
                 .collect();
         }
         f.blast_by = unpack_who(tag.get("blast_by"));

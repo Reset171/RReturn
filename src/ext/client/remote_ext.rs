@@ -52,7 +52,7 @@ fn should_keep_discarded_event(ev: &Event) -> bool {
         ev,
         Event::Disconnected { .. }
             | Event::Reconfiguring
-            | Event::Reconfigured(_)
+            | Event::Reconfigured(_, _)
             | Event::Transfer { .. }
             | Event::PackPush(_)
             | Event::PackPop(_)
@@ -255,7 +255,7 @@ impl GameRemoteContainerExt for super::Game<'_> {
                 self.world.chunks.keys().copied().collect();
             self.world.chunks.clear();
             self.streaming.forget_columns(&mut self.world, &old_keys);
-            self.streaming.free(std::mem::take(&mut self.pending_uploads));
+            self.streaming.free(self.pending_uploads.take_all());
         }
         self.clear_lod();
 
@@ -584,7 +584,7 @@ impl GameRemoteContainerExt for super::Game<'_> {
         let mut post_fence: VecDeque<(Received, Instant)> = VecDeque::new();
 
         if discard_world_updates {
-            let mut deferred_keep: VecDeque<(Event, _)> = VecDeque::new();
+            let mut deferred_keep: VecDeque<(Event, Option<horizon_client::net::ingress::ReceiveLease<Event>>)> = VecDeque::new();
             let pre_backlog = self.remote.as_mut().map(|r| {
                 r.backlog_since = None;
                 std::mem::take(&mut r.backlog)
@@ -617,6 +617,71 @@ impl GameRemoteContainerExt for super::Game<'_> {
                                 deferred_keep.push_back((ev, credit));
                             }
                         }
+                        Received::Bundle(parts, credit) => {
+                            let mut lease = Some(credit);
+                            let mut tail_parts = Vec::new();
+                            for part in parts {
+                                match part {
+                                    super::super::raw_backlog::BundlePart::Chunk(fmt) => {
+                                        if seen_fence {
+                                            tail_parts.push(
+                                                super::super::raw_backlog::BundlePart::Chunk(fmt),
+                                            );
+                                        } else {
+                                            while Instant::now() < deadline {
+                                                match self.remote.as_ref().map(|r| r.decoder.next())
+                                                {
+                                                    Some(Next::Decoding) => {
+                                                        std::thread::sleep(Duration::from_millis(1));
+                                                    }
+                                                    Some(Next::Ready(_) | Next::Lost) | None => {
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    super::super::raw_backlog::BundlePart::Event(ev) => {
+                                        if seen_fence {
+                                            tail_parts.push(
+                                                super::super::raw_backlog::BundlePart::Event(ev),
+                                            );
+                                        } else if let Some(expected) = fence_bytes.as_ref()
+                                            && matches!(&ev, Event::Packet(pkt) if is_fence_packet(pkt, expected))
+                                        {
+                                            seen_fence = true;
+                                        } else if should_keep_discarded_event(&ev) {
+                                            deferred_keep.push_back((ev, lease.take()));
+                                        }
+                                    }
+                                }
+                            }
+                            if !tail_parts.is_empty() {
+                                let ts = Instant::now();
+                                if let Some(l) = lease.take() {
+                                    post_fence.push_back((Received::Bundle(tail_parts, l), ts));
+                                } else {
+                                    for p in tail_parts {
+                                        match p {
+                                            super::super::raw_backlog::BundlePart::Chunk(fmt) => {
+                                                post_fence
+                                                    .push_back((Received::Chunk(fmt, None), ts));
+                                            }
+                                            super::super::raw_backlog::BundlePart::Event(ev) => {
+                                                post_fence
+                                                    .push_back((Received::Event(ev, None), ts));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if seen_fence {
+                                while let Some(tail) = pre.pop_front() {
+                                    post_fence.push_back(tail);
+                                }
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -637,24 +702,91 @@ impl GameRemoteContainerExt for super::Game<'_> {
                 for receipt in batch {
                     let (ev, credit) = receipt.into_parts();
                     if !seen_fence {
-                        if let Some(expected) = fence_bytes.as_ref()
-                            && matches!(&ev, Event::Packet(pkt) if is_fence_packet(pkt, expected))
-                        {
-                            seen_fence = true;
-                            continue;
-                        }
-                        if should_keep_discarded_event(&ev) {
-                            deferred_keep.push_back((ev, credit));
+                        match ev {
+                            Event::Bundle(bundle) => {
+                                let mut lease = Some(credit);
+                                let mut tail_events = Vec::new();
+                                for bev in Vec::from(bundle) {
+                                    if seen_fence {
+                                        tail_events.push(bev);
+                                    } else if let Some(expected) = fence_bytes.as_ref()
+                                        && matches!(&bev, Event::Packet(pkt) if is_fence_packet(pkt, expected))
+                                    {
+                                        seen_fence = true;
+                                    } else if should_keep_discarded_event(&bev) {
+                                        deferred_keep.push_back((bev, lease.take()));
+                                    }
+                                }
+                                if !tail_events.is_empty()
+                                    && let Some(r) = self.remote.as_ref()
+                                {
+                                    for bev in tail_events {
+                                        let l = lease.take();
+                                        let rec = match bev {
+                                            Event::Packet(p)
+                                                if matches!(*p, C::LevelChunkWithLight(_)) =>
+                                            {
+                                                match r.decoder.submit(r.chunk_format.clone(), p) {
+                                                    None => {
+                                                        Received::Chunk(r.chunk_format.clone(), l)
+                                                    }
+                                                    Some(p) => Received::Event(Event::Packet(p), l),
+                                                }
+                                            }
+                                            other => Received::Event(other, l),
+                                        };
+                                        post_fence.push_back((rec, now));
+                                    }
+                                }
+                            }
+                            ev => {
+                                if let Some(expected) = fence_bytes.as_ref()
+                                    && matches!(&ev, Event::Packet(pkt) if is_fence_packet(pkt, expected))
+                                {
+                                    seen_fence = true;
+                                    continue;
+                                }
+                                if should_keep_discarded_event(&ev) {
+                                    deferred_keep.push_back((ev, Some(credit)));
+                                }
+                            }
                         }
                     } else if let Some(r) = self.remote.as_ref() {
                         let received = match ev {
+                            Event::Bundle(bundle) => {
+                                let mut parts = Vec::with_capacity(bundle.len());
+                                for bev in Vec::from(bundle) {
+                                    match bev {
+                                        Event::Packet(p)
+                                            if matches!(*p, C::LevelChunkWithLight(_)) =>
+                                        {
+                                            match r.decoder.submit(r.chunk_format.clone(), p) {
+                                                None => parts.push(
+                                                    super::super::raw_backlog::BundlePart::Chunk(
+                                                        r.chunk_format.clone(),
+                                                    ),
+                                                ),
+                                                Some(p) => parts.push(
+                                                    super::super::raw_backlog::BundlePart::Event(
+                                                        Event::Packet(p),
+                                                    ),
+                                                ),
+                                            }
+                                        }
+                                        other => parts.push(
+                                            super::super::raw_backlog::BundlePart::Event(other),
+                                        ),
+                                    }
+                                }
+                                Received::Bundle(parts, credit)
+                            }
                             Event::Packet(p) if matches!(*p, C::LevelChunkWithLight(_)) => {
                                 match r.decoder.submit(r.chunk_format.clone(), p) {
-                                    None => Received::Chunk(r.chunk_format.clone(), credit),
-                                    Some(p) => Received::Event(Event::Packet(p), credit),
+                                    None => Received::Chunk(r.chunk_format.clone(), Some(credit)),
+                                    Some(p) => Received::Event(Event::Packet(p), Some(credit)),
                                 }
                             }
-                            event => Received::Event(event, credit),
+                            event => Received::Event(event, Some(credit)),
                         };
                         post_fence.push_back((received, now));
                     }

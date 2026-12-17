@@ -324,9 +324,9 @@ pub fn restore_players_on_rollback(
     game.guest_packets.clear();
     game.guest_entity_events.clear();
     game.guest_player_sounds.clear();
-    game.guest_block_sounds.clear();
+    game.guest_level_sounds.clear();
     game.guest_cooldowns.clear();
-    game.save_after_guest_turn = false;
+    game.save_after_guest_turn.clear();
     game.rotation_forced = false;
 
     let local_ident = find_local_player_identity(game);

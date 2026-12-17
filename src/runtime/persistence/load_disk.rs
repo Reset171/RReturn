@@ -69,6 +69,7 @@ pub fn load_commit_from_disk(world_root: &Path, commit_id: &str) -> Option<Timel
         let decoded_adv = if !g.advancements.is_empty() {
             Progress {
                 criteria: g.advancements,
+                memo: None,
             }
         } else {
             let adv_path = cp_players
@@ -556,7 +557,7 @@ pub fn load_commit_from_disk(world_root: &Path, commit_id: &str) -> Option<Timel
         scheduled_events: core
             .scheduled_events
             .into_iter()
-            .map(|(id, time, seq)| super::super::functions::Scheduled { id, time, seq })
+            .map(|(id, time, seq)| Scheduled { id, time, seq })
             .collect(),
         scoreboard: Arc::new(scoreboard),
         command_storage,

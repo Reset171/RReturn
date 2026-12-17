@@ -84,7 +84,7 @@ impl ScrubHistoryRing {
             return;
         }
         self.sync_disk_client_world(game);
-        if !force_frozen && !game.clock.runs_normally() {
+        if !force_frozen && !game.clock.runs_normally() && !self.frames.is_empty() {
             return;
         }
         let t_client_start = std::time::Instant::now();

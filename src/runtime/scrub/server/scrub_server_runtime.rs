@@ -137,10 +137,11 @@ fn record_server_tick_mode(game: &mut Game<'_>, only_if_empty: bool) {
     if is_server_post_load_settling(game) {
         return;
     }
-    if !only_if_empty && !game.clock.runs_normally() {
+    let is_empty = SERVER_JOURNAL.with(|cell| cell.borrow().segments.is_empty());
+    if !only_if_empty && !game.clock.runs_normally() && !is_empty {
         return;
     }
-    if only_if_empty && SERVER_JOURNAL.with(|cell| !cell.borrow().segments.is_empty()) {
+    if only_if_empty && !is_empty {
         return;
     }
     promote_world_block_entity_tickers(&mut game.world);

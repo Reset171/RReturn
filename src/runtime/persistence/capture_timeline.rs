@@ -2,7 +2,7 @@ use super::super::{
     Dim, Game,
 };
 use super::det_rng::*;
-use super::det_tnt_rng::set_tnt_window_anchor;
+use super::det_tnt_rng::capture_tnt_seq_snapshot;
 use super::disk_persist::{
     bg_disk_persist_last_ns, enqueue_pending_disk_persist_commit,
 };
@@ -330,6 +330,7 @@ pub fn capture_timeline_snapshot_in_memory(game: &Game<'_>) -> Arc<TimelineSnaps
         stopwatches_elapsed: Some(snapshot_stopwatches_elapsed(&game.score.stopwatches)),
         sound_seed_state: None,
         det_rng_uniquifier: current_det_rng_uniquifier(),
+        tnt_seq: capture_tnt_seq_snapshot(),
         cmd_post_effects: game.cmds.post_effects.clone(),
         guests,
         offline_player_data: empty_offline_files_arc(),
@@ -627,6 +628,7 @@ fn create_commit_internal(
         stopwatches_elapsed: Some(snapshot_stopwatches_elapsed(&game.score.stopwatches)),
         sound_seed_state: None,
         det_rng_uniquifier: current_det_rng_uniquifier(),
+        tnt_seq: capture_tnt_seq_snapshot(),
         cmd_post_effects: game.cmds.post_effects.clone(),
         guests,
         offline_player_data: empty_offline_files_arc(),
@@ -731,7 +733,6 @@ fn create_commit_internal(
         if let Ok(mut tr) = loop_tracker().write() {
             tr.on_checkpoint(game.world.game_time);
         }
-        set_tnt_window_anchor(now);
         record_scrub_checkpoint_marker(game.world.game_time);
     }
 

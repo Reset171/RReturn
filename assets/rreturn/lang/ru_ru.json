@@ -318,8 +318,8 @@
   "rreturn.ui.opt.autosave_max_commits": "Лимит истории автосохранения",
   "rreturn.ui.opt.autosave_max_commits.desc": "Максимум коммитов на ветке автосохранения (0 — без лимита)",
   "rreturn.ui.unlimited": "Без лимита",
-  "rreturn.ui.opt.tnt_rng_window_sec": "Окно импульса TNT",
-  "rreturn.ui.opt.tnt_rng_window_sec.desc": "Окно времени с одинаковой траекторией ручного поджига после отката",
+  "rreturn.ui.opt.det_tnt_impulse": "Детерминизм импульса TNT",
+  "rreturn.ui.opt.det_tnt_impulse.desc": "Одинаковый импульс и цепной фитиль TNT после отката независимо от сдвига случайности мира",
 
   "rreturn.ui.opt.anchor_mode": "Режим ключевого игрока",
   "rreturn.ui.opt.anchor_mode.desc": "Чья гибель запускает откат временной шкалы",

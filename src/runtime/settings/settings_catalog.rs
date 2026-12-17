@@ -127,7 +127,6 @@ pub const SCRUB_GROUPS: &[UiGroup] = &[
 #[derive(Clone, Copy)]
 pub enum SliderUnit {
     Sec,
-    SecOrOff,
     Pct,
     TenthsX,
     SizeMB,
@@ -236,7 +235,7 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_s("relax_time_sec", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.relax_time_sec", "rreturn.ui.opt.relax_time_sec.desc", 1, 30, 1, SliderUnit::Sec),
     opt_s("post_combat_save_pct", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.post_combat_save_pct", "rreturn.ui.opt.post_combat_save_pct.desc", 0, 100, 5, SliderUnit::Pct),
     opt_s("autosave_max_commits", UiTab::Rollback, UiGroup::RbAuto, "rreturn.ui.opt.autosave_max_commits", "rreturn.ui.opt.autosave_max_commits.desc", 0, 50, 1, SliderUnit::CountOrUnlim),
-    opt_s("tnt_rng_window_sec", UiTab::Rollback, UiGroup::RbDet, "rreturn.ui.opt.tnt_rng_window_sec", "rreturn.ui.opt.tnt_rng_window_sec.desc", 0, 10, 1, SliderUnit::SecOrOff),
+    opt_b("det_tnt_impulse", UiTab::Rollback, UiGroup::RbDet, "rreturn.ui.opt.det_tnt_impulse", "rreturn.ui.opt.det_tnt_impulse.desc"),
     opt_s("rollback_cooldown_sec", UiTab::Players, UiGroup::RbAuto, "rreturn.ui.opt.rollback_cooldown_sec", "rreturn.ui.opt.rollback_cooldown_sec.desc", 0, 60, 1, SliderUnit::Sec),
     opt_b("blocks", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[0].1, POLICY_SPECS[0].2),
     opt_b("biomes", UiTab::Rollback, UiGroup::RbWorld, POLICY_SPECS[1].1, POLICY_SPECS[1].2),
@@ -371,6 +370,7 @@ pub fn read_bool_setting(st: &RReturnState, id: &str) -> bool {
         "adaptive_mode" => st.adaptive_mode,
         "use_random_interval" => st.use_random_interval,
         "save_on_boss_defeat" => st.save_on_boss_defeat,
+        "det_tnt_impulse" => st.det_tnt_impulse,
         "scrub_enabled" => st.scrub_enabled,
         "scrub_reverse_audio" => st.scrub_reverse_audio,
         "scrub_show_hud" => st.scrub_show_hud,
@@ -395,6 +395,7 @@ pub fn write_bool_setting(st: &mut RReturnState, id: &str, val: bool) {
         "adaptive_mode" => st.adaptive_mode = val,
         "use_random_interval" => st.use_random_interval = val,
         "save_on_boss_defeat" => st.save_on_boss_defeat = val,
+        "det_tnt_impulse" => st.det_tnt_impulse = val,
         "scrub_enabled" => st.scrub_enabled = val,
         "scrub_reverse_audio" => st.scrub_reverse_audio = val,
         "scrub_show_hud" => st.scrub_show_hud = val,
@@ -418,7 +419,6 @@ pub fn read_slider_setting(st: &RReturnState, id: &str) -> i32 {
         "autosave_max_commits" => st.autosave_max_commits,
         "anchor_rotation_sec" => st.anchor.rotation_seconds,
         "rollback_cooldown_sec" => st.anchor.rollback_cooldown_seconds,
-        "tnt_rng_window_sec" => st.tnt_rng_window_sec,
         "scrub_history_seconds" => st.scrub_history_seconds,
         "scrub_disk_limit_mb" => st.scrub_disk_limit_mb,
         "scrub_wheel_sensitivity" => st.scrub_wheel_sensitivity,
@@ -449,7 +449,6 @@ pub fn write_slider_setting(st: &mut RReturnState, id: &str, val: i32) {
             st.anchor.rollback_cooldown_seconds = val.clamp(0, 60);
             st.last_rollback_tick = None;
         }
-        "tnt_rng_window_sec" => st.tnt_rng_window_sec = val.clamp(0, 10),
         "scrub_history_seconds" => st.scrub_history_seconds = val.clamp(30, 1200),
         "scrub_disk_limit_mb" => {
             clear_scrub_disk_limit_kb_override();
@@ -464,13 +463,6 @@ pub fn write_slider_setting(st: &mut RReturnState, id: &str, val: i32) {
 pub fn format_slider_value(val: i32, unit: SliderUnit) -> String {
     match unit {
         SliderUnit::Sec => format!("{} {}", val, tr("rreturn.ui.sec_unit")),
-        SliderUnit::SecOrOff => {
-            if val <= 0 {
-                tr("ui.rreturn.off")
-            } else {
-                format!("{} {}", val, tr("rreturn.ui.sec_unit"))
-            }
-        }
         SliderUnit::Pct => format!("{}{}", val, tr("rreturn.ui.pct_unit")),
         SliderUnit::TenthsX => format!("{:.1}x", val as f32 / 10.0),
         SliderUnit::SizeMB => {

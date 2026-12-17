@@ -472,6 +472,7 @@ impl ServerScrubJournal {
             stopwatches_elapsed: Some((*rec.stopwatches_elapsed).clone()),
             sound_seed_state: None,
             det_rng_uniquifier: rec.det_rng_uniquifier,
+            tnt_seq: Arc::clone(&rec.tnt_seq),
             cmd_post_effects: (*rec.cmd_post_effects).clone(),
             guests,
             offline_player_data: empty_offline_files_arc(),

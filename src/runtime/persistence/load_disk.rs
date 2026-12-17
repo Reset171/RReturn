@@ -564,6 +564,7 @@ pub fn load_commit_from_disk(world_root: &Path, commit_id: &str) -> Option<Timel
         stopwatches_elapsed,
         sound_seed_state: core.sound_seed_state,
         det_rng_uniquifier: core.det_rng_uniquifier,
+        tnt_seq: Arc::new(core.tnt_seq),
         cmd_post_effects: core.cmd_post_effects,
         guests,
         offline_player_data: Arc::new(offline_player_data),

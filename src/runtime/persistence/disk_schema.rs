@@ -390,6 +390,7 @@ pub struct DiskCoreMeta {
     pub sleep_seen: (i64, i64),
     pub sound_seed_state: Option<u64>,
     pub det_rng_uniquifier: i64,
+    pub tnt_seq: Vec<(u64, [i32; 3], u32)>,
     pub cmd_post_effects: Vec<String>,
     pub sculk_darkness: (f32, f32),
     pub health_rules: DiskHealthRules,

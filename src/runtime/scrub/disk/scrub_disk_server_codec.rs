@@ -435,6 +435,7 @@ pub fn server_tick_to_disk(
         next_entity: t.next_entity,
         ticked_entities_through: t.ticked_entities_through,
         det_rng_uniquifier: t.det_rng_uniquifier,
+        tnt_seq: (*t.tnt_seq).clone(),
         cat_tick: t.cat_tick,
         phantom_tick: t.phantom_tick,
         patrol_next_tick: t.patrol_next_tick,

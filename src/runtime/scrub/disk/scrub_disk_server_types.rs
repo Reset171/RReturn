@@ -308,6 +308,7 @@ pub struct DiskServerTick {
     pub next_entity: u32,
     pub ticked_entities_through: u32,
     pub det_rng_uniquifier: i64,
+    pub tnt_seq: Vec<(u64, [i32; 3], u32)>,
     pub cat_tick: i32,
     pub phantom_tick: i32,
     pub patrol_next_tick: i32,

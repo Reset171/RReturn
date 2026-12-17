@@ -15,7 +15,7 @@ from tools.e2e.tests.world.test_explosions import (
     test_2_tnt_explosion_rollback,
     test_3_tnt_future_chain_isolation,
     test_130_mass_tnt_fill_11x11_chain_determinism,
-    test_156_tnt_rng_window_determinism,
+    test_156_tnt_impulse_determinism,
 )
 from tools.e2e.tests.mobs.test_vehicles import (
     test_4_fishing_bobber_preservation,
@@ -495,7 +495,7 @@ def build_test_catalog():
         (153, "Test 153: Scrub Disk Cross-Restart Persistence and Commit", "scrubbing", test_153_scrub_disk_cross_restart_persistence_and_commit),
         (154, "Test 154: Scrub Disk Circular Budget Eviction", "scrubbing", test_154_scrub_disk_circular_budget_eviction),
         (155, "Test 155: Fast CoW Hot Rollback and RRCH Cold Load", "slots", test_155_fast_cow_hot_rollback_and_rrch_cold_load),
-        (156, "Test 156: TNT Impulse Determinism Window", "explosions", test_156_tnt_rng_window_determinism),
+        (156, "Test 156: True TNT Impulse and Chain Fuse Determinism", "explosions", test_156_tnt_impulse_determinism),
         (157, "Test 157: Slots Tab UI Management and Screenshots", "slots", test_157_slots_ui_management_and_screenshots),
         (158, "Test 158: Scrub Instant Open Lazy Pools and Rebase", "scrubbing", test_158_scrub_instant_open_lazy_pools_and_rebase),
         (159, "Test 159: Scrub Compact Tail and Realtime Spillover", "scrubbing", test_159_scrub_compact_tail_and_realtime_spillover),

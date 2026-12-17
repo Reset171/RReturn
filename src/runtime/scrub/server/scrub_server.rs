@@ -1,6 +1,7 @@
 use super::super::{Dim, Game};
 use super::capture::{promote_world_block_entity_tickers, snapshot_stopwatches_elapsed};
 use super::det_rng::*;
+use super::det_tnt_rng::capture_tnt_seq_snapshot;
 use super::rrtl::*;
 use super::scrub::is_scrubbing;
 use super::scrub_disk_store::{
@@ -652,6 +653,7 @@ impl ServerScrubJournal {
             next_entity: game.next_entity,
             ticked_entities_through: game.ticked_entities_through,
             det_rng_uniquifier: current_det_rng_uniquifier(),
+            tnt_seq: capture_tnt_seq_snapshot(),
             ordered_state: game.rreturn_capture_ordered_state(),
             cat_tick: game.creatures.cat.next_tick,
             phantom_tick: game.stats.rreturn_phantom_tick(),

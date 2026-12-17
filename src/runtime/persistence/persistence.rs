@@ -242,6 +242,7 @@ pub fn build_disk_core_meta(
         sleep_seen: snap.sleep_seen,
         sound_seed_state: snap.sound_seed_state,
         det_rng_uniquifier: snap.det_rng_uniquifier,
+        tnt_seq: (*snap.tnt_seq).clone(),
         cmd_post_effects: snap.cmd_post_effects.clone(),
         sculk_darkness: snap.sculk_darkness,
         health_rules: DiskHealthRules::from_live(snap.health_rules),

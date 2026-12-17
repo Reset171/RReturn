@@ -347,6 +347,7 @@ pub struct TimelineSnapshot {
     pub stopwatches_elapsed: Option<BTreeMap<String, i64>>,
     pub sound_seed_state: Option<u64>,
     pub det_rng_uniquifier: i64,
+    pub tnt_seq: Arc<Vec<(u64, [i32; 3], u32)>>,
     pub cmd_post_effects: Vec<String>,
     pub guests: HashMap<u128, GuestSnapshot>,
     pub offline_player_data: Arc<HashMap<PathBuf, Vec<u8>>>,

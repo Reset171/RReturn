@@ -13,7 +13,7 @@ def setup_clean_env(h):
     h.rreturn("autosave off")
     h.rreturn("scrub sensitivity 15")
     h.rreturn("scrub off")
-    h.rreturn("tnt_window 0")
+    h.rreturn("tnt_impulse on")
 
     st = h.state()
     scr = st.get("screen")

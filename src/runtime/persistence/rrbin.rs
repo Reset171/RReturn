@@ -2,7 +2,7 @@ use super::rrtl::rrtl_crc32;
 
 pub const RRSN_MAGIC: [u8; 4] = *b"RRSN";
 pub const RRUI_MAGIC: [u8; 4] = *b"RRUI";
-pub const RRSN_VERSION: u16 = 1;
+pub const RRSN_VERSION: u16 = 2;
 pub const RRUI_VERSION: u16 = 3;
 pub const RRSN_HEADER_LEN: usize = 48;
 pub const RRUI_HEADER_LEN: usize = 24;

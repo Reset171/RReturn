@@ -270,7 +270,7 @@ def test_44_disk_checkpoint_singleplayer_uuid_fallback(h):
     magic, ver, _codec, _gt, _ts, _gcnt, core_len, _core_crc, _lraw, _lstored, _lcrc = struct.unpack(
         "<4sHHqQIIIIII", raw[:48]
     )
-    assert magic == b"RRSN" and ver == 1, f"Invalid RRSN header: {magic!r} v{ver}"
+    assert magic == b"RRSN" and ver == 2, f"Invalid RRSN header: {magic!r} v{ver}"
     core = bytearray(raw[48 : 48 + core_len])
     live_bytes = bytes.fromhex(live_uuid)
     dummy_bytes = bytes.fromhex("3bfd098ae4013b628300bbcb64541035")

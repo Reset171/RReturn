@@ -318,8 +318,8 @@
   "rreturn.ui.opt.autosave_max_commits": "Max Autosave History",
   "rreturn.ui.opt.autosave_max_commits.desc": "Maximum kept commits on autosave branch (0 = unlimited)",
   "rreturn.ui.unlimited": "Unlimited",
-  "rreturn.ui.opt.tnt_rng_window_sec": "TNT Impulse Window",
-  "rreturn.ui.opt.tnt_rng_window_sec.desc": "Time window keeping player-lit TNT trajectory identical after rollback",
+  "rreturn.ui.opt.det_tnt_impulse": "TNT Impulse Determinism",
+  "rreturn.ui.opt.det_tnt_impulse.desc": "Deterministic TNT ignition impulse and chain fuse independent of world RNG drift",
 
   "rreturn.ui.opt.anchor_mode": "Key Player Mode",
   "rreturn.ui.opt.anchor_mode.desc": "Determines which deaths rewind the timeline",

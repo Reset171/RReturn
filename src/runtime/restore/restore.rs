@@ -2,7 +2,7 @@ use super::super::{Dim, Game};
 use super::benchmark::*;
 use super::capture::capture_level_snapshot;
 use super::det_rng::*;
-use super::det_tnt_rng::set_tnt_window_anchor;
+use super::det_tnt_rng::restore_tnt_seq_snapshot;
 use super::disk_persist::*;
 use super::hydration::{hydrate_commit_from_disk_on_server, hydrate_slot_from_disk_on_server};
 use super::restore_level::{
@@ -265,7 +265,6 @@ pub fn apply_timeline_snapshot_on_server_opts(
     let policy = &plan.ext_policy.core;
     let ext = &plan.ext_policy;
 
-    set_tnt_window_anchor(snap.game_time);
     let prev_dim = game.dim;
     bench_begin_fast(true, snap.game_time);
 
@@ -364,6 +363,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
         set_det_rng_uniquifier(snap.det_rng_uniquifier);
     }
     if ext.det_rng {
+        restore_tnt_seq_snapshot(&snap.tnt_seq);
         let u = if snap.det_rng_uniquifier != 0 {
             snap.det_rng_uniquifier
         } else {
@@ -885,6 +885,9 @@ pub fn apply_timeline_snapshot_on_server_opts(
     if ext.det_rng && snap.det_rng_uniquifier != 0 {
         set_det_rng_uniquifier(snap.det_rng_uniquifier);
         let _ = horizon_client::random_source::set_thread_uniquifier(snap.det_rng_uniquifier);
+    }
+    if ext.det_rng {
+        restore_tnt_seq_snapshot(&snap.tnt_seq);
     }
     bench_accum(Phase::PlayersOnline, t_player);
     let player_ms = (std::time::Instant::now() - t_player).as_secs_f64() * 1000.0;

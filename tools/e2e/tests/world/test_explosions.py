@@ -332,17 +332,18 @@ def _prime_tnt_at_spot(h, x, y, z):
     return vec
 
 
-def test_156_tnt_rng_window_determinism(h):
+def test_156_tnt_impulse_determinism(h):
+    """True persisted TNT impulse & chain-fuse determinism across arbitrary delays (RAM, Disk, Scrub) + OFF fallback."""
     setup_clean_env(h)
     try:
         st_init = h.rreturn("status --json")
-        assert st_init.get("tnt_rng_window_sec") == 0, (
-            f"Expected tnt_rng_window_sec to default to 0 (OFF): {st_init}"
+        assert st_init.get("det_tnt_impulse") is True, (
+            f"Expected det_tnt_impulse to default to True (ON): {st_init}"
         )
 
         h.tp(360.5, 70.0, 360.5)
-        h.command("fill 358 69 358 364 69 364 minecraft:bedrock")
-        h.command("fill 358 70 358 364 74 364 minecraft:air")
+        h.command("fill 355 68 355 370 69 370 minecraft:stone")
+        h.command("fill 355 70 355 370 76 370 minecraft:air")
         h.command("kill @e[type=!player]")
         for dx in (2.5, 3.0, 3.5):
             h.command(f"summon minecraft:chicken {360 + dx} 70.0 363.5 {{Tags:['t156_chicken'],NoAI:0b}}")
@@ -352,7 +353,111 @@ def test_156_tnt_rng_window_determinism(h):
         h.rreturn("save tnt156_base")
         h.wait(2)
 
-        # Default OFF: different tick delay shifts vanilla world.random so TNT Motion differs.
+        # 1) Default ON: first and second TNT at same block get distinct sequence angles.
+        _advance_frozen_ticks(h, 4, "on_a")
+        v_a1 = _prime_tnt_at_spot(h, 360, 70, 360)
+        v_a2 = _prime_tnt_at_spot(h, 360, 70, 360)
+        seq_delta = abs(v_a1[0] - v_a2[0]) + abs(v_a1[2] - v_a2[2])
+        assert seq_delta > 1e-6, (
+            f"Second TNT at same pos must use distinct seq angle: a1={v_a1}, a2={v_a2}"
+        )
+
+        # 2) RAM rollback + long delay (+140 ticks = 7s, well beyond any old window) with active mobs shifting world.random:
+        #    both seq=0 and seq=1 must match identically (< 1e-9).
+        h.rreturn("load tnt156_base")
+        h.wait(2)
+        _advance_frozen_ticks(h, 140, "on_ram_delay")
+        v_ram1 = _prime_tnt_at_spot(h, 360, 70, 360)
+        v_ram2 = _prime_tnt_at_spot(h, 360, 70, 360)
+        assert max(abs(v_a1[i] - v_ram1[i]) for i in range(3)) < 1e-9, (
+            f"RAM delayed TNT #1 diverged! base={v_a1} ram={v_ram1}"
+        )
+        assert max(abs(v_a2[i] - v_ram2[i]) for i in range(3)) < 1e-9, (
+            f"RAM delayed TNT #2 diverged! base={v_a2} ram={v_ram2}"
+        )
+
+        # 3) Disk rollback (purge_memory + load) + even longer delay (+220 ticks = 11s):
+        #    persisted tnt_seq must survive disk roundtrip and match identically.
+        h.rreturn("purge_memory")
+        h.wait(2)
+        h.rreturn("load tnt156_base")
+        h.wait(2)
+        _advance_frozen_ticks(h, 220, "on_disk_delay")
+        v_disk1 = _prime_tnt_at_spot(h, 360, 70, 360)
+        assert max(abs(v_a1[i] - v_disk1[i]) for i in range(3)) < 1e-9, (
+            f"Disk delayed TNT #1 diverged! base={v_a1} disk={v_disk1}"
+        )
+
+        # 4) Scrub rewind: ignite TNT #1 (advances seq 0->1), rewind via scrub, wait +50t, ignite again -> must match seq=0!
+        h.rreturn("load tnt156_base")
+        h.wait(2)
+        h.rreturn("scrub clear")
+        h.rreturn("scrub on")
+        h.wait(4)
+        gt_scrub0 = h.rreturn("status --json")["game_time"]
+        _advance_frozen_ticks(h, 4, "scrub_pre")
+        v_pre = _prime_tnt_at_spot(h, 360, 70, 360)
+        assert max(abs(v_a1[i] - v_pre[i]) for i in range(3)) < 1e-9, (
+            f"Pre-scrub TNT #1 diverged! base={v_a1} pre={v_pre}"
+        )
+        _advance_frozen_ticks(h, 6, "scrub_after")
+        gt_scrub1 = h.rreturn("status --json")["game_time"]
+        h.rreturn("scrub start")
+        h.wait(2)
+        h.rreturn(f"scrub rewind_ticks {gt_scrub1 - gt_scrub0}")
+        h.wait(2)
+        h.rreturn("scrub commit")
+        h.wait(2)
+        h.rreturn("scrub off")
+        h.wait(2)
+        _advance_frozen_ticks(h, 50, "scrub_delay")
+        v_scrub1 = _prime_tnt_at_spot(h, 360, 70, 360)
+        assert max(abs(v_a1[i] - v_scrub1[i]) for i in range(3)) < 1e-9, (
+            f"Scrub commit delayed TNT #1 diverged! base={v_a1} scrub={v_scrub1}"
+        )
+
+        # 5) Chain-primed short fuse & impulse determinism across arbitrary delay:
+        #    a blast-ignited TNT must get identical short fuse (10..29) and Motion even when world.random shifted.
+        h.rreturn("load tnt156_base")
+        h.wait(2)
+        h.command("setblock 366 70 360 minecraft:tnt")
+        h.rreturn("save tnt156_chain")
+        h.wait(2)
+
+        def _capture_chain_primed(delay_ticks, lbl):
+            _advance_frozen_ticks(h, delay_ticks, f"{lbl}_delay")
+            h.command("summon minecraft:tnt 365.5 70.0 360.5 {fuse:1s}")
+            _advance_frozen_ticks(h, 2, f"{lbl}_blast")
+            assert h.has_entity("@e[type=tnt]"), f"{lbl}: chain-primed TNT did not spawn"
+            raw_m = h.data_get_entity("@e[type=tnt,limit=1,sort=nearest]", "Motion")
+            raw_f = h.data_get_entity("@e[type=tnt,limit=1,sort=nearest]", "fuse")
+            vec = _parse_motion_vec3(raw_m)
+            m_fuse = re.search(r"(-?\d+)[sS]?\s*$", str(raw_f).strip())
+            assert vec is not None and m_fuse is not None, (
+                f"{lbl}: failed to parse chain TNT Motion/fuse: {raw_m!r}, {raw_f!r}"
+            )
+            fuse_val = int(m_fuse.group(1))
+            assert 8 <= fuse_val <= 30, f"{lbl}: expected short chain fuse in 8..30, got {fuse_val}"
+            return vec, fuse_val
+
+        chain_a_vec, chain_a_fuse = _capture_chain_primed(2, "chain_a")
+        h.rreturn("load tnt156_chain")
+        h.wait(2)
+        chain_b_vec, chain_b_fuse = _capture_chain_primed(45, "chain_b")
+        assert chain_b_fuse == chain_a_fuse, (
+            f"Delayed chain-primed TNT fuse diverged! a={chain_a_fuse} b={chain_b_fuse}"
+        )
+        assert max(abs(chain_a_vec[i] - chain_b_vec[i]) for i in range(3)) < 1e-9, (
+            f"Delayed chain-primed TNT Motion diverged! a={chain_a_vec} b={chain_b_vec}"
+        )
+
+        # 6) Toggle OFF: falls back to vanilla world.random so different tick delays produce different Motion.
+        h.rreturn("load tnt156_base")
+        h.wait(2)
+        h.rreturn("tnt_impulse off")
+        st_off = h.rreturn("status --json")
+        assert st_off.get("det_tnt_impulse") is False, f"Expected det_tnt_impulse=False: {st_off}"
+
         _advance_frozen_ticks(h, 2, "off_a")
         v_off_a = _prime_tnt_at_spot(h, 360, 70, 360)
 
@@ -364,47 +469,14 @@ def test_156_tnt_rng_window_determinism(h):
         assert off_delta > 1e-6, (
             f"Expected vanilla OFF TNT Motion to vary across delays (a={v_off_a}, b={v_off_b})"
         )
-
-        # Enable 2-second (40 ticks) TNT impulse window.
-        h.rreturn("load tnt156_base")
-        h.wait(2)
-        h.rreturn("tnt_window 2")
-        st_win = h.rreturn("status --json")
-        assert st_win.get("tnt_rng_window_sec") == 2, f"Expected tnt_rng_window_sec=2: {st_win}"
-
-        h.rreturn("save tnt156_win")
-        h.wait(2)
-
-        _advance_frozen_ticks(h, 4, "win_a")
-        v_win_a1 = _prime_tnt_at_spot(h, 360, 70, 360)
-        v_win_a2 = _prime_tnt_at_spot(h, 360, 70, 360)
-        seq_delta = abs(v_win_a1[0] - v_win_a2[0]) + abs(v_win_a1[2] - v_win_a2[2])
-        assert seq_delta > 1e-6, (
-            f"Second TNT at same pos in same window must use distinct seq angle: a1={v_win_a1}, a2={v_win_a2}"
-        )
-
-        # Rollback and ignite later (+24 ticks, well inside 40-tick window): must match identically.
-        h.rreturn("load tnt156_win")
-        h.wait(2)
-        _advance_frozen_ticks(h, 24, "win_b")
-        v_win_b1 = _prime_tnt_at_spot(h, 360, 70, 360)
-        match_delta = max(abs(v_win_a1[i] - v_win_b1[i]) for i in range(3))
-        assert match_delta < 1e-9, (
-            f"Delayed TNT ignition within 2s window diverged! run1={v_win_a1} run2={v_win_b1}"
-        )
-
-        # Rollback and ignite past window (+55 ticks > 40 ticks): must expire back to vanilla.
-        h.rreturn("load tnt156_win")
-        h.wait(2)
-        _advance_frozen_ticks(h, 55, "win_exp")
-        v_win_exp = _prime_tnt_at_spot(h, 360, 70, 360)
-        exp_delta = abs(v_win_a1[0] - v_win_exp[0]) + abs(v_win_a1[2] - v_win_exp[2])
-        assert exp_delta > 1e-6, (
-            f"TNT ignition beyond 2s window unexpectedly matched windowed angle! win={v_win_a1} exp={v_win_exp}"
-        )
     finally:
-        h.rreturn("tnt_window 0")
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.rreturn("scrub off")
+        h.rreturn("tnt_impulse on")
         h.command("tick unfreeze")
         h.command("kill @e[type=!player]")
-        h.command("fill 358 69 358 364 74 364 minecraft:air")
+        h.command("fill 355 68 355 370 76 370 minecraft:air")
         h.wait(2)

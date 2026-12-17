@@ -1,7 +1,6 @@
 use super::super::{Game, LanHost};
 use super::capture::*;
 use super::commands_vcs::{delete_branch_on_server, sync_head_state_from_disk};
-use super::det_tnt_rng::set_tnt_window_anchor;
 use super::disk_persist::*;
 use super::policy::*;
 use super::restore::*;
@@ -599,27 +598,31 @@ pub fn handle_autosave_subcommand(game: &mut Game<'_>, args: &[&str]) -> String 
     }
 }
 
-pub fn handle_tnt_window_subcommand(game: &mut Game<'_>, args: &[&str]) -> String {
-    let Some(arg) = args.first().copied() else {
-        let sec = with_state(|st| st.tnt_rng_window_sec);
-        return format!("[RReturn] TNT RNG window: {}s", sec);
-    };
-    let next_sec = match arg {
-        "off" | "disable" | "false" | "0" => Some(0),
+pub fn handle_tnt_impulse_subcommand(game: &mut Game<'_>, args: &[&str]) -> String {
+    let mode = args.first().copied().unwrap_or("status");
+    let next = match mode {
+        "on" | "enable" | "true" | "1" => Some(true),
+        "off" | "disable" | "false" | "0" => Some(false),
+        "toggle" => Some(with_state(|st| !st.det_tnt_impulse)),
         "status" => {
-            let sec = with_state(|st| st.tnt_rng_window_sec);
-            return format!("[RReturn] TNT RNG window: {}s", sec);
+            let on = with_state(|st| st.det_tnt_impulse);
+            return format!(
+                "[RReturn] TNT Impulse Determinism: {}.",
+                if on { "ON" } else { "OFF" }
+            );
         }
-        raw => raw.parse::<i32>().ok().map(|v| v.clamp(0, 10)),
+        _ => None,
     };
-    let Some(sec) = next_sec else {
-        return "[RReturn] Usage: /rreturn tnt_window <0..10|off|status>".to_owned();
+    let Some(enabled) = next else {
+        return "[RReturn] Usage: /rreturn tnt_impulse <on|off|toggle|status>".to_owned();
     };
     with_state_mut(|st| {
-        st.tnt_rng_window_sec = sec;
+        st.det_tnt_impulse = enabled;
         sync_scrub_atomics_from_state(st);
     });
-    set_tnt_window_anchor(game.world.game_time);
     save_current_settings(game);
-    format!("[RReturn] TNT RNG window set to {}s.", sec)
+    format!(
+        "[RReturn] TNT Impulse Determinism: {}.",
+        if enabled { "ON" } else { "OFF" }
+    )
 }

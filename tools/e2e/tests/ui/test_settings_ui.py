@@ -527,7 +527,7 @@ def test_118_mods_global_vs_world_settings(h):
         for row_idx in (2, 0, 1, 3, 4, 5):
             ry = list_top + 2 + row_idx * 28 + 14
             h.raw_send(f"click-at {left + 40} {ry}")
-            time.sleep(0.15)
+            time.sleep(0.06)
             btns_after = h.screen().get("buttons", [])
             cand = next((b for b in btns_after if b.get("label") in ("Config", "Настройки")), None)
             if cand is None and len(btns_after) >= 3:
@@ -539,11 +539,11 @@ def test_118_mods_global_vs_world_settings(h):
         cx = int(round(cfg_btn["x"] + cfg_btn["w"] / 2.0))
         cy = int(round(cfg_btn["y"] + cfg_btn["h"] / 2.0))
         h.raw_send(f"click-at {cx} {cy}")
-        time.sleep(0.2)
+        time.sleep(0.08)
 
     try:
         h.raw_send("key k tap")
-        time.sleep(0.2)
+        time.sleep(0.08)
         assert h.screen().get("screen") == "mod", f"Expected mod screen after K, got: {h.screen()}"
         b_world = ui_bounds()
         assert b_world.get("mode") == "world", b_world
@@ -552,21 +552,21 @@ def test_118_mods_global_vs_world_settings(h):
         if b_world.get("active_tab") != "rollback":
             rx, ry = ui_pt("tab.rollback")
             h.raw_send(f"click-at {rx} {ry}")
-            time.sleep(0.15)
+            time.sleep(0.06)
         ax, ay = ui_pt("opt.auto_save")
         h.raw_send(f"click-at {ax} {ay}")
-        time.sleep(0.2)
+        time.sleep(0.10)
         h.raw_send(f"screenshot {scratch_dir / 'world_k_menu.png'}")
-        time.sleep(0.15)
+        time.sleep(0.06)
         h.raw_send("key esc tap")
-        time.sleep(0.2)
+        time.sleep(0.08)
         assert h.screen().get("screen") == "playing", f"Expected playing after closing K menu, got: {h.screen()}"
         assert world_a_cfg_path.is_file(), f"Missing per-world settings at {world_a_cfg_path}"
         world_a_before = json.loads(world_a_cfg_path.read_text(encoding="utf-8"))
         assert world_a_before["autosave"]["auto_save"] is True, world_a_before
 
         h.raw_send("options mods")
-        time.sleep(0.2)
+        time.sleep(0.08)
         assert h.screen().get("screen") == "options", f"Expected options screen, got: {h.screen()}"
         open_rreturn_from_mods_page()
 
@@ -581,7 +581,7 @@ def test_118_mods_global_vs_world_settings(h):
 
         sx, sy = ui_pt("tab.scrub")
         h.raw_send(f"click-at {sx} {sy}")
-        time.sleep(0.15)
+        time.sleep(0.06)
         bg_scrub = ui_bounds()
         assert bg_scrub.get("active_tab") == "scrub", bg_scrub
         assert "jump.open_players" not in bg_scrub["controls"], bg_scrub["controls"].keys()
@@ -589,23 +589,23 @@ def test_118_mods_global_vs_world_settings(h):
         assert "tab.slots" not in bg_scrub["controls"], bg_scrub["controls"].keys()
         sc_x, sc_y = ui_pt("opt.scrub_enabled")
         h.raw_send(f"click-at {sc_x} {sc_y}")
-        time.sleep(0.15)
+        time.sleep(0.06)
 
         rb_x, rb_y = ui_pt("tab.rollback")
         h.raw_send(f"click-at {rb_x} {rb_y}")
-        time.sleep(0.15)
+        time.sleep(0.06)
         g_ax, g_ay = ui_pt("opt.auto_save")
         h.raw_send(f"click-at {g_ax} {g_ay}")
-        time.sleep(0.15)
+        time.sleep(0.06)
         dx, dy = ui_pt("opt.death_rollback")
         h.raw_send(f"click-at {dx} {dy}")
-        time.sleep(0.15)
+        time.sleep(0.06)
         bx, by = ui_pt("opt.blocks")
         h.raw_send(f"click-at {bx} {by}")
-        time.sleep(0.2)
+        time.sleep(0.10)
         rb_pts = dict(ui_bounds()["controls"])
         h.raw_send(f"screenshot {scratch_dir / 'global_mods_menu.png'}")
-        time.sleep(0.15)
+        time.sleep(0.06)
 
         assert global_cfg_path.is_file(), f"Expected global settings at {global_cfg_path}"
         g_cfg = json.loads(global_cfg_path.read_text(encoding="utf-8"))
@@ -622,7 +622,7 @@ def test_118_mods_global_vs_world_settings(h):
         assert json.loads(world_a_cfg_path.read_text(encoding="utf-8")) == world_a_before
 
         h.raw_send("key esc tap")
-        time.sleep(0.2)
+        time.sleep(0.08)
         bg_closed = ui_bounds()
         assert bg_closed.get("global_open") is False, bg_closed
         assert h.screen().get("screen") == "options", f"Expected options after closing modal, got: {h.screen()}"
@@ -630,10 +630,10 @@ def test_118_mods_global_vs_world_settings(h):
             scr = h.screen().get("screen")
             if scr == "options":
                 h.raw_send("key esc tap")
-                time.sleep(0.2)
+                time.sleep(0.08)
             elif scr == "paused":
                 h.raw_send("resume")
-                time.sleep(0.2)
+                time.sleep(0.08)
             else:
                 break
         assert h.screen().get("screen") == "playing", f"Expected playing after exiting Mods, got: {h.screen()}"
@@ -660,31 +660,31 @@ def test_118_mods_global_vs_world_settings(h):
         mods_btn = next((b for b in title_btns if b.get("label") in ("Mods", "Mods...", "Моды")), None)
         assert mods_btn is not None, f"Missing Mods button on title screen: {title_btns}"
         h.raw_send(f"click-button {mods_btn['label']}")
-        time.sleep(0.2)
+        time.sleep(0.08)
         mods_btns = h.screen().get("buttons", [])
         assert any(b.get("label") in ("Config", "Настройки") for b in mods_btns), (
             f"Expected Mods screen after clicking Mods on title, got: {mods_btns}"
         )
         open_rreturn_from_mods_page()
-        time.sleep(0.15)
+        time.sleep(0.08)
         h.raw_send(f"screenshot {scratch_dir / 'global_title_mods_menu.png'}")
-        time.sleep(0.15)
+        time.sleep(0.06)
 
         dx, dy = rb_pts["opt.death_rollback"]
         h.raw_send(f"click-at {dx} {dy}")
-        time.sleep(0.15)
+        time.sleep(0.06)
         bx, by = rb_pts["opt.blocks"]
         h.raw_send(f"click-at {bx} {by}")
-        time.sleep(0.15)
+        time.sleep(0.06)
         g_ax, g_ay = rb_pts["opt.auto_save"]
         h.raw_send(f"click-at {g_ax} {g_ay}")
-        time.sleep(0.15)
+        time.sleep(0.06)
         sx, sy = rb_pts["tab.scrub"]
         h.raw_send(f"click-at {sx} {sy}")
-        time.sleep(0.15)
+        time.sleep(0.06)
         sc_x, sc_y = bg_scrub["controls"]["opt.scrub_enabled"]
         h.raw_send(f"click-at {sc_x} {sc_y}")
-        time.sleep(0.2)
+        time.sleep(0.08)
         g_reset = json.loads(global_cfg_path.read_text(encoding="utf-8"))
         assert g_reset["death_rollback"] is True and g_reset["scrub"]["enabled"] is False, g_reset
         assert g_reset["autosave"]["auto_save"] is True, g_reset
@@ -692,7 +692,7 @@ def test_118_mods_global_vs_world_settings(h):
 
         cx, cy = rb_pts["close"]
         h.raw_send(f"click-at {cx} {cy}")
-        time.sleep(0.2)
+        time.sleep(0.08)
         after_close_btns = h.screen().get("buttons", [])
         assert any(b.get("label") in ("Config", "Настройки") for b in after_close_btns), (
             f"Expected return to Mods screen after X close, got: {after_close_btns}"
@@ -702,7 +702,7 @@ def test_118_mods_global_vs_world_settings(h):
             back_btn = next((b for b in btns_now if b.get("label") in ("Back", "Назад", "Done", "Готово")), None)
             if back_btn is not None:
                 h.raw_send(f"click-button {back_btn['label']}")
-                time.sleep(0.2)
+                time.sleep(0.08)
             else:
                 break
         final_title_btns = h.screen().get("buttons", [])
@@ -715,10 +715,10 @@ def test_118_mods_global_vs_world_settings(h):
                 scr = h.screen().get("screen")
                 if scr in ("mod", "options"):
                     h.raw_send("key esc tap")
-                    time.sleep(0.2)
+                    time.sleep(0.08)
                 elif scr == "paused":
                     h.raw_send("resume")
-                    time.sleep(0.2)
+                    time.sleep(0.08)
                 else:
                     break
             except Exception:
@@ -782,10 +782,10 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
             )
 
         h.raw_send("key k tap")
-        h.wait(2)
+        h.wait(1)
         px, py = ui_pt("tab.players")
         h.raw_send(f"click-at {px} {py}")
-        h.wait(4)
+        h.wait(2)
         b_pl = ui_bounds()
         ctrls = b_pl["controls"]
         for expected in ("anchor.mode.manual", "anchor.mode.everyone", "anchor.mode.rotating"):
@@ -806,7 +806,7 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
         ):
             sx, sy = ui_pt(seg)
             h.raw_send(f"click-at {sx} {sy}")
-            h.wait(2)
+            h.wait(1)
             assert h.rreturn("json").get("anchor_mode") == expected_mode, (
                 f"Clicking {seg} did not set {expected_mode}: {h.rreturn('json')}"
             )
@@ -816,10 +816,10 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
         h.rreturn("anchor mode multi")
         assert h.rreturn("json").get("anchor_mode") == "manual"
         h.raw_send("key esc tap")
-        h.wait(2)
+        h.wait(1)
 
         h.raw_send("options mods")
-        h.wait(2)
+        h.wait(1)
         btns = h.screen().get("buttons", [])
         open_btn = next((b for b in btns if b.get("label") in ("Open Mods Folder", "Открыть папку модов")), None)
         back_btn = next((b for b in btns if b.get("label") in ("Back", "Назад")), None)
@@ -827,11 +827,11 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
         left = (gui_w - min(gui_w, 404)) // 2
         for row_idx in (2, 0, 1, 3, 4, 5):
             h.raw_send(f"click-at {left + 40} {34 + row_idx * 28 + 14}")
-            time.sleep(0.15)
+            time.sleep(0.06)
             cand = next((b for b in h.screen().get("buttons", []) if b.get("label") in ("Config", "Настройки")), None)
             if cand and cand.get("enabled"):
                 h.raw_send(f"click-at {int(round(cand['x'] + cand['w'] * 0.5))} {int(round(cand['y'] + cand['h'] * 0.5))}")
-                time.sleep(0.2)
+                time.sleep(0.08)
                 break
         bg = ui_bounds()
         assert bg.get("mode") == "global" and bg.get("global_open") is True, bg
@@ -839,17 +839,17 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
         sub = bg.get("header_sub", "").lower()
         assert "нов" in sub or "new" in sub, f"Expected new-worlds subtitle in Global header: {bg}"
         h.raw_send("key esc tap")
-        time.sleep(0.2)
+        time.sleep(0.08)
     finally:
         for _ in range(3):
             try:
                 scr = h.screen().get("screen")
                 if scr in ("mod", "options"):
                     h.raw_send("key esc tap")
-                    time.sleep(0.2)
+                    time.sleep(0.08)
                 elif scr == "paused":
                     h.raw_send("resume")
-                    time.sleep(0.2)
+                    time.sleep(0.08)
                 else:
                     break
             except Exception:

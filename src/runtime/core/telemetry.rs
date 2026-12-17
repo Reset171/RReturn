@@ -592,6 +592,14 @@ pub fn report_status_json(game: &Game<'_>) -> String {
         "det_tnt_impulse".to_owned(),
         serde_json::Value::Bool(with_state(|st| st.det_tnt_impulse)),
     );
+    map.insert(
+        "patrol_next_tick".to_owned(),
+        serde_json::Value::from(game.rreturn_patrol_next_tick()),
+    );
+    map.insert(
+        "trader_tick_delay".to_owned(),
+        serde_json::Value::from(current_trader_tick_delay()),
+    );
     serde_json::to_string_pretty(&serde_json::Value::Object(map)).unwrap_or_else(|_| "{}".to_owned())
 }
 

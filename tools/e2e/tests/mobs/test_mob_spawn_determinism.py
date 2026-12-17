@@ -26,14 +26,21 @@ def _game_time(h):
     return int(gt)
 
 
-def _step_until(h, target_gt, label, timeout_polls=160):
+def _step_until(h, target_gt, label, timeout_polls=160, is_sprint=False):
     gt = _game_time(h)
     last_gt = gt
     last_progress_ts = time.time()
     for _ in range(timeout_polls):
         if gt >= target_gt:
             return gt
-        h.wait(2)
+        rem = target_gt - gt
+        if is_sprint:
+            if rem > 500:
+                time.sleep(0.18)
+            elif rem > 80:
+                time.sleep(0.04)
+        else:
+            h.wait(max(1, min(8, rem)))
         gt = _game_time(h)
         if gt > last_gt:
             last_gt = gt
@@ -49,13 +56,13 @@ def _step_until(h, target_gt, label, timeout_polls=160):
 def _step_ticks(h, n, label):
     gt = _game_time(h)
     h.command(f"tick step {n}")
-    return _step_until(h, gt + n, label, timeout_polls=max(120, n // 2 + 60))
+    return _step_until(h, gt + n, label, timeout_polls=max(120, n // 2 + 60), is_sprint=False)
 
 
 def _sprint_ticks(h, n, label):
     gt = _game_time(h)
     h.command(f"tick sprint {n}")
-    return _step_until(h, gt + n, label, timeout_polls=max(240, n // 4 + 240))
+    return _step_until(h, gt + n, label, timeout_polls=max(400, n // 4 + 400), is_sprint=True)
 
 
 def _stabilize_chunks(h, max_polls=120):
@@ -73,7 +80,7 @@ def _stabilize_chunks(h, max_polls=120):
         else:
             stable = 0
             last = cur
-        h.wait(2)
+        h.wait(1)
     return last
 
 
@@ -449,20 +456,18 @@ def test_136_custom_spawner_schedules_rollback_determinism(h):
         h.save()
         h.wait(4)
         sd_start = _read_trader_spawn_delay(world_dir)
-        sd_base = None
-        for idx in range(13):
-            _sprint_ticks(h, 100, f"trader_align_{idx}")
-            h.command("tick freeze")
-            h.wait(2)
-            h.save()
-            h.wait(3)
-            cur_sd = _read_trader_spawn_delay(world_dir)
-            if cur_sd is not None and cur_sd != sd_start:
-                sd_base = cur_sd
-                break
-        assert sd_base is not None, (
-            f"Wandering trader did not cross due countdown within 1300t (start={sd_start})"
+        st_init = h.rreturn("status --json")
+        td_init = int(st_init.get("trader_tick_delay", 1200))
+        _sprint_ticks(h, max(1, td_init + 4), "trader_align")
+        h.command("tick freeze")
+        h.wait(1)
+        h.save()
+        h.wait(3)
+        cur_sd = _read_trader_spawn_delay(world_dir)
+        assert cur_sd is not None and cur_sd != sd_start, (
+            f"Wandering trader did not cross due countdown after {td_init + 4}t (start={sd_start}, cur={cur_sd})"
         )
+        sd_base = cur_sd
         _sprint_ticks(h, 600, "trader_mid_600")
         h.command("tick freeze")
         h.wait(2)
@@ -501,15 +506,20 @@ def test_136_custom_spawner_schedules_rollback_determinism(h):
         _check_trader_due("disk_load_trader")
 
         h.rreturn("load sched136_init")
-        h.wait(2)
+        h.wait(1)
         h.command("time set 125000")
         h.command("gamerule spawn_mobs true")
-        gt_before_sprint = _game_time(h)
-        h.command("tick sprint 11800")
-        _step_until(h, gt_before_sprint + 11800, "patrol_sprint_11800", timeout_polls=1200)
+        cur_patrol = int(h.rreturn("status --json").get("patrol_next_tick", 0))
+        if cur_patrol <= 300:
+            _sprint_ticks(h, max(1, cur_patrol + 10), "patrol_rearm")
+            cur_patrol = int(h.rreturn("status --json").get("patrol_next_tick", 0))
+        assert cur_patrol > 300, f"Expected patrol_next_tick > 300 after rearm, got {cur_patrol}"
+        _sprint_ticks(h, cur_patrol - 250, "patrol_warmup")
+        rem_patrol = int(h.rreturn("status --json").get("patrol_next_tick", 0))
+        assert 50 <= rem_patrol <= 350, f"Expected patrol_next_tick near 250 after warmup, got {rem_patrol}"
         h.command("tick freeze")
-        h.wait(2)
-        # Clear wild cave mobs accumulated during the 11800t warm-up before saving so
+        h.wait(1)
+        # Clear wild cave mobs accumulated during the warm-up before saving so
         # Disk reload (purge_memory) does not reload pre-existing mobs whose private
         # GoalSelector/Navigation timers Horizon stores outside crates/horizon-client/src/game/.
         h.command("gamerule spawn_mobs false")
@@ -522,12 +532,12 @@ def test_136_custom_spawner_schedules_rollback_determinism(h):
         h.rreturn("save sched136_patrol_near")
         h.wait(2)
 
+        patrol_win_ticks = rem_patrol + 150
+
         def _run_patrol_window(label):
-            gt0 = _game_time(h)
-            h.command("tick sprint 1600")
-            _step_until(h, gt0 + 1600, f"{label}_sprint_1600", timeout_polls=400)
+            _sprint_ticks(h, patrol_win_ticks, f"{label}_sprint_{patrol_win_ticks}")
             h.command("tick freeze")
-            h.wait(2)
+            h.wait(1)
             for pulse in range(3):
                 h.command("setblock 2603 65 2603 minecraft:redstone_block")
                 _step_ticks(h, 4, f"{label}_p{pulse}_on")
@@ -537,20 +547,26 @@ def test_136_custom_spawner_schedules_rollback_determinism(h):
 
         patrol_run1 = _run_patrol_window("run1_patrol")
 
+        def _wait_streaming_settled():
+            for _ in range(60):
+                if not h.rreturn("status --json").get("streaming_busy", False):
+                    return
+                h.wait(1)
+
         h.rreturn("load sched136_patrol_near")
-        h.wait(2)
+        _wait_streaming_settled()
         patrol_ram = _run_patrol_window("ram_load_patrol")
         _assert_records_match("RAM load PatrolSpawner schedule", patrol_ram, patrol_run1)
 
         h.rreturn("purge_memory")
         h.wait(2)
         h.rreturn("load sched136_patrol_near")
-        h.wait(2)
+        _wait_streaming_settled()
         patrol_disk = _run_patrol_window("disk_load_patrol")
         _assert_records_match("Disk load PatrolSpawner schedule", patrol_disk, patrol_run1)
 
         h.rreturn("load sched136_patrol_near")
-        h.wait(2)
+        _wait_streaming_settled()
         h.rreturn("scrub on")
         h.wait(3)
         gt_s0 = _game_time(h)

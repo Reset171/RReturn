@@ -1,6 +1,7 @@
 """Tests 2, 3, 130, 156: Massive TNT explosions, future ignition isolation & TNT RNG window."""
 
 import re
+import time
 from .. import setup_clean_env
 
 
@@ -69,12 +70,17 @@ def _capture_tnt_volume(h, server=False):
     }
 
 
-def _step_until(h, target_gt, label):
-    for _ in range(150):
+def _step_until(h, target_gt, label, is_sprint=False):
+    for _ in range(300):
         st = h.rreturn("status --json")
-        if st.get("game_time", -1) >= target_gt:
+        gt = st.get("game_time", -1)
+        if gt >= target_gt:
             return st
-        h.wait(2)
+        if is_sprint:
+            rem = target_gt - gt
+            time.sleep(0.10 if rem > 80 else 0.03)
+        else:
+            h.wait(2)
     raise AssertionError(f"{label}: failed to reach game_time {target_gt}: {h.rreturn('status --json')}")
 
 
@@ -308,9 +314,13 @@ def _parse_motion_vec3(raw):
 
 
 def _advance_frozen_ticks(h, n, label):
+    ticks = int(n)
     gt0 = h.rreturn("status --json")["game_time"]
-    h.command(f"tick step {int(n)}")
-    return _step_until(h, gt0 + int(n), label)
+    if ticks >= 16:
+        h.command(f"tick sprint {ticks}")
+        return _step_until(h, gt0 + ticks, label, is_sprint=True)
+    h.command(f"tick step {ticks}")
+    return _step_until(h, gt0 + ticks, label, is_sprint=False)
 
 
 def _prime_tnt_at_spot(h, x, y, z):

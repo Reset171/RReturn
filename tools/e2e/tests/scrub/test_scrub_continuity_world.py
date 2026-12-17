@@ -433,12 +433,16 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         h.command("forceload remove all")
         h.tp(240.5, 65.0, 236.5)
         h.ensure_loaded(240, 64, 236, timeout_ticks=120)
-        if _client_mobs(64):
-            h.command("kill @e[type=!player,distance=..80]")
-            for _ in range(15):
-                if not _client_mobs(64):
-                    break
-                h.wait(2)
+        h.ensure_loaded(224, 64, 224, timeout_ticks=120)
+        h.ensure_loaded(248, 64, 248, timeout_ticks=120)
+        h.command("kill @e[type=!player,distance=..96]")
+        # Wait full death animation (>=20 ticks) so dying wild mobs despawn on client too.
+        h.wait(24)
+        for _ in range(15):
+            if not _client_mobs(64):
+                break
+            h.wait(2)
+        assert not _client_mobs(64), f"Stray wild mobs near villager site: {_client_mobs(64)}"
         h.command("fill 234 64 234 246 64 246 minecraft:stone")
         h.command("fill 234 65 234 246 72 246 minecraft:air")
         h.command(

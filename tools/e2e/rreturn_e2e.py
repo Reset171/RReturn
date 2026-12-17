@@ -226,6 +226,82 @@ from tools.e2e.tests.scrub.test_scrub_disk_buffer import (
 
 HEAVY_WORLD_GROUPS = {"chunks", "dimensions", "portals"}
 
+# Empirical runtime weights (seconds) for LPT worker balancing; unreferenced tests default to 5s.
+_TEST_WEIGHT_SEC = {
+    136: 101,
+    154: 50,
+    130: 43,
+    135: 39,
+    158: 38,
+    152: 34,
+    134: 33,
+    124: 31,
+    137: 27,
+    159: 26,
+    138: 25,
+    123: 25,
+    153: 24,
+    127: 23,
+    118: 22,
+    157: 21,
+    139: 19,
+    122: 17,
+    110: 15,
+    156: 13,
+    128: 12,
+    126: 10,
+    140: 10,
+    129: 9,
+}
+
+
+def _resolve_worker_count(raw_workers, num_tests, use_default_socket, fresh_worlds):
+    if use_default_socket or not fresh_worlds or num_tests <= 1:
+        return 1
+    tok = str(raw_workers).strip().lower()
+    if tok == "auto":
+        if num_tests < 12:
+            return 1
+        cpus = os.cpu_count() or 2
+        return max(1, min(4, cpus // 3, num_tests))
+    try:
+        n = int(tok)
+    except ValueError:
+        raise ValueError(f"Invalid --workers value {raw_workers!r}: expected integer >= 1 or 'auto'")
+    if n < 1:
+        raise ValueError(f"Invalid --workers value {raw_workers!r}: expected >= 1")
+    return min(n, num_tests)
+
+
+def _build_worker_batches(selected, workers):
+    """LPT-balanced worker partitioning keeping world_settings on one worker for config isolation."""
+    if workers <= 1:
+        return [list(selected)]
+    units = []
+    ws_group = [t for t in selected if t[2] == "world_settings"]
+    if ws_group:
+        units.append((sum(_TEST_WEIGHT_SEC.get(t[0], 5) for t in ws_group), ws_group))
+    for grp in sorted(HEAVY_WORLD_GROUPS):
+        grp_items = [t for t in selected if t[2] == grp]
+        if grp_items:
+            units.append((sum(_TEST_WEIGHT_SEC.get(t[0], 5) for t in grp_items), grp_items))
+    for t in selected:
+        if t[2] == "world_settings" or t[2] in HEAVY_WORLD_GROUPS:
+            continue
+        units.append((_TEST_WEIGHT_SEC.get(t[0], 5), [t]))
+
+    units.sort(key=lambda u: (-u[0], u[1][0][0]))
+    loads = [0] * workers
+    batches = [[] for _ in range(workers)]
+    for weight, items in units:
+        idx = min(range(workers), key=lambda i: (loads[i], len(batches[i]), i))
+        batches[idx].extend(items)
+        loads[idx] += weight
+
+    for b in batches:
+        b.sort(key=lambda t: t[0])
+    return [b for b in batches if b]
+
 
 class TestRunner:
     def __init__(self, harness, worker_label=""):
@@ -549,9 +625,9 @@ def main():
     )
     parser.add_argument(
         "--workers",
-        type=int,
-        default=1,
-        help="Number of parallel game instances to run tests across (default: 1)",
+        type=str,
+        default="auto",
+        help="Number of parallel isolated game instances ('auto' or integer >= 1; default: auto)",
     )
     parser.add_argument(
         "--in-place",
@@ -632,9 +708,13 @@ def main():
             key=lambda t: t[0],
         )
 
-    workers = max(1, min(args.workers, len(selected)))
     fresh_worlds = not args.in_place
     use_default_socket = bool(args.attach_live)
+    try:
+        workers = _resolve_worker_count(args.workers, len(selected), use_default_socket, fresh_worlds)
+    except ValueError as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        sys.exit(2)
     print(
         f"\n[RReturn E2E] Running {len(selected)} tests (workers={workers}, "
         f"isolated={not use_default_socket}, fresh_worlds={fresh_worlds})"
@@ -652,10 +732,8 @@ def main():
             )
         ]
     else:
-        batches = [[] for _ in range(workers)]
-        for idx, item in enumerate(selected):
-            batches[idx % workers].append(item)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        batches = _build_worker_batches(selected, workers)
+        with ThreadPoolExecutor(max_workers=len(batches)) as pool:
             futures = [
                 pool.submit(
                     run_worker_batch,
@@ -666,7 +744,6 @@ def main():
                     args.keep_worlds,
                 )
                 for w_idx, batch in enumerate(batches)
-                if batch
             ]
             runners = [f.result() for f in futures]
 

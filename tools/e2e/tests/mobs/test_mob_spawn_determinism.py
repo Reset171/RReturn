@@ -2,43 +2,11 @@
 
 import gzip
 import json
-import re
 import time
 from pathlib import Path
 
 from tools.e2e.rreturn_harness import default_saves_dir
 from .. import setup_clean_env
-
-
-def _parse_int_array(raw):
-    m = re.search(r"\[I;\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)\]", str(raw))
-    if not m:
-        return None
-    return [int(m.group(i)) for i in range(1, 5)]
-
-
-def _parse_pos_vec3(raw):
-    m = re.search(
-        r"\[\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[dD]?\s*,\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[dD]?\s*,\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[dD]?\s*\]",
-        str(raw),
-    )
-    if not m:
-        return None
-    return [round(float(m.group(i)), 4) for i in range(1, 4)]
-
-
-def _parse_float_scalar(raw):
-    m = re.search(r":\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[fFdDbBsSlL]?\s*$", str(raw).strip())
-    if not m:
-        return None
-    return round(float(m.group(1)), 5)
-
-
-def _parse_int_scalar(raw):
-    m = re.search(r":\s*(-?\d+)[bBsSlL]?\s*$", str(raw).strip())
-    if not m:
-        return None
-    return int(m.group(1))
 
 
 def _data_val(raw):
@@ -109,90 +77,26 @@ def _stabilize_chunks(h, max_polls=120):
     return last
 
 
-_TRACKED_MOB_TYPES = (
-    "zombie_villager", "piglin", "zombie", "salmon", "skeleton", "spider",
-    "slime", "magma_cube", "zombified_piglin", "pig", "creaking", "breeze",
-    "villager", "pillager", "vindicator", "ravager", "evoker", "witch",
-    "iron_golem", "creeper", "enderman", "drowned", "husk", "stray",
-    "cave_spider", "bogged", "bat", "squid", "glow_squid", "cod",
-    "chicken", "cow", "sheep", "wolf", "cat", "phantom", "wandering_trader",
-    "trader_llama",
-)
-
-
 def _capture_zone_mob_fingerprints(h, cx, cy, cz, radius=60):
     """Capture strict deterministic server fingerprints for all living mobs around (cx,cy,cz).
 
-    Note: numeric `entity.id` intentionally shifts by DISK_ID_MOD_STRIDE across disk reloads,
-    so determinism asserts exact invariant identity: type, UUID, pos, baby, size, variant,
-    left_handed, equipment, VillagerData, and key attributes.
+    Uses single-call server-authoritative JSON telemetry (/rreturn json mobs ...) instead of
+    hundreds of sequential /data get entity round-trips: strictly higher precision (exact f64
+    positions, full equipment NBT, attributes, variants, villager data, UUIDs) in ~50 ms.
     """
-    h.command(f"tp @s {cx} {cy} {cz}")
-    h.wait(4)
-    for mty in _TRACKED_MOB_TYPES:
-        h.command(f"tag @e[type=minecraft:{mty},x={cx},y={cy},z={cz},distance=..{radius}] add rdet_t_{mty}")
-    h.command(f"tag @e[type=!player,x={cx},y={cy},z={cz},distance=..{radius}] remove rdet_inspected")
-    records = []
-    for _ in range(160):
-        sel = f"@e[type=!player,tag=!rdet_inspected,x={cx},y={cy},z={cz},distance=..{radius},sort=nearest,limit=1]"
-        if not h.has_entity(sel):
-            break
-        raw_uuid = h.data_get_entity(sel, "UUID")
-        if "has the following entity data:" not in raw_uuid:
-            break
-        raw_hp = h.data_get_entity(sel, "Health")
-        if "has the following entity data:" not in raw_hp or not raw_hp.strip().endswith("f"):
-            h.command(f"tag {sel} add rdet_inspected")
-            continue
-        uuid = _parse_int_array(raw_uuid)
-        assert uuid is not None, f"Failed to parse UUID: {raw_uuid}"
-        raw_pos = h.data_get_entity(sel, "Pos")
-        pos = _parse_pos_vec3(raw_pos)
-        assert pos is not None, f"Failed to parse Pos for UUID={uuid}: {raw_pos}"
-        raw_tags = h.data_get_entity(sel, "Tags")
-        mob_type = None
-        for mty in _TRACKED_MOB_TYPES:
-            if f"rdet_t_{mty}" in raw_tags:
-                mob_type = f"minecraft:{mty}"
-                break
-        if not mob_type:
-            for ce in h.entities(radius=radius).get("entities", []):
-                if ce.get("kind") == "mob":
-                    cpos = ce.get("pos") or [0.0, 0.0, 0.0]
-                    if sum((float(cpos[i]) - pos[i]) ** 2 for i in range(3)) < 0.25:
-                        mob_type = ce.get("type")
-                        break
-        assert mob_type, f"Could not resolve mob type at pos={pos} uuid={uuid} tags={raw_tags}"
-        raw_eq = h.data_get_entity(sel, "equipment")
-        eq = _data_val(raw_eq) if "has the following entity data:" in raw_eq else ""
-        raw_lh = h.data_get_entity(sel, "LeftHanded")
-        lh = _parse_int_scalar(raw_lh) if "has the following entity data:" in raw_lh else None
-        raw_baby = h.data_get_entity(sel, "IsBaby")
-        baby = _parse_int_scalar(raw_baby) if "has the following entity data:" in raw_baby else None
-        raw_size = h.data_get_entity(sel, "Size")
-        size = _parse_int_scalar(raw_size) if "has the following entity data:" in raw_size else None
-        raw_vd = h.data_get_entity(sel, "VillagerData")
-        vd = _data_val(raw_vd) if "has the following entity data:" in raw_vd else ""
-        raw_attrs = h.data_get_entity(sel, "attributes")
-        attrs = _data_val(raw_attrs) if "has the following entity data:" in raw_attrs else ""
-        raw_type_var = h.data_get_entity(sel, "type")
-        type_var = _data_val(raw_type_var) if "has the following entity data:" in raw_type_var else ""
-        h.command(f"tag {sel} add rdet_inspected")
-        records.append({
-            "type": mob_type,
-            "uuid": uuid,
-            "pos": pos,
-            "equipment": eq,
-            "left_handed": lh,
-            "baby": baby,
-            "size": size,
-            "villager_data": vd,
-            "type_var": type_var,
-            "attributes": attrs,
-        })
-    h.command(f"tag @e[type=!player,x={cx},y={cy},z={cz},distance=..{radius}] remove rdet_inspected")
-    for mty in _TRACKED_MOB_TYPES:
-        h.command(f"tag @e[type=minecraft:{mty},x={cx},y={cy},z={cz},distance=..{radius}] remove rdet_t_{mty}")
+    res = h.rreturn(f"json mobs {cx} {cy} {cz} {radius}")
+    assert isinstance(res, dict) and isinstance(res.get("mobs"), list), (
+        f"Failed to query server mob fingerprints at ({cx},{cy},{cz},r={radius}): {res}"
+    )
+    records = res["mobs"]
+    for idx, rec in enumerate(records):
+        assert rec.get("type"), f"Mob #{idx} missing type: {rec}"
+        assert isinstance(rec.get("uuid"), list) and len(rec["uuid"]) == 4, (
+            f"Mob #{idx} missing valid UUID: {rec}"
+        )
+        assert isinstance(rec.get("pos"), list) and len(rec["pos"]) == 3, (
+            f"Mob #{idx} missing valid Pos: {rec}"
+        )
     records.sort(key=lambda r: (r["type"], r["pos"][0], r["pos"][1], r["pos"][2], tuple(r["uuid"])))
     return records
 

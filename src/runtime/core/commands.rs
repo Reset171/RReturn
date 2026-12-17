@@ -41,7 +41,13 @@ pub fn execute_rreturn_command(
     let words: Vec<&str> = command.split_whitespace().collect();
     let sub = words.get(1).copied().unwrap_or("status");
     let reply = match sub {
-        "json" => report_status_json(game),
+        "json" => {
+            if words.get(2).copied() == Some("mobs") {
+                report_zone_mobs_json(game, &words[3..])
+            } else {
+                report_status_json(game)
+            }
+        }
         "status" => {
             if words.get(2).copied() == Some("--json") {
                 report_status_json(game)

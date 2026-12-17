@@ -5,6 +5,7 @@ use super::disk_persist::*;
 use super::restore::*;
 use super::snapshots::*;
 use super::types::*;
+use horizon_core::nbt::Tag;
 use horizon_world::registry::BlockStateId;
 
 fn fnv_mix_u64(h: &mut u64, v: u64) {
@@ -806,4 +807,129 @@ pub fn capture_last_commit_continuity(game: &Game<'_>) {
 
 pub fn last_commit_continuity_json() -> String {
     LAST_COMMIT_CONTINUITY_JSON.with(|c| c.borrow().clone().unwrap_or_else(|| "{}".to_owned()))
+}
+
+fn nbt_tag_to_json(tag: &Tag) -> serde_json::Value {
+    match tag {
+        Tag::End => serde_json::Value::Null,
+        Tag::Byte(v) => serde_json::Value::from(*v),
+        Tag::Short(v) => serde_json::Value::from(*v),
+        Tag::Int(v) => serde_json::Value::from(*v),
+        Tag::Long(v) => serde_json::Value::from(*v),
+        Tag::Float(bits) => serde_json::Value::from(f32::from_bits(*bits)),
+        Tag::Double(bits) => serde_json::Value::from(f64::from_bits(*bits)),
+        Tag::String(s) => serde_json::Value::String(s.to_string_lossy()),
+        Tag::ByteArray(v) => serde_json::Value::Array(
+            v.iter().map(|&x| serde_json::Value::from(x)).collect(),
+        ),
+        Tag::IntArray(v) => serde_json::Value::Array(
+            v.iter().map(|&x| serde_json::Value::from(x)).collect(),
+        ),
+        Tag::LongArray(v) => serde_json::Value::Array(
+            v.iter().map(|&x| serde_json::Value::from(x)).collect(),
+        ),
+        Tag::List(items) => {
+            serde_json::Value::Array(items.iter().map(nbt_tag_to_json).collect())
+        }
+        Tag::Compound(map) => {
+            let mut sorted: Vec<(String, serde_json::Value)> = map
+                .iter()
+                .map(|(k, v)| (k.to_string_lossy(), nbt_tag_to_json(v)))
+                .collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut out = serde_json::Map::new();
+            for (k, v) in sorted {
+                out.insert(k, v);
+            }
+            serde_json::Value::Object(out)
+        }
+    }
+}
+
+pub fn report_zone_mobs_json(game: &Game<'_>, args: &[&str]) -> String {
+    let parse_f = |idx: usize| -> Option<f64> { args.get(idx)?.parse::<f64>().ok() };
+    let (Some(cx), Some(cy), Some(cz), Some(radius)) = (
+        parse_f(0),
+        parse_f(1),
+        parse_f(2),
+        parse_f(3),
+    ) else {
+        return r#"{"error":"usage: rreturn json mobs <cx> <cy> <cz> <radius>"}"#.to_owned();
+    };
+    let r2 = radius * radius;
+    let mut entries: Vec<(&str, [f64; 3], Option<[i32; 4]>, serde_json::Value)> = Vec::new();
+    for m in game.mobs.iter() {
+        if m.removed {
+            continue;
+        }
+        let dx = m.position.x - cx;
+        let dy = m.position.y - cy;
+        let dz = m.position.z - cz;
+        if dx * dx + dy * dy + dz * dz > r2 {
+            continue;
+        }
+        let uuid = game.persist.uuids.get(&m.id).copied();
+        let pos = [m.position.x, m.position.y, m.position.z];
+        let prof = match &m.extra.profession {
+            horizon_client::mobs::villager::ProfessionState::None => "none".to_owned(),
+            horizon_client::mobs::villager::ProfessionState::Vanilla(v) => format!("vanilla:{v}"),
+            horizon_client::mobs::villager::ProfessionState::Unresolved(s) => s.clone(),
+            horizon_client::mobs::villager::ProfessionState::Registered { id, .. } => id.to_string(),
+        };
+        let eq = m
+            .extra
+            .equipment
+            .write()
+            .map(|tag| nbt_tag_to_json(&tag))
+            .unwrap_or(serde_json::Value::Null);
+        let attrs = if let Some(a) = m.extra.attributes.as_deref() {
+            let mut bases: Vec<(&str, f64)> = a.bases.iter().map(|(at, v)| (at.name(), *v)).collect();
+            bases.sort_by(|x, y| x.0.cmp(y.0).then_with(|| x.1.to_bits().cmp(&y.1.to_bits())));
+            let mods: Vec<serde_json::Value> = a
+                .modifiers
+                .iter()
+                .map(|md| {
+                    let op = match md.op {
+                        horizon_client::mobs::finalize::Op::AddValue => 0u8,
+                        horizon_client::mobs::finalize::Op::AddMultipliedBase => 1u8,
+                        horizon_client::mobs::finalize::Op::AddMultipliedTotal => 2u8,
+                    };
+                    serde_json::json!([md.attr.name(), md.id.as_ref(), md.amount, op])
+                })
+                .collect();
+            let mut am = serde_json::Map::new();
+            am.insert("bases".to_owned(), serde_json::to_value(&bases).unwrap_or(serde_json::Value::Null));
+            am.insert("modifiers".to_owned(), serde_json::Value::Array(mods));
+            serde_json::Value::Object(am)
+        } else {
+            serde_json::Value::Null
+        };
+        let mut obj = serde_json::Map::new();
+        obj.insert("type".to_owned(), serde_json::Value::String(m.kind.id.clone()));
+        obj.insert("uuid".to_owned(), serde_json::to_value(uuid).unwrap_or(serde_json::Value::Null));
+        obj.insert("pos".to_owned(), serde_json::to_value(pos).unwrap_or(serde_json::Value::Null));
+        obj.insert("left_handed".to_owned(), serde_json::Value::Bool(m.extra.left_handed));
+        obj.insert("baby".to_owned(), serde_json::Value::Bool(m.is_baby()));
+        obj.insert("size".to_owned(), serde_json::Value::from(m.extra.size));
+        obj.insert(
+            "variant".to_owned(),
+            serde_json::json!([m.extra.variant, m.extra.variant2, m.extra.variant3]),
+        );
+        obj.insert("villager_level".to_owned(), serde_json::Value::from(m.extra.villager_level));
+        obj.insert("villager_profession".to_owned(), serde_json::Value::String(prof));
+        obj.insert("equipment".to_owned(), eq);
+        obj.insert("attributes".to_owned(), attrs);
+        entries.push((m.kind.id.as_str(), pos, uuid, serde_json::Value::Object(obj)));
+    }
+    entries.sort_by(|a, b| {
+        a.0.cmp(b.0)
+            .then_with(|| a.1[0].to_bits().cmp(&b.1[0].to_bits()))
+            .then_with(|| a.1[1].to_bits().cmp(&b.1[1].to_bits()))
+            .then_with(|| a.1[2].to_bits().cmp(&b.1[2].to_bits()))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let mobs: Vec<serde_json::Value> = entries.into_iter().map(|e| e.3).collect();
+    let mut root = serde_json::Map::new();
+    root.insert("mobs".to_owned(), serde_json::Value::Array(mobs));
+    serde_json::to_string(&serde_json::Value::Object(root)).unwrap_or_else(|_| "{}".to_owned())
 }

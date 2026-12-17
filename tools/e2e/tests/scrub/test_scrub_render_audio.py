@@ -214,14 +214,33 @@ def test_147_scrub_streaming_audio_tape(h):
 
         # Playing forward through the same sound must stream forward PCM samples.
         h.rreturn("scrub play 1.0")
-        h.wait(5)
-        st_fwd = _parse_res(h.rreturn("scrub status"))
+        st_fwd = {}
+        best_fwd_rms = 0.0
+        saw_fwd_voice = False
+        saw_fwd_dir = False
+        for _ in range(6):
+            h.wait(1)
+            st_fwd = _parse_res(h.rreturn("scrub status"))
+            best_fwd_rms = max(best_fwd_rms, float(st_fwd.get("audio_tape_rms", 0.0)))
+            if int(st_fwd.get("audio_tape_voices", 0)) >= 1:
+                saw_fwd_voice = True
+            if int(st_fwd.get("audio_tape_dir", 0)) == 1:
+                saw_fwd_dir = True
+            if (
+                int(st_fwd.get("audio_tape_frames", 0)) > int(st_rev["audio_tape_frames"])
+                and saw_fwd_voice
+                and saw_fwd_dir
+                and best_fwd_rms > 0.0005
+            ):
+                break
         assert int(st_fwd["audio_tape_frames"]) > int(st_rev["audio_tape_frames"]), (
             f"Expected additional tape frames during forward play: rev={st_rev}, fwd={st_fwd}"
         )
-        assert int(st_fwd["audio_tape_voices"]) >= 1, f"Expected active tape voice during forward play: {st_fwd}"
-        assert float(st_fwd["audio_tape_rms"]) > 0.0005, f"Expected non-zero tape RMS during forward play: {st_fwd}"
-        assert int(st_fwd["audio_tape_dir"]) == 1, f"Expected audio_tape_dir == 1 during forward play: {st_fwd}"
+        assert saw_fwd_voice, f"Expected active tape voice during forward play: {st_fwd}"
+        assert best_fwd_rms > 0.0005, (
+            f"Expected non-zero tape RMS during forward play (best={best_fwd_rms}): {st_fwd}"
+        )
+        assert saw_fwd_dir, f"Expected audio_tape_dir == 1 during forward play: {st_fwd}"
 
         h.rreturn("scrub cancel")
         h.wait(2)

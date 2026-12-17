@@ -432,6 +432,7 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
 
         h.command("forceload remove all")
         h.tp(240.5, 65.0, 236.5)
+        h.ensure_loaded(240, 64, 236, timeout_ticks=120)
         h.command("fill 234 64 234 246 64 246 minecraft:stone")
         h.command("fill 234 65 234 246 72 246 minecraft:air")
         h.command(
@@ -443,7 +444,11 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         h.command(
             'summon minecraft:villager 242.5 65.0 240.5 {NoAI:1b,Age:-24000,Tags:["t129_v3"],VillagerData:{type:"minecraft:snow",profession:"minecraft:none",level:1}}'
         )
-        h.wait(6)
+        for _ in range(20):
+            if len([e for e in _client_mobs(24) if e.get("type") == "minecraft:villager"]) == 3:
+                break
+            h.wait(2)
+        h.wait(2)
 
         h.command("fill -6 64 -6 8 64 8 minecraft:stone")
         h.command("fill -6 65 -6 8 72 8 minecraft:air")
@@ -462,7 +467,12 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         t_before_tp = _query_gametime(h)
 
         h.tp(240.5, 65.0, 236.5)
-        h.wait(12)
+        h.ensure_loaded(240, 64, 236, timeout_ticks=120)
+        for _ in range(40):
+            if len([e for e in _client_mobs(24) if e.get("type") == "minecraft:villager"]) == 3:
+                break
+            h.wait(2)
+        h.wait(4)
         t_at_villagers = _query_gametime(h)
 
         vil_mobs = [e for e in _client_mobs(24) if e.get("type") == "minecraft:villager"]

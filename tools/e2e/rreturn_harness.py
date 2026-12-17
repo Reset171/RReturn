@@ -175,7 +175,7 @@ class RReturnHarness:
                             self.socket_path.unlink(missing_ok=True)
                         except OSError:
                             pass
-            elif auto_launch and not launched and (time.time() - start > 1.5):
+            elif auto_launch and not launched and (self._owns_socket or time.time() - start > 1.5):
                 print(f"[Harness] Socket {self.socket_path} not found, launching isolated world '{self.world}'...")
                 if self.player_dir is None:
                     self.player_dir = Path(tempfile.mkdtemp(prefix="rreturn_player_"))

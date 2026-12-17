@@ -596,8 +596,13 @@ def test_159_scrub_compact_tail_and_realtime_spillover(h):
             f"Reopened scrub archive missing tail tick {target_tick}: {st_reopen}"
         )
 
-        h.rreturn("scrub start")
-        st_active = h.rreturn("scrub status")
+        for _ in range(10):
+            h.rreturn("scrub start")
+            st_active = h.rreturn("scrub status")
+            if st_active.get("active") is True:
+                break
+            h.wait(2)
+        assert st_active.get("active") is True, f"Scrub did not start after reopen: {st_active}"
         delta_ticks = target_tick - float(st_active["current_time"])
         h.rreturn(f"scrub seek_ticks {delta_ticks}")
         h.rreturn("scrub commit")

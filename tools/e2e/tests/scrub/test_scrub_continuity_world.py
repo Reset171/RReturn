@@ -433,6 +433,12 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         h.command("forceload remove all")
         h.tp(240.5, 65.0, 236.5)
         h.ensure_loaded(240, 64, 236, timeout_ticks=120)
+        if _client_mobs(64):
+            h.command("kill @e[type=!player,distance=..80]")
+            for _ in range(15):
+                if not _client_mobs(64):
+                    break
+                h.wait(2)
         h.command("fill 234 64 234 246 64 246 minecraft:stone")
         h.command("fill 234 65 234 246 72 246 minecraft:air")
         h.command(
@@ -536,11 +542,15 @@ def test_129_scrub_mob_species_villager_tp_and_dead_resurrection(h):
         h.wait(4)
 
         h.command('summon minecraft:cow 239.5 65.0 238.5 {NoAI:1b,Tags:["t129_cow"]}')
-        h.wait(6)
-        t_cow_alive = _query_gametime(h)
+        for _ in range(15):
+            if any(e.get("type") == "minecraft:cow" for e in _client_mobs(24)):
+                break
+            h.wait(2)
         assert any(e.get("type") == "minecraft:cow" for e in _client_mobs(24)), (
             f"Cow not visible before kill: {_client_mobs(24)}"
         )
+        h.wait(2)
+        t_cow_alive = _query_gametime(h)
 
         h.command("kill @e[tag=t129_cow]")
         h.wait(28)

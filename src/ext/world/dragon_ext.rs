@@ -309,6 +309,12 @@ impl DragonExt for Dragon {
             ("velocity", pack_vec3(self.velocity)),
             ("yaw", Tag::Float(self.yaw.to_bits())),
             ("previous_yaw", Tag::Float(self.previous_yaw.to_bits())),
+            ("body_yaw", Tag::Float(self.body_yaw.to_bits())),
+            ("previous_body_yaw", Tag::Float(self.previous_body_yaw.to_bits())),
+            ("head_yaw", Tag::Float(self.head_yaw.to_bits())),
+            ("previous_head_yaw", Tag::Float(self.previous_head_yaw.to_bits())),
+            ("body_last_stable_head", Tag::Float(self.body_last_stable_head.to_bits())),
+            ("body_head_stable_time", Tag::Int(self.body_head_stable_time)),
             ("yaw_accel", Tag::Float(self.yaw_accel.to_bits())),
             ("health", Tag::Float(self.health.to_bits())),
             ("hurt_time", Tag::Int(self.hurt_time)),
@@ -319,6 +325,9 @@ impl DragonExt for Dragon {
             ("old_flap", Tag::Float(self.old_flap.to_bits())),
             ("in_wall", Tag::Byte(i8::from(self.in_wall))),
             ("phase", pack_phase(&self.phase)),
+            ("aggressive", Tag::Byte(i8::from(self.aggressive))),
+            ("persistent", Tag::Byte(i8::from(self.persistent))),
+            ("flame_ended", Tag::Byte(i8::from(self.flame_ended))),
             ("flame_count", Tag::Int(self.flame_count)),
             ("sitting_damage", Tag::Float(self.sitting_damage.to_bits())),
             ("growl", Tag::Int(self.growl)),
@@ -354,6 +363,9 @@ impl DragonExt for Dragon {
         if let Some(nc) = self.nearest_crystal {
             fields.push(("nearest_crystal", Tag::Int(nc as i32)));
         }
+        if let Some(target) = self.target {
+            fields.push(("target", Tag::Int(target as i32)));
+        }
         if let Some(req) = self.strafe_request {
             fields.push(("strafe_request", pack_who(req)));
         }
@@ -372,6 +384,13 @@ impl DragonExt for Dragon {
             d.velocity = vel;
         }
         d.previous_yaw = get_f32(tag.get("previous_yaw")).unwrap_or(yaw);
+        d.body_yaw = get_f32(tag.get("body_yaw")).unwrap_or(d.body_yaw);
+        d.previous_body_yaw = get_f32(tag.get("previous_body_yaw")).unwrap_or(d.body_yaw);
+        d.head_yaw = get_f32(tag.get("head_yaw")).unwrap_or(d.head_yaw);
+        d.previous_head_yaw = get_f32(tag.get("previous_head_yaw")).unwrap_or(d.head_yaw);
+        d.body_last_stable_head =
+            get_f32(tag.get("body_last_stable_head")).unwrap_or(d.body_last_stable_head);
+        d.body_head_stable_time = get_i32(tag.get("body_head_stable_time")).unwrap_or(0);
         d.yaw_accel = get_f32(tag.get("yaw_accel")).unwrap_or(0.0);
         d.health = get_f32(tag.get("health")).unwrap_or(MAX_HEALTH);
         d.hurt_time = get_i32(tag.get("hurt_time")).unwrap_or(0);
@@ -393,6 +412,10 @@ impl DragonExt for Dragon {
         d.old_flap = get_f32(tag.get("old_flap")).unwrap_or(0.0);
         d.in_wall = get_bool(tag.get("in_wall")).unwrap_or(false);
         d.phase = unpack_phase(tag.get("phase"));
+        d.aggressive = get_bool(tag.get("aggressive")).unwrap_or(false);
+        d.persistent = get_bool(tag.get("persistent")).unwrap_or(false);
+        d.target = get_i32(tag.get("target")).map(|v| v as u32);
+        d.flame_ended = get_bool(tag.get("flame_ended")).unwrap_or(false);
         d.flame_count = get_i32(tag.get("flame_count")).unwrap_or(0);
         d.sitting_damage = get_f32(tag.get("sitting_damage")).unwrap_or(0.0);
         d.growl = get_i32(tag.get("growl")).unwrap_or(100);
@@ -468,6 +491,7 @@ impl FightExt for Fight {
             ("players", Tag::Byte(i8::from(self.players))),
             ("respawn_crystals", Tag::List(crystals)),
             ("dirty", Tag::Byte(i8::from(self.dirty))),
+            ("elsewhere", Tag::Byte(i8::from(self.elsewhere))),
         ];
         if let Some(uuid) = self.dragon_uuid {
             fields.push(("dragon_uuid", Tag::IntArray(uuid.to_vec())));
@@ -526,6 +550,7 @@ impl FightExt for Fight {
         f.blast_by = unpack_who(tag.get("blast_by"));
         f.last_blow = None;
         f.dirty = get_bool(tag.get("dirty")).unwrap_or(false);
+        f.elsewhere = get_bool(tag.get("elsewhere")).unwrap_or(false);
         f
     }
 }

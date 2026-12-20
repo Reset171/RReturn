@@ -266,14 +266,23 @@ impl GameRemoteContainerExt for super::Game<'_> {
             target_nether_shading,
             target_biome_zoom,
         ) = if let Some(v) = visual.filter(|v| v.dim == target_dim) {
-            let base_env = self.res.environment();
             let lid = if let (Some(r), Some(rv)) = (self.remote.as_mut(), v.remote.as_ref()) {
                 r.level = rv.level.clone();
                 r.level_key = rv.level_key;
                 r.dimension = rv.dimension.clone();
                 r.level_facts = rv.level_facts.clone();
+                let base_env = self.res.environment_of(&rv.dimension.name);
+                let packed_env = self.pack.environment_of(&rv.level);
                 r.level_environment = rv.dimension_json.as_ref().and_then(|json| {
-                    horizon_client::environment::Environment::with_type(base_env, json)
+                    let env =
+                        horizon_client::environment::Environment::with_type(base_env, json)?;
+                    Some(level_format::LevelEnvironment::with_timelines(
+                        env,
+                        json.clone(),
+                        None,
+                        &rv.level,
+                        packed_env,
+                    ))
                 });
                 r.chunk_format = rv.chunk_format.clone();
                 r.hashed_seed = rv.hashed_seed;
@@ -295,7 +304,7 @@ impl GameRemoteContainerExt for super::Game<'_> {
             let nether_shading = facts.cardinal_light
                 == horizon_world::dimension_type::CardinalLight::Nether;
             let biome_zoom = self.streaming.biome_zoom;
-            let base_env = self.res.environment();
+            let packed_env = self.pack.environment_of(&lid);
             if let Some(r) = self.remote.as_mut() {
                 let dim_type = r
                     .registries
@@ -312,11 +321,21 @@ impl GameRemoteContainerExt for super::Game<'_> {
                 ) {
                     None
                 } else {
+                    let base_env = self.res.environment_of(&r.dimension.name);
                     r.registries
                         .id("minecraft:dimension_type", &r.dimension.name)
                         .and_then(|idx| r.registries.dimension_json(idx))
                         .and_then(|(_, json)| {
-                            horizon_client::environment::Environment::with_type(base_env, &json)
+                            let env = horizon_client::environment::Environment::with_type(
+                                base_env, &json,
+                            )?;
+                            Some(level_format::LevelEnvironment::with_timelines(
+                                env,
+                                json,
+                                None,
+                                &lid,
+                                packed_env,
+                            ))
                         })
                 };
                 r.chunk_format = chunk_format;
@@ -379,6 +398,10 @@ impl GameRemoteContainerExt for super::Game<'_> {
     fn rreturn_clear_remote_entities_for_dim_switch(&mut self) {
         self.mobs.clear();
         self.mob_index = Default::default();
+        self.dropped_index = Default::default();
+        self.falling_index = Default::default();
+        self.orb_index = Default::default();
+        self.tnt_index = Default::default();
         self.dropped.clear();
         self.orbs.clear();
         self.tnts.clear();
@@ -831,7 +854,7 @@ impl GameRemoteContainerExt for super::Game<'_> {
             while self.remote.as_ref().is_some_and(|r| !r.backlog.is_empty())
                 && Instant::now() < deadline
             {
-                let _ = self.poll_remote_events();
+                let _ = self.poll_remote_events(Ingress::Tick);
                 if self.remote.as_ref().is_some_and(|r| !r.backlog.is_empty()) {
                     std::thread::sleep(Duration::from_millis(1));
                 }

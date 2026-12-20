@@ -10,6 +10,7 @@ pub struct DiskPotionVictim {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct DiskThrownPotion {
     pub id: u32,
+    pub kind: String,
     pub stack_nbt: Option<Vec<u8>>,
     pub previous: [f64; 3],
     pub position: [f64; 3],
@@ -77,6 +78,7 @@ impl ThrownPotionsSnapshot {
                 .ok();
                 DiskThrownPotion {
                     id: t.id,
+                    kind: t.kind.to_owned(),
                     stack_nbt,
                     previous: [t.previous.x, t.previous.y, t.previous.z],
                     position: [t.position.x, t.position.y, t.position.z],
@@ -110,8 +112,15 @@ impl ThrownPotionsSnapshot {
                 })
                 .and_then(|tag| horizon_client::save::item_from_nbt(&tag))
                 .unwrap_or_else(|| ItemStack::new("minecraft:splash_potion", 1));
+            let kind = if d.kind.is_empty() {
+                thrown_kind(stack.item.as_ref())
+            } else {
+                thrown_kind(&d.kind)
+            };
             thrown.push(ThrownPotion {
+                join: Default::default(),
                 id: d.id,
+                kind,
                 stack,
                 previous: Vec3::new(d.previous[0], d.previous[1], d.previous[2]),
                 position: Vec3::new(d.position[0], d.position[1], d.position[2]),

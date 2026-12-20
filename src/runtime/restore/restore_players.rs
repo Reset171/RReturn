@@ -416,7 +416,19 @@ pub fn restore_players_on_rollback(
             p.client_side = true;
         }
         if eff_policy.player_inventory {
-            game.location_armor = game.armor.clone();
+            game.location_equipment = [
+                game.inventory.get(game.selected).cloned().flatten(),
+                game.offhand.clone(),
+                game.armor[3].clone(),
+                game.armor[2].clone(),
+                game.armor[1].clone(),
+                game.armor[0].clone(),
+                game.equipment.get(horizon_items::equipment::BODY).cloned(),
+                game.equipment
+                    .get(horizon_items::equipment::SADDLE)
+                    .cloned(),
+            ];
+            game.force_location_effects = false;
             game.apply_enchantment_attributes();
         }
         if let Some((_, ref eff_mode, _, _)) = api_details

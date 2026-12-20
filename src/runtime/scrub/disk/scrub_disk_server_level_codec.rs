@@ -450,6 +450,7 @@ pub fn cow_level_to_disk(
                     time: c.time,
                     beam: c.beam,
                     invulnerable: c.invulnerable,
+                    fire_ticks: c.fire_ticks,
                     fall: c.fall,
                     motion: [c.motion.x, c.motion.y, c.motion.z],
                     rot: c.rotation,

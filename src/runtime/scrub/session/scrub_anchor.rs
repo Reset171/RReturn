@@ -352,6 +352,10 @@ fn restore_anchor_client_state(game: &mut Game<'_>, anchor: AnchorClientState) {
         m.anim.vo = m.anim.v;
     }
     game.mob_index = Default::default();
+    game.dropped_index = Default::default();
+    game.falling_index = Default::default();
+    game.orb_index = Default::default();
+    game.tnt_index = Default::default();
     game.dropped = anchor.dropped;
     game.orbs = anchor.orbs;
     game.tnts = anchor.tnts;

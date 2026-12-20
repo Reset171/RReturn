@@ -138,6 +138,7 @@ pub fn entities_bundle_to_disk(game: &Game<'_>, e: &UnloadedChunkEntities) -> Di
                 time: c.time,
                 beam: c.beam,
                 invulnerable: c.invulnerable,
+                fire_ticks: c.fire_ticks,
                 fall: c.fall,
                 motion: [c.motion.x, c.motion.y, c.motion.z],
                 rot: c.rotation,
@@ -258,6 +259,7 @@ pub fn disk_to_unloaded_entities(game: &Game<'_>, d: &DiskEntitiesBundle) -> Unl
                 width: *w,
                 height: *h,
                 check_interval: *ci,
+                size_answer: None,
             })
             .collect(),
         item_frames: d
@@ -278,6 +280,7 @@ pub fn disk_to_unloaded_entities(game: &Game<'_>, d: &DiskEntitiesBundle) -> Unl
                 check_interval: 0,
                 custom_name: None,
                 random: EntityRandom::own(LegacyRandom::from((0, None))),
+                size_answer: None,
             })
             .collect(),
         armor_stands: d
@@ -323,6 +326,7 @@ pub fn disk_to_unloaded_entities(game: &Game<'_>, d: &DiskEntitiesBundle) -> Unl
                 time: c.time,
                 beam: c.beam,
                 invulnerable: c.invulnerable,
+                fire_ticks: c.fire_ticks,
                 fall: c.fall,
                 motion: Vec3::new(c.motion[0], c.motion[1], c.motion[2]),
                 rotation: c.rot,

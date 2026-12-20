@@ -341,10 +341,12 @@ pub fn hydrate_entities_from_disk(
                 position: tpos,
                 previous: tpos,
                 velocity: tvel,
+                ticks: 0,
                 fuse: tnt_val.fuse,
                 power: tnt_val.power,
                 no_gravity: tnt_val.no_gravity,
                 on_ground: tnt_val.on_ground,
+                support: Default::default(),
                 fall_distance: tnt_val.fall_distance,
                 rotation: tnt_val.rot,
                 used_portal: false,
@@ -353,7 +355,9 @@ pub fn hydrate_entities_from_disk(
                 in_water: false,
                 owner: None,
                 guest: None,
+                primer: None,
                 block_state: None,
+                size_answer: None,
             });
         }
     }

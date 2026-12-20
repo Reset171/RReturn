@@ -317,7 +317,7 @@ impl ScrubHistoryRing {
             self.last_visible_hands = Some(Arc::clone(&arc));
             arc
         };
-        let cursor_pos = [game.cursor.0, game.cursor.1];
+        let cursor_pos = game.cursor();
         let pointer_captured = game.rreturn_pointer_captured();
         let live_ui = capture_client_ui_snapshot(game);
         let ui = if let Some(prev) = &self.last_ui

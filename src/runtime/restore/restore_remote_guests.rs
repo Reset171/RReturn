@@ -547,6 +547,20 @@ pub fn restore_lan_guests_on_rollback(
                     }
                     g.saved = gs.saved.clone();
                     g.equipment = Default::default();
+                    if p_policy.player_inventory {
+                        g.location_equipment = [
+                            g.inventory.get(g.selected).cloned().flatten(),
+                            g.offhand.clone(),
+                            g.armor[3].clone(),
+                            g.armor[2].clone(),
+                            g.armor[1].clone(),
+                            g.armor[0].clone(),
+                            None,
+                            None,
+                        ];
+                        g.force_location_effects = false;
+                        g.sent_carried = None;
+                    }
                     g.anticheat = Default::default();
                     g.record = None;
                     g.replay = None;

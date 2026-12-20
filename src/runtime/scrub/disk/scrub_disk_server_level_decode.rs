@@ -311,6 +311,7 @@ pub fn disk_to_cow_level(
                     width: *w,
                     height: *h,
                     check_interval: *ci,
+                    size_answer: None,
                 })
                 .collect()
         }),
@@ -337,6 +338,7 @@ pub fn disk_to_cow_level(
                             random: horizon_core::random::EntityRandom::own(
                                 LegacyRandom::from((0, None)),
                             ),
+                            size_answer: None,
                         }
                     })
                     .collect()
@@ -388,6 +390,7 @@ pub fn disk_to_cow_level(
                     time: c.time,
                     beam: c.beam,
                     invulnerable: c.invulnerable,
+                    fire_ticks: c.fire_ticks,
                     fall: c.fall,
                     motion: Vec3::new(c.motion[0], c.motion[1], c.motion[2]),
                     rotation: c.rot,

@@ -171,8 +171,13 @@ fn apply_client_level_rollback_inner(
     } else if let Some(r) = game.remote.as_mut() {
         r.rreturn_clear_transient_menu_state();
     }
-    for (_, sound_id) in std::mem::take(&mut game.jukebox_sounds) {
-        game.audio.stop_and_release(sound_id);
+    let jukebox_positions: Vec<[i32; 3]> = game
+        .jukebox_sounds
+        .keys()
+        .map(|&(x, y, z)| [x, y, z])
+        .collect();
+    for pos in jukebox_positions {
+        game.jukebox_stop_event(pos);
     }
     game.mount_menu_reset();
     game.mount = Default::default();
@@ -215,7 +220,7 @@ fn apply_client_level_rollback_inner(
     game.maps = Default::default();
     game.recipe_ui.reset_screen();
     if !is_scrub {
-        game.snap_player_model_pitch();
+        game.snap_player_model_rotation();
     }
     game.water_plane_scan.set(None);
     game.water_plane_memo.set(None);
@@ -341,6 +346,10 @@ fn apply_client_level_rollback_inner(
 
             sync_client_epoch();
             game.mob_index = Default::default();
+            game.dropped_index = Default::default();
+            game.falling_index = Default::default();
+            game.orb_index = Default::default();
+            game.tnt_index = Default::default();
 
             let mut report = format!(
                 "[RReturn][Client-Spark] === CLIENT ROLLBACK [{slot}]: {elapsed_ms:.2} ms ===\n\
@@ -424,6 +433,10 @@ fn apply_client_level_rollback_inner(
         sync_streaming_lit_from_world(game);
         sync_client_epoch();
         game.mob_index = Default::default();
+        game.dropped_index = Default::default();
+        game.falling_index = Default::default();
+        game.orb_index = Default::default();
+        game.tnt_index = Default::default();
         let total_ns = t_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         return Some(ClientRollbackBenchmark {
             total_ns,
@@ -622,6 +635,10 @@ fn apply_client_level_rollback_inner(
         game.streaming.center = (px, pz);
         sync_client_epoch();
         game.mob_index = Default::default();
+        game.dropped_index = Default::default();
+        game.falling_index = Default::default();
+        game.orb_index = Default::default();
+        game.tnt_index = Default::default();
         record_client_slot_cursor(
             slot,
             game.dim,
@@ -888,6 +905,10 @@ fn apply_client_level_rollback_inner(
 
     sync_client_epoch();
     game.mob_index = Default::default();
+    game.dropped_index = Default::default();
+    game.falling_index = Default::default();
+    game.orb_index = Default::default();
+    game.tnt_index = Default::default();
 
     let mut report = format!(
         "[RReturn][Client-Spark] === CLIENT ROLLBACK [{slot}]: {elapsed_ms:.2} ms ===\n\

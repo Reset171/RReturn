@@ -17,7 +17,7 @@ pub struct DiskGuestPlayCont {
     pub destroy_pos: Option<[i32; 3]>,
     pub delayed: Option<([i32; 3], u64)>,
     pub last_progress: i32,
-    pub attack_ticks: u32,
+    pub attack_ticks: i32,
     pub attack_item: Option<String>,
     pub swing_current: Option<(u8, u8, i32, i32)>,
     pub swing_ticks: i32,
@@ -97,6 +97,7 @@ pub struct DiskTntServer {
     pub pos: [f64; 3],
     pub previous: [f64; 3],
     pub vel: [f64; 3],
+    pub ticks: u32,
     pub fuse: i32,
     pub on_ground: bool,
     pub fall_distance: f64,
@@ -108,6 +109,7 @@ pub struct DiskTntServer {
     pub block_state: Option<u32>,
     pub owner: Option<(bool, u32)>,
     pub guest: Option<u32>,
+    pub primer: Option<u128>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

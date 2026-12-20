@@ -113,6 +113,7 @@ pub fn disk_to_client_frame(
                     width: *w,
                     height: *h,
                     check_interval: *ci,
+                    size_answer: None,
                 })
                 .collect(),
         ),
@@ -138,6 +139,7 @@ pub fn disk_to_client_frame(
                     check_interval: 0,
                     custom_name: None,
                     random: EntityRandom::own(LegacyRandom::from((0, None))),
+                    size_answer: None,
                 })
                 .collect(),
         ),

@@ -290,6 +290,7 @@ pub fn tnt_to_disk_server(t: &PrimedTnt) -> DiskTntServer {
         pos: [t.position.x, t.position.y, t.position.z],
         previous: [t.previous.x, t.previous.y, t.previous.z],
         vel: [t.velocity.x, t.velocity.y, t.velocity.z],
+        ticks: t.ticks,
         fuse: t.fuse,
         on_ground: t.on_ground,
         fall_distance: t.fall_distance,
@@ -301,6 +302,7 @@ pub fn tnt_to_disk_server(t: &PrimedTnt) -> DiskTntServer {
         block_state: t.block_state.map(|s| s.0),
         owner: who_to_bool(t.owner),
         guest: t.guest,
+        primer: t.primer,
     }
 }
 
@@ -313,17 +315,21 @@ pub fn disk_server_to_tnt(d: &DiskTntServer) -> PrimedTnt {
         position: Vec3::new(d.pos[0], d.pos[1], d.pos[2]),
         previous: Vec3::new(d.previous[0], d.previous[1], d.previous[2]),
         velocity: Vec3::new(d.vel[0], d.vel[1], d.vel[2]),
+        ticks: d.ticks,
         fuse: d.fuse,
         on_ground: d.on_ground,
+        support: Default::default(),
         fall_distance: d.fall_distance,
         stuck: Vec3::new(d.stuck[0], d.stuck[1], d.stuck[2]),
         in_water: d.in_water,
         owner: bool_to_who(d.owner),
         guest: d.guest,
+        primer: d.primer,
         no_gravity: d.no_gravity,
         power: d.power,
         used_portal: d.used_portal,
         block_state: d.block_state.map(BlockStateId),
+        size_answer: None,
     }
 }
 
@@ -368,6 +374,7 @@ pub fn disk_server_to_falling(d: &DiskFallingServer) -> FallingBlock {
         drop_item: d.drop_item,
         fall_distance: d.fall_distance,
         on_ground: d.on_ground,
+        support: Default::default(),
         stuck: Vec3::new(d.stuck[0], d.stuck[1], d.stuck[2]),
         damage: FallingDamage {
             hurt_entities: d.hurt_entities,
@@ -379,6 +386,7 @@ pub fn disk_server_to_falling(d: &DiskFallingServer) -> FallingBlock {
             .saved
             .as_ref()
             .and_then(|(u, bytes)| unpack_tag_bytes(bytes).map(|t| Box::new((*u, t)))),
+        size_answer: None,
     }
 }
 

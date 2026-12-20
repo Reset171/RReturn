@@ -719,7 +719,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
     if scrub_policy.player_position {
         game.yaw = interp_p_yaw;
         game.pitch = interp_p_pitch;
-        game.snap_player_model_pitch();
+        game.snap_player_model_rotation();
     }
 
     apply_interpolated_mobile_entities(

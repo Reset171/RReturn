@@ -82,7 +82,7 @@ pub fn capture_client_ui_snapshot(game: &Game<'_>) -> ClientUiSnapshot {
         open_container_slots: game
             .open_container_slots
             .map(|(p, n)| ([p.0, p.1, p.2], n)),
-        ender_open: game.ender_open.map(|p| [p.0, p.1, p.2]),
+        ender_open: game.ender_open.map(|(p, _)| [p.0, p.1, p.2]),
         station,
         recipe_ui: game.rreturn_capture_recipe_ui(),
         recipe_book_open: game.level.recipe_book.open,
@@ -364,7 +364,10 @@ pub fn apply_client_ui_exact(
                     if let Some((p, n)) = ui.open_container_slots {
                         game.open_container_slots = Some(((p[0], p[1], p[2]), n));
                     }
-                    game.ender_open = ui.ender_open.map(|p| (p[0], p[1], p[2]));
+                    game.ender_open = ui.ender_open.map(|p| {
+                        let key = (p[0], p[1], p[2]);
+                        (key, game.world.block_entities.generation(&key))
+                    });
                     game.craft_table = None;
                     game.craft_size = ui.craft_size.max(2);
                 } else {
@@ -455,7 +458,7 @@ pub fn apply_client_ui_exact(
                 let (gw, gh) = game.gui_size();
                 let [cx, cy] = get_scrub_virtual_cursor()
                     .map(|vc| clamp_virtual_cursor_to_gui(game, vc))
-                    .unwrap_or([game.cursor.0, game.cursor.1]);
+                    .unwrap_or_else(|| game.cursor());
                 switcher.hover(gw as i32, gh as i32, (cx as i32, cy as i32));
             }
             if let Some(sel) = selected_mode {

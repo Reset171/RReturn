@@ -196,6 +196,7 @@ pub fn apply_interpolated_mobile_entities(
             }
         }
     });
+    game.dropped_index = Default::default();
 
     let interp_orbs = interpolate_entity_poses_spline(
         prev_nb.as_ref().map_or(empty_ents, |p| &p.orbs),
@@ -237,6 +238,7 @@ pub fn apply_interpolated_mobile_entities(
             }
         }
     });
+    game.orb_index = Default::default();
 
     let interp_tnts = interpolate_entity_poses_spline(
         prev_nb.as_ref().map_or(empty_ents, |p| &p.tnts),
@@ -272,6 +274,7 @@ pub fn apply_interpolated_mobile_entities(
             }
         }
     });
+    game.tnt_index = Default::default();
 
     let interp_falling = interpolate_entity_poses_spline(
         prev_nb.as_ref().map_or(empty_ents, |p| &p.falling),
@@ -305,6 +308,7 @@ pub fn apply_interpolated_mobile_entities(
             }
         }
     });
+    game.falling_index = Default::default();
 
     let interp_boats = interpolate_entity_poses_spline(
         prev_nb.as_ref().map_or(empty_ents, |p| &p.boats),

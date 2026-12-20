@@ -18,15 +18,21 @@ impl SculkExt for Game<'_> {
         full_rescan: bool,
     ) {
         self.sculk.steps.clear();
+        self.sculk.vehicle_steps.clear();
         self.sculk.falling_items.clear();
         self.sculk.mounts.clear();
         self.sculk.damaged.clear();
+        self.sculk.teleported.clear();
         self.sculk.mob_slots = None;
         self.sculk.last_health = None;
         self.sculk.actor = None;
         self.sculk.ticks = 0;
+        self.sculk.shrieker = Default::default();
+        self.sculk.heard = None;
+        self.sculk.thrower = None;
         self.sculk.listeners.clear();
         self.sculk.listeners_of = None;
+        self.sculk.trackers_primed = false;
         self.world.watched_writes.clear();
 
         if !self.sculk.tables.built {

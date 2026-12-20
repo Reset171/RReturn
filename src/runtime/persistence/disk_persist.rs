@@ -723,7 +723,7 @@ fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersi
         game.save_raids();
         game.save_fight();
         game.save_wandering_trader();
-        let _ = game.save_game_metadata();
+        let _ = game.save_game_metadata(true);
     }
 
     let orig_dim = game.dim;

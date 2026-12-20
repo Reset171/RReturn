@@ -10,7 +10,7 @@ pub struct ClientHandContinuitySnapshot {
     pub visible_hands: [(usize, Option<ItemStack>); 2],
     pub hands_replaced: [bool; 2],
     pub clicks: horizon_client::first_person::Clicks<Option<ItemStack>>,
-    pub attack_ticks: u32,
+    pub attack_ticks: i32,
     pub attack_item: Option<std::sync::Arc<str>>,
     pub hotbar_pop: [u8; 10],
     pub mining: Option<([i32; 3], f32, f32, u32)>,

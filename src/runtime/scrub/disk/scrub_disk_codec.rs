@@ -264,9 +264,13 @@ pub fn section_to_disk(sec: &Section) -> DiskSectionData {
     };
     let light = match &sec.light {
         Light::Uniform(v) => DiskLightData::Uniform(*v),
-        Light::Sky(layer, b) => DiskLightData::Sky(layer.to_vec(), *b),
-        Light::Block(layer, s) => DiskLightData::Block(layer.to_vec(), *s),
-        Light::Full(arr) => DiskLightData::Full(arr.to_vec()),
+        Light::Sky(layer, b) => DiskLightData::Sky(layer.to_layer().to_vec(), *b),
+        Light::Block(layer, s) => DiskLightData::Block(layer.to_layer().to_vec(), *s),
+        Light::Full(_) => {
+            let mut buf = vec![0u8; 4096];
+            sec.light.copy_run(0, &mut buf);
+            DiskLightData::Full(buf)
+        }
     };
     DiskSectionData {
         blocks,
@@ -303,15 +307,15 @@ pub fn disk_to_section(d: &DiskSectionData) -> Option<Section> {
         DiskLightData::Uniform(v) => Light::Uniform(*v),
         DiskLightData::Sky(v, b) => {
             let arr: [u8; 2048] = v.as_slice().try_into().ok()?;
-            Light::Sky(Box::new(arr), *b)
+            Light::Sky(horizon_client::chunk::NibbleRows::from_layer(&arr), *b)
         }
         DiskLightData::Block(v, s) => {
             let arr: [u8; 2048] = v.as_slice().try_into().ok()?;
-            Light::Block(Box::new(arr), *s)
+            Light::Block(horizon_client::chunk::NibbleRows::from_layer(&arr), *s)
         }
         DiskLightData::Full(v) => {
             let arr: [u8; 4096] = v.as_slice().try_into().ok()?;
-            Light::Full(Box::new(arr))
+            Light::from_slice(&arr)
         }
     };
     let needs_compact = matches!(d.blocks, DiskBlocksData::Array(_))

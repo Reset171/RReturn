@@ -10,7 +10,7 @@ pub const SCRUB_DISK_CLIENT_MAGIC: [u8; 4] = *b"RRCG";
 pub const SCRUB_DISK_SERVER_MAGIC: [u8; 4] = *b"RRSG";
 pub const SCRUB_DISK_POOL_MAGIC: [u8; 4] = *b"RRSP";
 pub const SCRUB_DISK_UNLOADED_MAGIC: [u8; 4] = *b"RRSU";
-pub const SCRUB_DISK_FORMAT_VER: u16 = 5;
+pub const SCRUB_DISK_FORMAT_VER: u16 = 6;
 pub const SCRUB_DISK_CODEC_NONE: u8 = 0;
 pub const SCRUB_DISK_CODEC_LZ4: u8 = 1;
 pub const SCRUB_DISK_CODEC_ZLIB: u8 = 2;
@@ -356,6 +356,7 @@ pub struct DiskCrystalEntry {
     pub time: i32,
     pub beam: Option<[i32; 3]>,
     pub invulnerable: bool,
+    pub fire_ticks: i32,
     pub fall: (bool, f64),
     pub motion: [f64; 3],
     pub rot: [f32; 2],
@@ -509,7 +510,7 @@ pub struct DiskHandContinuity {
     pub clicks_miss_time: i32,
     pub clicks_right_delay: i32,
     pub clicks_destroying: (i32, bool, [i32; 3], u8),
-    pub attack_ticks: u32,
+    pub attack_ticks: i32,
     pub attack_item: Option<String>,
     pub hotbar_pop: [u8; 10],
     pub mining: Option<([i32; 3], f32, f32, u32)>,

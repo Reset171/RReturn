@@ -87,7 +87,7 @@ pub fn rreturn_draw_loading_frame(loading: &mut Loading) -> ControlFlow<()> {
         crate::game::autosave::rreturn::render_global_settings_in_menu(
             &mut batch,
             &gui.atlas,
-            loading.menu.cursor,
+            loading.menu.cursor.pixel(),
             &loading.settings.mods,
         );
     }
@@ -134,11 +134,8 @@ pub fn rreturn_intercept_loading_menu_event(
                 _ => -1,
             };
             if *state == ElementState::Pressed {
-                crate::game::autosave::rreturn::handle_settings_mouse_pressed_core(
-                    btn,
-                    loading.menu.cursor.0,
-                    loading.menu.cursor.1,
-                );
+                let (cx, cy) = loading.menu.cursor.input();
+                crate::game::autosave::rreturn::handle_settings_mouse_pressed_core(btn, cx, cy);
             } else {
                 crate::game::autosave::rreturn::handle_settings_mouse_released_core(btn);
             }

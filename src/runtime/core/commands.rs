@@ -779,7 +779,7 @@ pub fn intercept_guest_command(
     game: &mut Game<'_>,
     conn: u32,
     command: &str,
-) -> ControlFlow<()> {
+) -> ControlFlow<bool> {
     let trimmed = command.trim().trim_start_matches('/');
     if trimmed.split_whitespace().next() != Some("rreturn") {
         return ControlFlow::Continue(());
@@ -826,7 +826,7 @@ pub fn intercept_guest_command(
                 }));
             }
         }
-        return ControlFlow::Break(());
+        return ControlFlow::Break(false);
     }
     let lines = execute_rreturn_command(game, requester, trimmed);
     if should_send {
@@ -841,5 +841,5 @@ pub fn intercept_guest_command(
             }
         }
     }
-    ControlFlow::Break(())
+    ControlFlow::Break(true)
 }

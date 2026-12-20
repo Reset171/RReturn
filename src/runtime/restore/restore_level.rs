@@ -379,6 +379,10 @@ pub fn apply_level_snapshot_in_place_opts(
     if any_entity_changed {
         game.spawn_scratch = Default::default();
         game.mob_index = Default::default();
+        game.dropped_index = Default::default();
+        game.falling_index = Default::default();
+        game.orb_index = Default::default();
+        game.tnt_index = Default::default();
     }
     let t_sculk = std::time::Instant::now();
     game.rreturn_reset_sculk_for_rollback(&changed_chunks, &removed_chunks, full_rescan);
@@ -407,12 +411,14 @@ pub fn apply_level_snapshot_in_place_opts(
     if policy.blocks {
         game.world.immediate_sections.clear();
         game.world.watched_writes.clear();
+        game.world.block_packet_states.clear();
         if let Some(writes) = game.world.path_writes.as_mut() {
             writes.clear();
         }
         if policy.biomes {
             game.world.light_edits.clear();
             game.world.dirty_light.clear();
+            game.world.seam_light.clear();
         }
     }
     if (policy.blocks || policy.biomes || policy.block_entities)
@@ -467,9 +473,12 @@ pub fn apply_level_snapshot_in_place_opts(
     game.combat = Default::default();
     game.guest_combat.clear();
     game.stabbed.clear();
+    game.stabbed_projectiles.clear();
     game.player_stabs.clear();
     game.kinetic_feedback.clear();
     game.brushing = Default::default();
+    game.persist.piston_deltas = Default::default();
+    game.potions.cloud_doses = Default::default();
     if (policy.block_ticks || policy.block_entities)
         && (!game.lectern_pulses.is_empty() || !snap.lectern_pulses.is_empty())
     {
@@ -500,8 +509,13 @@ pub fn apply_level_snapshot_in_place_opts(
     {
         game.lid_openers = snap.lid_openers.clone();
     }
-    for (_, sound_id) in std::mem::take(&mut game.jukebox_sounds) {
-        game.audio.stop_and_release(sound_id);
+    let jukebox_positions: Vec<[i32; 3]> = game
+        .jukebox_sounds
+        .keys()
+        .map(|&(x, y, z)| [x, y, z])
+        .collect();
+    for pos in jukebox_positions {
+        game.jukebox_stop_event(pos);
     }
     game.lan_songs.clear();
     if snap.has_playing_jukebox {

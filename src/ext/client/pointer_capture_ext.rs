@@ -26,7 +26,7 @@ impl PointerCaptureExt for Game<'_> {
 
     fn rreturn_set_cursor_pos(&mut self, gui_x: f32, gui_y: f32) {
         if gui_x.is_finite() && gui_y.is_finite() {
-            self.cursor = (gui_x, gui_y);
+            self.cursor = (gui_x, gui_y).into();
         }
     }
 

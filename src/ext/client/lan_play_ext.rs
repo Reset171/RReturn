@@ -10,7 +10,7 @@ pub struct GuestPlayContinuitySnapshot {
     pub destroy_pos: Option<[i32; 3]>,
     pub delayed: Option<([i32; 3], u64)>,
     pub last_progress: i32,
-    pub attack_ticks: u32,
+    pub attack_ticks: i32,
     pub attack_item: Option<std::sync::Arc<str>>,
     pub swing: horizon_client::first_person::SwingState,
     pub using: Option<(usize, u32)>,

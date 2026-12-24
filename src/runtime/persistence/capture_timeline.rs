@@ -92,6 +92,7 @@ pub fn capture_guests_snapshot(game: &Game<'_>) -> (HashMap<u128, GuestSnapshot>
                         tick_count: 0,
                         impulse: Default::default(),
                         spawn_extra_particles_on_fall: false,
+                        no_gravity: false,
                     });
                     (
                         Vec3::new(body.velocity[0], body.velocity[1], body.velocity[2]),

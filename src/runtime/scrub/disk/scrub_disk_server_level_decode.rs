@@ -402,6 +402,7 @@ pub fn disk_to_cow_level(
             Some(Arc::new(DragonSnapshot {
                 id: *id,
                 tag: unpack_tag_bytes(bytes)?,
+                nearest_crystal: None,
             }))
         }),
         tridents: cow_decode_or_prev(prev.map(|p| &p.tridents), d.tridents.as_ref(), |v| {

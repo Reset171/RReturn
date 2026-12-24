@@ -383,6 +383,7 @@ pub fn disk_to_client_frame(
             Some(DragonSnapshot {
                 id: *id,
                 tag: unpack_tag_bytes(bytes)?,
+                nearest_crystal: None,
             })
         }),
         breath_clouds,

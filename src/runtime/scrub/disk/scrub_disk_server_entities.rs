@@ -424,6 +424,7 @@ pub fn projectile_to_disk_server(p: &Projectile) -> DiskProjectileServer {
             (3u8, entity_nbt::fireball_to_nbt(p, [0; 4], p.owner_uuid, None))
         }
         ProjectileKind::Snowball
+        | ProjectileKind::IceBall
         | ProjectileKind::Egg
         | ProjectileKind::EnderPearl
         | ProjectileKind::Potion(..)

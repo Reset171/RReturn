@@ -52,6 +52,7 @@ use std::{
 pub struct DragonSnapshot {
     pub id: u32,
     pub tag: Tag,
+    pub nearest_crystal: Option<horizon_client::join_seq::JoinSeq>,
 }
 
 impl DragonSnapshot {
@@ -59,11 +60,14 @@ impl DragonSnapshot {
         Self {
             id: d.id,
             tag: d.rreturn_pack(),
+            nearest_crystal: d.nearest_crystal,
         }
     }
 
     pub fn to_live(&self, seed: i64) -> Option<Dragon> {
-        Dragon::rreturn_unpack(&self.tag, seed)
+        let mut d = Dragon::rreturn_unpack(&self.tag, seed)?;
+        d.nearest_crystal = self.nearest_crystal;
+        Some(d)
     }
 }
 

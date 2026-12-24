@@ -426,6 +426,9 @@ pub fn restore_future_mca_and_streaming(
         if game.dim != target_dim {
             let _ = game.enter_level(target_dim);
         }
+        let alias = horizon_core::chunk_alias::LevelAlias::new(
+            super::super::chunk_alias::level_chunk_alias_for(target_dim.id(), game.level.seed),
+        );
         if let Ok((mut fresh_streaming, fresh_save, _, _)) =
             super::super::world_loading::make_streaming(
                 &game.res,
@@ -444,7 +447,9 @@ pub fn restore_future_mca_and_streaming(
                 game.res.biomes().clone(),
                 None,
                 Some(&game.save),
+                &alias,
                 game.level.world_gen_settings.as_ref(),
+                None,
             )
         {
             fresh_streaming.center = game.streaming.center;

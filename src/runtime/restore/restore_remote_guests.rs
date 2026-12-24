@@ -635,6 +635,7 @@ pub fn restore_lan_guests_on_rollback(
                             .motion
                             .as_deref()
                             .is_some_and(|m| m.spawn_extra_particles_on_fall),
+                        no_gravity: g.motion.as_deref().is_some_and(|m| m.no_gravity),
                     });
                     if let Some(values) = synced_attrs
                         && !values.is_empty()

@@ -60,7 +60,6 @@ pub enum UiScreenKind {
     HudEditor,
     Win,
     Mod,
-    Studio,
     DemoIntro,
 }
 
@@ -91,7 +90,6 @@ impl UiScreenKind {
             Screen::HudEditor => Self::HudEditor,
             Screen::Win => Self::Win,
             Screen::Mod => Self::Mod,
-            Screen::Studio => Self::Studio,
             Screen::DemoIntro => Self::DemoIntro,
         }
     }
@@ -121,7 +119,6 @@ impl UiScreenKind {
             Self::HudEditor => "hud_editor",
             Self::Win => "win",
             Self::Mod => "mod",
-            Self::Studio => "studio",
             Self::DemoIntro => "demo_intro",
         }
     }

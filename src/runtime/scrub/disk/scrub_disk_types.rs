@@ -10,7 +10,7 @@ pub const SCRUB_DISK_CLIENT_MAGIC: [u8; 4] = *b"RRCG";
 pub const SCRUB_DISK_SERVER_MAGIC: [u8; 4] = *b"RRSG";
 pub const SCRUB_DISK_POOL_MAGIC: [u8; 4] = *b"RRSP";
 pub const SCRUB_DISK_UNLOADED_MAGIC: [u8; 4] = *b"RRSU";
-pub const SCRUB_DISK_FORMAT_VER: u16 = 6;
+pub const SCRUB_DISK_FORMAT_VER: u16 = 7;
 pub const SCRUB_DISK_CODEC_NONE: u8 = 0;
 pub const SCRUB_DISK_CODEC_LZ4: u8 = 1;
 pub const SCRUB_DISK_CODEC_ZLIB: u8 = 2;
@@ -89,6 +89,7 @@ pub enum DiskBlocksData {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum DiskBiomesData {
     Uniform(u32),
+    BlockUniform(u32),
     Paletted {
         palette: Vec<u32>,
         #[serde(with = "rrbin_bytes")]

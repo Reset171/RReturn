@@ -251,15 +251,20 @@ pub fn section_to_disk(sec: &Section) -> DiskSectionData {
             DiskBlocksData::Array(arr.to_vec())
         }
     };
+    let biome_entries = sec.biomes.strategy().entries();
     let biomes = if let Some(u) = sec.biomes.uniform() {
-        DiskBiomesData::Uniform(u)
+        if biome_entries == 4096 {
+            DiskBiomesData::BlockUniform(u)
+        } else {
+            DiskBiomesData::Uniform(u)
+        }
     } else {
-        let mut arr = [0u32; 64];
+        let mut arr = vec![0u32; biome_entries];
         sec.biomes.unpack(&mut arr);
         if let Some((palette, data)) = pack_paletted_u32(&arr) {
             DiskBiomesData::Paletted { palette, data }
         } else {
-            DiskBiomesData::Array(arr.to_vec())
+            DiskBiomesData::Array(arr)
         }
     };
     let light = match &sec.light {
@@ -297,11 +302,37 @@ pub fn disk_to_section(d: &DiskSectionData) -> Option<Section> {
     };
     let biomes = match &d.biomes {
         DiskBiomesData::Uniform(u) => PalettedContainer::new(BIOME_STRATEGY, *u),
-        DiskBiomesData::Paletted { palette, data } => {
-            let unpacked = unpack_paletted_u32(palette, data, 64)?;
-            PalettedContainer::from_values(BIOME_STRATEGY, &unpacked)
+        DiskBiomesData::BlockUniform(u) => {
+            PalettedContainer::new(horizon_client::chunk::BLOCK_BIOME_STRATEGY, *u)
         }
-        DiskBiomesData::Array(v) => PalettedContainer::from_values(BIOME_STRATEGY, v),
+        DiskBiomesData::Paletted { palette, data } => {
+            let bits: usize = if palette.len() <= 2 {
+                1
+            } else if palette.len() <= 4 {
+                2
+            } else if palette.len() <= 16 {
+                4
+            } else {
+                8
+            };
+            let (expected_len, strategy) = if data.len() == (4096 * bits).div_ceil(8) {
+                (4096, horizon_client::chunk::BLOCK_BIOME_STRATEGY)
+            } else if data.len() == (64 * bits).div_ceil(8) {
+                (64, BIOME_STRATEGY)
+            } else {
+                return None;
+            };
+            let unpacked = unpack_paletted_u32(palette, data, expected_len)?;
+            PalettedContainer::from_values(strategy, &unpacked)
+        }
+        DiskBiomesData::Array(v) => {
+            let strategy = match v.len() {
+                4096 => horizon_client::chunk::BLOCK_BIOME_STRATEGY,
+                64 => BIOME_STRATEGY,
+                _ => return None,
+            };
+            PalettedContainer::from_values(strategy, v)
+        }
     };
     let light = match &d.light {
         DiskLightData::Uniform(v) => Light::Uniform(*v),
@@ -384,7 +415,7 @@ pub struct DiskSectionPoolEncoder {
     pub pool: Vec<DiskSectionData>,
     pinned: Vec<Arc<Section>>,
     ptr_map: FxHashMap<usize, u32>,
-    uniform_map: FxHashMap<(u32, u32, u8), u32>,
+    uniform_map: FxHashMap<(u32, u32, u8, bool), u32>,
 }
 
 impl DiskSectionPoolEncoder {
@@ -396,7 +427,8 @@ impl DiskSectionPoolEncoder {
         if let (Some(bu), Some(biu), Light::Uniform(lu)) =
             (sec.blocks.uniform(), sec.biomes.uniform(), &sec.light)
         {
-            if let Some(&id) = self.uniform_map.get(&(bu, biu, *lu)) {
+            let key = (bu, biu, *lu, sec.biomes.strategy().entries() == 4096);
+            if let Some(&id) = self.uniform_map.get(&key) {
                 self.pinned.push(Arc::clone(sec));
                 self.ptr_map.insert(ptr, id);
                 return id;
@@ -405,7 +437,7 @@ impl DiskSectionPoolEncoder {
             self.pool.push(section_to_disk(sec));
             self.pinned.push(Arc::clone(sec));
             self.ptr_map.insert(ptr, id);
-            self.uniform_map.insert((bu, biu, *lu), id);
+            self.uniform_map.insert(key, id);
             return id;
         }
         let id = self.pool.len() as u32;

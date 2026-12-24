@@ -295,7 +295,7 @@ pub fn restore_players_on_rollback(
         if let Some(far) = host.hub.far.as_mut() {
             far.forget_level();
         }
-        let _ = horizon_client::lan::handoff::take_changed();
+        let _ = horizon_client::lan::handoff::take_changed(target_dim.id());
         if policy.world_time {
             let overworld_clock = host
                 .hub

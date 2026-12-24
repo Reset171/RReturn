@@ -360,9 +360,6 @@ impl DragonExt for Dragon {
                 Tag::IntArray(nodes.iter().flat_map(|n| *n).collect()),
             ));
         }
-        if let Some(nc) = self.nearest_crystal {
-            fields.push(("nearest_crystal", Tag::Int(nc as i32)));
-        }
         if let Some(target) = self.target {
             fields.push(("target", Tag::Int(target as i32)));
         }
@@ -451,7 +448,6 @@ impl DragonExt for Dragon {
             }
             d.nodes = Some(nodes);
         }
-        d.nearest_crystal = get_i32(tag.get("nearest_crystal")).map(|v| v.max(0) as usize);
         d.strafe_request = unpack_who(tag.get("strafe_request"));
         d.no_ai = get_bool(tag.get("no_ai")).unwrap_or(false);
         if let Some(st) = get_i64(tag.get("rng")) {

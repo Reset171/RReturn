@@ -213,6 +213,7 @@ def test_60_wither_bossbar_health_restoration(h):
     setup_clean_env(h)
     h.tp(800.5, 65.0, 800.5)
     h.command("kill @e[tag=test_wither]")
+    h.command("fill 797 65 797 803 78 803 minecraft:air")
     h.command("summon wither 800.5 70.0 800.5 {Health:300f,Invul:0,Tags:['test_wither']}")
     h.wait(4)
 

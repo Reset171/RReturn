@@ -511,7 +511,7 @@ def test_118_mods_global_vs_world_settings(h):
         assert tag in controls, f"Missing UI hit control '{tag}' in {sorted(controls.keys())}"
         return controls[tag]
 
-    def open_rreturn_from_mods_page():
+    def open_rreturn_from_mods_page(on_title=False):
         btns = h.screen().get("buttons", [])
         open_btn = next((b for b in btns if b.get("label") in ("Open Mods Folder", "Открыть папку модов")), None)
         back_btn = next((b for b in btns if b.get("label") in ("Back", "Назад")), None)
@@ -523,8 +523,9 @@ def test_118_mods_global_vs_world_settings(h):
         left = (gui_w - cols_w) // 2
         list_top = 32
 
-        cfg_btn = None
-        for row_idx in (2, 0, 1, 3, 4, 5):
+        opened = False
+        rows = (3, 2, 0, 1, 4, 5)
+        for row_idx in rows:
             ry = list_top + 2 + row_idx * 28 + 14
             h.raw_send(f"click-at {left + 40} {ry}")
             time.sleep(0.06)
@@ -533,13 +534,19 @@ def test_118_mods_global_vs_world_settings(h):
             if cand is None and len(btns_after) >= 3:
                 cand = btns_after[-3]
             if cand is not None and cand.get("enabled") is True:
-                cfg_btn = cand
-                break
-        assert cfg_btn is not None, f"Could not select RReturn mod row with enabled Config: {h.screen().get('buttons', [])}"
-        cx = int(round(cfg_btn["x"] + cfg_btn["w"] / 2.0))
-        cy = int(round(cfg_btn["y"] + cfg_btn["h"] / 2.0))
-        h.raw_send(f"click-at {cx} {cy}")
-        time.sleep(0.08)
+                cx = int(round(cand["x"] + cand["w"] / 2.0))
+                cy = int(round(cand["y"] + cand["h"] / 2.0))
+                h.raw_send(f"click-at {cx} {cy}")
+                time.sleep(0.08)
+                if on_title:
+                    opened = True
+                    break
+                if ui_bounds().get("global_open") is True:
+                    opened = True
+                    break
+                h.raw_send("key esc tap")
+                time.sleep(0.08)
+        assert opened, f"Could not open RReturn Global Config from Mods page: {h.screen().get('buttons', [])}"
 
     try:
         h.raw_send("key k tap")
@@ -665,7 +672,7 @@ def test_118_mods_global_vs_world_settings(h):
         assert any(b.get("label") in ("Config", "Настройки") for b in mods_btns), (
             f"Expected Mods screen after clicking Mods on title, got: {mods_btns}"
         )
-        open_rreturn_from_mods_page()
+        open_rreturn_from_mods_page(on_title=True)
         time.sleep(0.08)
         h.raw_send(f"screenshot {scratch_dir / 'global_title_mods_menu.png'}")
         time.sleep(0.06)
@@ -825,14 +832,17 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
         back_btn = next((b for b in btns if b.get("label") in ("Back", "Назад")), None)
         gui_w = int(round(open_btn["x"] + back_btn["x"] + back_btn["w"])) if open_btn and back_btn else 427
         left = (gui_w - min(gui_w, 404)) // 2
-        for row_idx in (2, 0, 1, 3, 4, 5):
+        for row_idx in (3, 2, 0, 1, 4, 5):
             h.raw_send(f"click-at {left + 40} {34 + row_idx * 28 + 14}")
             time.sleep(0.06)
             cand = next((b for b in h.screen().get("buttons", []) if b.get("label") in ("Config", "Настройки")), None)
             if cand and cand.get("enabled"):
                 h.raw_send(f"click-at {int(round(cand['x'] + cand['w'] * 0.5))} {int(round(cand['y'] + cand['h'] * 0.5))}")
                 time.sleep(0.08)
-                break
+                if ui_bounds().get("global_open") is True:
+                    break
+                h.raw_send("key esc tap")
+                time.sleep(0.08)
         bg = ui_bounds()
         assert bg.get("mode") == "global" and bg.get("global_open") is True, bg
         assert bg.get("global_badge") is None, f"Global badge must be removed: {bg}"

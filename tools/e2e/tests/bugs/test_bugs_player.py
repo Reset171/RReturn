@@ -271,6 +271,7 @@ def test_117_post_rollback_teleport_movement_sync(h):
     setup_clean_env(h)
     slot = "post_tp_sync"
     try:
+        h.command("fill -1 65 -1 1 82 1 minecraft:air")
         h.rreturn(f"slot save {slot}")
         h.wait(2)
         h.command("setblock 1 65 1 minecraft:stone")

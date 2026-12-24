@@ -38,7 +38,7 @@ def test_25_flying_ender_pearl_discard(h):
     h.rreturn("set")
     h.wait(2)
 
-    h.command("summon minecraft:ender_pearl 0.5 70 0.5 {Motion:[0.0, 1.0, 50.0],Tags:['future_pearl']}")
+    h.command('summon minecraft:ender_pearl 0.5 70 0.5 {Motion:[0.0, 1.0, 2.0],Tags:["future_pearl"]}')
     h.wait(2)
     assert h.has_entity("@e[tag=future_pearl]"), "Ender pearl was not spawned"
 

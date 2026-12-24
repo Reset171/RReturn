@@ -198,6 +198,7 @@ class RReturnHarness:
 
     def exit_to_title(self, timeout=30):
         try:
+            deadline = time.monotonic() + max(5.0, float(timeout))
             st = self.state()
             scr = st.get("screen")
             if scr == "title":
@@ -210,16 +211,31 @@ class RReturnHarness:
                     scr = st.get("screen")
                 except Exception:
                     pass
+            # Pausing while terrain_loading is still True freezes ticking on Horizon
+            # and prevents the pause menu buttons from ever drawing.
+            while time.monotonic() < deadline:
+                hst = self.raw_send("status")
+                if not (isinstance(hst, dict) and hst.get("terrain_loading")):
+                    break
+                if scr == "paused":
+                    self.raw_send("resume")
+                    scr = "playing"
+                time.sleep(0.15)
+                scr = self.state().get("screen")
+                if scr == "title":
+                    return True
             if scr != "paused":
                 self.raw_send("pause")
                 time.sleep(0.2)
             clicked = False
-            for slug in ("save-and-quit-to-title", "сохранить-и-выйти", "disconnect"):
-                res = self.raw_send(f"click {slug}")
-                if isinstance(res, dict) and not res.get("error"):
-                    clicked = True
+            while time.monotonic() < deadline and not clicked:
+                for slug in ("save-and-quit-to-title", "сохранить-и-выйти", "disconnect"):
+                    res = self.raw_send(f"click {slug}")
+                    if isinstance(res, dict) and not res.get("error"):
+                        clicked = True
+                        break
+                if clicked:
                     break
-            if not clicked:
                 scr_info = self.screen()
                 btns = [
                     b
@@ -232,9 +248,15 @@ class RReturnHarness:
                     cy = int(round(float(target["y"]) + float(target["h"]) * 0.5))
                     res = self.raw_send(f"click-at {cx} {cy}")
                     clicked = not (isinstance(res, dict) and res.get("error"))
+                    if clicked:
+                        break
+                if self.state().get("screen") == "title":
+                    return True
+                time.sleep(0.2)
             if not clicked:
                 return False
-            wait_res = self.raw_send(f"wait-for screen title --timeout {int(timeout)}")
+            rem = max(5, int(deadline - time.monotonic()))
+            wait_res = self.raw_send(f"wait-for screen title --timeout {rem}")
             if isinstance(wait_res, dict) and wait_res.get("error"):
                 return False
             return True

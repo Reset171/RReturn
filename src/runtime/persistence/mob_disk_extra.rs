@@ -170,7 +170,6 @@ pub struct DiskVillagerExtra {
     pub last_slept: Option<i64>,
     pub sleeping_pos: Option<[i32; 3]>,
     pub golem_until: i64,
-    pub hurt_seen: i32,
     pub data_finalized: bool,
     pub lobotomized: Option<bool>,
 }

@@ -86,7 +86,6 @@ impl DiskMobExtended {
             last_slept: v.last_slept,
             sleeping_pos: v.sleeping_pos,
             golem_until: v.golem_until,
-            hurt_seen: v.hurt_seen,
             data_finalized: v.data_finalized,
             lobotomized: v.lobotomized,
         });
@@ -292,7 +291,6 @@ impl DiskMobExtended {
             dst.last_slept = vil.last_slept;
             dst.sleeping_pos = vil.sleeping_pos;
             dst.golem_until = vil.golem_until;
-            dst.hurt_seen = vil.hurt_seen;
             dst.data_finalized = vil.data_finalized;
             dst.lobotomized = vil.lobotomized;
         }

@@ -319,10 +319,11 @@ pub fn ui_state_json(game: &Game<'_>) -> serde_json::Value {
             if game.screen == Screen::Creative && !game.creative_screen.tab().inventory {
                 if slot >= horizon_client::creative::Creative::DISPLAY {
                     let first = game.creative_screen.first_row(&game.pack.names);
-                    game.creative_screen.shown(
-                        &game.pack.names,
-                        first * 9 + slot - horizon_client::creative::Creative::DISPLAY,
-                    )
+                    let idx = first * 9 + slot - horizon_client::creative::Creative::DISPLAY;
+                    game.creative_screen
+                        .items(&game.pack.names)
+                        .get(idx)
+                        .cloned()
                 } else {
                     game.inventory.get(slot).and_then(|st| st.clone())
                 }

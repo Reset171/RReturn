@@ -69,7 +69,8 @@ impl UiScreenKind {
         match screen {
             Screen::Playing => Self::Playing,
             Screen::GameModeSwitcher => Self::GameModeSwitcher,
-            Screen::EmoteWheel => Self::EmoteWheel,
+            Screen::Overlay("emote_wheel") => Self::EmoteWheel,
+            Screen::Overlay(_) => Self::Mod,
             Screen::Paused => Self::Paused,
             Screen::Options => Self::Options,
             Screen::Chat => Self::Chat,

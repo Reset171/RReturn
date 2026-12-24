@@ -19,7 +19,6 @@ const TAPE_SAMPLE_RATE: u32 = 44_100;
 const MAX_TAPE_SLOTS: usize = 12;
 const MAX_TAPE_SPEED: f64 = 4.5;
 const MOD_AUDIO_RANGE_F32: f32 = 48.0;
-const SCRUB_TAPE_SOURCE_BASE: u128 = 0x5252_4554_5441_5045_0000_0000_0000_0000;
 const FADE_OUT_SAMPLES: usize = 352; // ~8 ms at 44.1 kHz
 const EDGE_RAMP_SAMPLES: usize = 128; // ~2.9 ms at 44.1 kHz
 
@@ -63,7 +62,9 @@ struct TapeVoiceSlot {
 
 struct ScrubTapeMixer {
     slots: [Option<TapeVoiceSlot>; MAX_TAPE_SLOTS],
+    streams: [Option<mod_api::AudioStreamRef>; MAX_TAPE_SLOTS],
     scratch: Vec<f32>,
+    pcm_i16: Vec<i16>,
     frames_streamed: u64,
     last_active_voices: usize,
     last_rms: f32,
@@ -74,7 +75,9 @@ impl Default for ScrubTapeMixer {
     fn default() -> Self {
         Self {
             slots: [None; MAX_TAPE_SLOTS],
+            streams: std::array::from_fn(|_| None),
             scratch: Vec::with_capacity(2048),
+            pcm_i16: Vec::with_capacity(2048),
             frames_streamed: 0,
             last_active_voices: 0,
             last_rms: 0.0,
@@ -264,8 +267,67 @@ pub fn resolve_and_prewarm_sound(
     Some((cache_key, def_vol, def_pitch, atten_dist))
 }
 
-fn push_slot_fade_out(game: &Game<'_>, slot_idx: usize, slot: TapeVoiceSlot, scratch: &mut Vec<f32>) {
+fn push_tape_slot_pcm(
+    game: &Game<'_>,
+    stream_slot: &mut Option<mod_api::AudioStreamRef>,
+    samples_f32: &[f32],
+    pcm_i16: &mut Vec<i16>,
+    at: Option<[f64; 3]>,
+) {
+    if samples_f32.is_empty() {
+        return;
+    }
+    pcm_i16.clear();
+    pcm_i16.reserve(samples_f32.len());
+    for &s in samples_f32 {
+        pcm_i16.push((s.clamp(-1.0, 1.0) * 32767.0) as i16);
+    }
+    let placement = match at {
+        Some(position) => mod_api::StreamPlacement::At {
+            position,
+            range: MOD_AUDIO_RANGE_F32,
+        },
+        None => mod_api::StreamPlacement::Flat,
+    };
+    let reuse = stream_slot
+        .as_ref()
+        .is_some_and(|s| s.state() != mod_api::AudioStreamState::Stopped);
+    if !reuse {
+        let spec = mod_api::StreamSpec::new(
+            TAPE_SAMPLE_RATE,
+            1,
+            mod_api::SoundSource::Master,
+        )
+        .with_placement(placement)
+        .with_prebuffer_ms(1);
+        match game.audio.open_mod_audio_stream("rreturn", &spec, at) {
+            Ok(stream) => *stream_slot = Some(stream),
+            Err(_) => {
+                *stream_slot = None;
+                return;
+            }
+        }
+    }
+    if let Some(stream) = stream_slot.as_ref() {
+        let _ = stream.set_placement(placement);
+        let _ = stream.push(pcm_i16);
+    }
+}
+
+fn push_slot_fade_out(
+    game: &Game<'_>,
+    stream_slot: &mut Option<mod_api::AudioStreamRef>,
+    slot: TapeVoiceSlot,
+    scratch: &mut Vec<f32>,
+    pcm_i16: &mut Vec<i16>,
+) {
     if slot.last_sample.abs() <= 1e-4 {
+        return;
+    }
+    if stream_slot
+        .as_ref()
+        .is_none_or(|s| s.state() == mod_api::AudioStreamState::Stopped)
+    {
         return;
     }
     scratch.clear();
@@ -275,10 +337,7 @@ fn push_slot_fade_out(game: &Game<'_>, slot_idx: usize, slot: TapeVoiceSlot, scr
         let t = 1.0 - (i as f32 + 1.0) * inv;
         scratch.push(slot.last_sample * t);
     }
-    let source_id = SCRUB_TAPE_SOURCE_BASE + slot_idx as u128;
-    let _ = game
-        .audio
-        .push_voice("rreturn", source_id, scratch, TAPE_SAMPLE_RATE, slot.at);
+    push_tape_slot_pcm(game, stream_slot, scratch, pcm_i16, slot.at);
 }
 
 fn fade_out_all_slots(game: Option<&Game<'_>>, mixer: &mut ScrubTapeMixer) {
@@ -286,7 +345,13 @@ fn fade_out_all_slots(game: Option<&Game<'_>>, mixer: &mut ScrubTapeMixer) {
         if let Some(slot) = mixer.slots[idx].take()
             && let Some(g) = game
         {
-            push_slot_fade_out(g, idx, slot, &mut mixer.scratch);
+            push_slot_fade_out(
+                g,
+                &mut mixer.streams[idx],
+                slot,
+                &mut mixer.scratch,
+                &mut mixer.pcm_i16,
+            );
         }
     }
     mixer.last_active_voices = 0;
@@ -299,6 +364,11 @@ pub fn reset_scrub_audio_tape(game: Option<&Game<'_>>, reset_counter: bool) {
         let mut mixer = cell.borrow_mut();
         fade_out_all_slots(game, &mut mixer);
         if reset_counter {
+            for stream in &mut mixer.streams {
+                if let Some(s) = stream.take() {
+                    s.stop();
+                }
+            }
             mixer.frames_streamed = 0;
         }
     });
@@ -488,7 +558,14 @@ pub fn stream_scrub_audio_frame(
                 && !candidates.iter().any(|c| c.key == slot.key)
             {
                 mixer.slots[slot_idx] = None;
-                push_slot_fade_out(game, slot_idx, slot, &mut mixer.scratch);
+                let m = &mut *mixer;
+                push_slot_fade_out(
+                    game,
+                    &mut m.streams[slot_idx],
+                    slot,
+                    &mut m.scratch,
+                    &mut m.pcm_i16,
+                );
             }
         }
 
@@ -551,12 +628,12 @@ pub fn stream_scrub_audio_frame(
             }
 
             let last_sample = mixer.scratch.last().copied().unwrap_or(0.0);
-            let source_id = SCRUB_TAPE_SOURCE_BASE + slot_idx as u128;
-            let _ = game.audio.push_voice(
-                "rreturn",
-                source_id,
-                &mixer.scratch,
-                TAPE_SAMPLE_RATE,
+            let m = &mut *mixer;
+            push_tape_slot_pcm(
+                game,
+                &mut m.streams[slot_idx],
+                &m.scratch,
+                &mut m.pcm_i16,
                 cand.at,
             );
             mixer.slots[slot_idx] = Some(TapeVoiceSlot {

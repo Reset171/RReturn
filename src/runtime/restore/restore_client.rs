@@ -479,7 +479,9 @@ fn apply_client_level_rollback_inner(
                     let mut out: Vec<(i32, i32)> = Vec::new();
                     for (_, delta) in deltas {
                         match delta {
-                            ChunkMembershipDelta::Added(k) | ChunkMembershipDelta::Removed(k) => {
+                            ChunkMembershipDelta::Added(k)
+                            | ChunkMembershipDelta::Returned(k)
+                            | ChunkMembershipDelta::Removed(k) => {
                                 out.push(k);
                             }
                             ChunkMembershipDelta::Reset => return None,

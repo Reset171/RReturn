@@ -626,6 +626,22 @@ impl UnloadedChunkJournal {
         }
     }
 
+    pub fn observe_loaded_keys(
+        &mut self,
+        game: &Game<'_>,
+        keys: &[(i32, i32)],
+        tick: i64,
+    ) {
+        if !self.regions_initialized {
+            self.scan_regions(&game.world_root, tick);
+        }
+        for &(cx, cz) in keys {
+            if let Some(chunk) = game.world.chunks.get(&(cx, cz)) {
+                self.observe_chunk_active(game, cx, cz, chunk, tick);
+            }
+        }
+    }
+
     pub fn observe_unloading_chunks(
         &mut self,
         game: &Game<'_>,

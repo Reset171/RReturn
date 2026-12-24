@@ -173,6 +173,7 @@ pub fn disk_to_client_frame(
                     color,
                     check_interval: 0,
                     custom_name: None,
+                    size_answer: None,
                 })
                 .collect(),
         ),

@@ -122,6 +122,12 @@ name = "rreturn_hand"
 source = "src/ext/client/hand_ext.rs"
 
 [[native.module]]
+id = "paintings_ext"
+file = "crates/horizon-client/src/game/entities/paintings.rs"
+name = "rreturn_paintings"
+source = "src/ext/world/paintings_ext.rs"
+
+[[native.module]]
 id = "ordered_ext"
 file = "crates/horizon-client/src/game/world/ordered_tick.rs"
 name = "rreturn_ordered"
@@ -201,6 +207,14 @@ bindings = [
 [[native.mixin]]
 id = "remote-poll-pre"
 target = "horizon_client::game::remote::Game<'_>::poll_remote"
+kind = "HEAD"
+cancellable = true
+helper = "src/hooks/network/hook_poll_remote_pre.rs"
+bindings = []
+
+[[native.mixin]]
+id = "remote-poll-before-tick-pre"
+target = "horizon_client::game::remote::polling::Game<'_>::poll_before_client_tick"
 kind = "HEAD"
 cancellable = true
 helper = "src/hooks/network/hook_poll_remote_pre.rs"
@@ -508,6 +522,15 @@ bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
   { name = "dimension", ty = "&str", value = "dimension" },
   { name = "chunk", ty = "[i32; 2]", value = "chunk" },
+]
+
+[[native.mixin]]
+id = "server-chunks-loaded"
+target = "horizon_client::game::native_hooks::Game<'_>::native_chunks_loaded"
+kind = "HEAD"
+helper = "src/hooks/lifecycle/hook_chunks_loaded.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]
 
 [[native.mixin]]
@@ -899,13 +922,13 @@ bindings = [
 [[native.mixin]]
 id = "det-rng-painting"
 target = "horizon_client::game::paintings::Game<'_>::place_painting"
-kind = "WRAP_OPERATION"
-selector = "random_source::entity"
-ordinal = 0
-require = 1
-helper = "src/hooks/det/hook_det_entity_rng.rs"
+kind = "HEAD"
+cancellable = true
+helper = "src/hooks/det/hook_det_rng_painting.rs"
 bindings = [
-  { name = "op", ty = "impl FnOnce() -> horizon_core::random::LegacyRandom", value = "$operation" },
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+  { name = "hit", ty = "&crate::game::Hit", value = "hit" },
+  { name = "stack", ty = "&horizon_client::items::ItemStack", value = "stack" },
 ]
 
 [[native.mixin]]
@@ -1314,7 +1337,7 @@ bindings = [
 
 [[native.mixin]]
 id = "det-rng-place-end-crystal"
-target = "horizon_client::game::dragon::Game<'_>::place_end_crystal"
+target = "horizon_client::game::dragon::crystal::Crystal::initial_time"
 kind = "WRAP_OPERATION"
 selector = "random_source::entity"
 ordinal = 0

@@ -627,9 +627,14 @@ pub fn restore_lan_guests_on_rollback(
                         food_exhaustion: body_exh,
                         food_tick_timer: body_ft,
                         ticks_frozen: body_frozen,
+                        tick_count: g.motion.as_deref().map_or(0, |m| m.health.tick_count),
                         invulnerable: false,
                         invulnerable_time: 0,
                         impulse: Default::default(),
+                        spawn_extra_particles_on_fall: g
+                            .motion
+                            .as_deref()
+                            .is_some_and(|m| m.spawn_extra_particles_on_fall),
                     });
                     if let Some(values) = synced_attrs
                         && !values.is_empty()
@@ -885,9 +890,11 @@ pub fn restore_lan_guests_on_rollback(
                             .push(super::super::server_travel::LevelTeleport {
                                 conn,
                                 dim: target_dim,
+                                from: None,
                                 at: gs.position,
                                 rotation: Some([gs.yaw, gs.pitch]),
                                 vehicle: None,
+                                hurt: None,
                             });
                     } else {
                         if dim_changed && is_scrub && is_owner {

@@ -617,7 +617,7 @@ impl GameRemoteContainerExt for super::Game<'_> {
                     match item {
                         Received::Chunk(_, _) => {
                             while Instant::now() < deadline {
-                                match self.remote.as_ref().map(|r| r.decoder.next()) {
+                                match self.remote.as_ref().map(|r| r.decoder.next(Ingress::Tick)) {
                                     Some(Next::Decoding) => {
                                         std::thread::sleep(Duration::from_millis(1));
                                     }
@@ -652,7 +652,10 @@ impl GameRemoteContainerExt for super::Game<'_> {
                                             );
                                         } else {
                                             while Instant::now() < deadline {
-                                                match self.remote.as_ref().map(|r| r.decoder.next())
+                                                match self
+                                                    .remote
+                                                    .as_ref()
+                                                    .map(|r| r.decoder.next(Ingress::Tick))
                                                 {
                                                     Some(Next::Decoding) => {
                                                         std::thread::sleep(Duration::from_millis(1));

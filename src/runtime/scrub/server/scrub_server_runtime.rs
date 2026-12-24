@@ -159,6 +159,28 @@ fn record_server_tick_mode(game: &mut Game<'_>, only_if_empty: bool) {
     api_record_scrub_custom_tick(game.world.game_time);
 }
 
+pub fn handle_server_chunks_loaded(game: &mut Game<'_>) {
+    if game.world.loaded_chunks.is_empty()
+        || game.integrated.is_some()
+        || game.remote.is_some()
+        || !with_state(|st| st.scrub_enabled)
+    {
+        return;
+    }
+    let now = game.world.game_time;
+    let keys: Vec<(i32, i32)> = game
+        .world
+        .loaded_chunks
+        .iter()
+        .map(|&(cx, cz, _)| (cx, cz))
+        .collect();
+    SERVER_JOURNAL.with(|cell| {
+        cell.borrow_mut()
+            .unloaded
+            .observe_loaded_keys(game, &keys, now);
+    });
+}
+
 pub fn handle_server_chunks_snapshot_or_unload(
     game: &mut Game<'_>,
     chunks: &[std::sync::Arc<horizon_client::chunk::Chunk>],

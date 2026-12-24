@@ -72,6 +72,7 @@ pub struct ScrubHistoryRing {
     pub frames: VecDeque<TickHistoryFrame>,
     pub last_world_revision: u64,
     pub last_chunks_membership_rev: u64,
+    pub last_chunks_touch_cursor: (u64, u64),
     pub last_rollback_epoch: u64,
     pub last_dim: Option<Dim>,
     pub reference_chunks: FxHashMap<(i32, i32), Arc<Chunk>>,
@@ -278,6 +279,7 @@ impl ScrubHistoryRing {
             frames: VecDeque::with_capacity(1200),
             last_world_revision: 0,
             last_chunks_membership_rev: 0,
+            last_chunks_touch_cursor: (0, 0),
             last_rollback_epoch: get_rollback_epoch(),
             last_dim: None,
             reference_chunks: FxHashMap::default(),
@@ -343,6 +345,7 @@ impl ScrubHistoryRing {
         clear_client_continuity();
         self.last_world_revision = 0;
         self.last_chunks_membership_rev = 0;
+        self.last_chunks_touch_cursor = (0, 0);
         self.last_rollback_epoch = get_rollback_epoch();
         self.last_dim = None;
         self.reference_chunks.clear();

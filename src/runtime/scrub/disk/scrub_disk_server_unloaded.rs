@@ -304,6 +304,7 @@ pub fn disk_to_unloaded_entities(game: &Game<'_>, d: &DiskEntitiesBundle) -> Unl
                 color,
                 check_interval: 0,
                 custom_name: None,
+                size_answer: None,
             })
             .collect(),
         others: d

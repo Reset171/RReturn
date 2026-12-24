@@ -32,6 +32,7 @@ pub fn rreturn_patch_menu_mods(mods: &mut horizon_client::mod_list::ModList) {
                     tooltip: None,
                     value: horizon_client::mod_list::NativeSettingValue::Toggle(true),
                     category: None,
+                    show_when: None,
                 }],
             });
         }

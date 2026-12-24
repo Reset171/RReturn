@@ -92,6 +92,7 @@ impl ScrubHistoryRing {
         let now = game.world.game_time;
         let current_epoch = get_rollback_epoch();
         let chunks_membership_rev = game.world.chunks.membership_revision();
+        let chunks_touch_cursor = game.world.chunks.touch_cursor();
         let mut force_extract = false;
 
         if let Some(back) = self.frames.back() {
@@ -99,7 +100,8 @@ impl ScrubHistoryRing {
                 if self.frames.len() >= 2
                     && back.dim == game.dim
                     && (game.world.revision != self.last_world_revision
-                        || chunks_membership_rev != self.last_chunks_membership_rev)
+                        || chunks_membership_rev != self.last_chunks_membership_rev
+                        || chunks_touch_cursor != self.last_chunks_touch_cursor)
                 {
                     let (deltas, swaps, biome_deltas, light_deltas) =
                         self.extract_and_advance_chunk_deltas(game, chunks_membership_rev);
@@ -139,6 +141,7 @@ impl ScrubHistoryRing {
                     self.reference_chunks = (&*game.world.chunks).clone();
                     self.last_world_revision = game.world.revision;
                     self.last_chunks_membership_rev = chunks_membership_rev;
+                    self.last_chunks_touch_cursor = chunks_touch_cursor;
                     self.last_dim = Some(game.dim);
                     self.last_rollback_epoch = current_epoch;
                 } else {
@@ -187,6 +190,7 @@ impl ScrubHistoryRing {
             self.reference_chunks = (&*game.world.chunks).clone();
             self.last_world_revision = game.world.revision;
             self.last_chunks_membership_rev = chunks_membership_rev;
+            self.last_chunks_touch_cursor = chunks_touch_cursor;
             self.last_dim = Some(game.dim);
             self.last_rollback_epoch = current_epoch;
             force_extract = false;
@@ -207,6 +211,7 @@ impl ScrubHistoryRing {
         } else if force_extract
             || game.world.revision != self.last_world_revision
             || chunks_membership_rev != self.last_chunks_membership_rev
+            || chunks_touch_cursor != self.last_chunks_touch_cursor
         {
             let extracted = self.extract_and_advance_chunk_deltas(game, chunks_membership_rev);
             block_deltas = extracted.0;

@@ -527,6 +527,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             r.reference_chunks = (&*game.world.chunks).clone();
             r.last_world_revision = game.world.revision;
             r.last_chunks_membership_rev = game.world.chunks.membership_revision();
+            r.last_chunks_touch_cursor = game.world.chunks.touch_cursor();
             r.last_dim = Some(game.dim);
             r.last_rollback_epoch = get_rollback_epoch();
             r.prune_dim_snapshots_to_frames(game.dim);
@@ -586,6 +587,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             r.reference_chunks = (&*game.world.chunks).clone();
             r.last_world_revision = game.world.revision;
             r.last_chunks_membership_rev = game.world.chunks.membership_revision();
+            r.last_chunks_touch_cursor = game.world.chunks.touch_cursor();
             r.last_rollback_epoch = get_rollback_epoch();
         });
     }
@@ -658,6 +660,7 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
         r.reference_chunks = (&*game.world.chunks).clone();
         r.last_world_revision = game.world.revision;
         r.last_chunks_membership_rev = game.world.chunks.membership_revision();
+        r.last_chunks_touch_cursor = game.world.chunks.touch_cursor();
         r.last_rollback_epoch = get_rollback_epoch();
     });
 

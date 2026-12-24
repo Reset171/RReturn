@@ -261,6 +261,7 @@ impl ScrubHistoryRing {
         self.reference_chunks = (&*game.world.chunks).clone();
         self.last_world_revision = game.world.revision;
         self.last_chunks_membership_rev = chunks_membership_rev;
+        self.last_chunks_touch_cursor = game.world.chunks.touch_cursor();
     }
 
     pub fn extract_and_advance_chunk_deltas(
@@ -299,6 +300,7 @@ impl ScrubHistoryRing {
         }
         self.last_world_revision = game.world.revision;
         self.last_chunks_membership_rev = chunks_membership_rev;
+        self.last_chunks_touch_cursor = game.world.chunks.touch_cursor();
         extracted
     }
 
@@ -397,12 +399,14 @@ impl ScrubHistoryRing {
 
     pub fn flush_pending_deltas_for_scrub_start(&mut self, game: &Game<'_>) {
         let chunks_membership_rev = game.world.chunks.membership_revision();
+        let chunks_touch_cursor = game.world.chunks.touch_cursor();
         if self.reference_chunks.is_empty() {
             self.sync_reference_chunks(game, chunks_membership_rev);
             return;
         }
         if game.world.revision == self.last_world_revision
             && chunks_membership_rev == self.last_chunks_membership_rev
+            && chunks_touch_cursor == self.last_chunks_touch_cursor
         {
             return;
         }

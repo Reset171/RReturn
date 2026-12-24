@@ -346,6 +346,7 @@ pub fn falling_to_disk_server(f: &FallingBlock) -> DiskFallingServer {
         no_gravity: f.no_gravity,
         drop_item: f.drop_item,
         fall_distance: f.fall_distance,
+        touched_water: f.touched_water,
         stuck: [f.stuck.x, f.stuck.y, f.stuck.z],
         hurt_entities: f.damage.hurt_entities,
         cancel_drop: f.damage.cancel_drop,
@@ -373,6 +374,7 @@ pub fn disk_server_to_falling(d: &DiskFallingServer) -> FallingBlock {
         portal: disk_to_portal(d.portal),
         drop_item: d.drop_item,
         fall_distance: d.fall_distance,
+        touched_water: d.touched_water,
         on_ground: d.on_ground,
         support: Default::default(),
         stuck: Vec3::new(d.stuck[0], d.stuck[1], d.stuck[2]),
@@ -460,6 +462,7 @@ pub fn projectile_to_disk_server(p: &Projectile) -> DiskProjectileServer {
         bonus_punch: p.bonus.punch,
         bonus_pierce: p.bonus.pierce,
         no_deflect_ticks: p.no_deflect_ticks,
+        ender_pearl_ticket_timer: p.ender_pearl_ticket_timer,
         in_block_state_id: p.arrow.as_ref().and_then(|a| a.last_state.map(|s| s.0)),
         bullet_target,
     }
@@ -536,6 +539,7 @@ pub fn disk_server_to_projectile(d: &DiskProjectileServer) -> Option<Projectile>
     p.bonus.punch = d.bonus_punch;
     p.bonus.pierce = d.bonus_pierce;
     p.no_deflect_ticks = d.no_deflect_ticks;
+    p.ender_pearl_ticket_timer = d.ender_pearl_ticket_timer;
     if let Some(a) = p.arrow.as_mut() {
         a.last_state = d.in_block_state_id.map(BlockStateId);
     }

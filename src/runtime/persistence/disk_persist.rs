@@ -753,7 +753,7 @@ fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersi
         game.save_bossbars();
         game.save_schedule();
         game.save_maps();
-        game.save_portal_arrivals();
+        game.save_portal_arrivals(true);
         game.raiding.raids.dirty = true;
         game.save_raids();
         game.save_fight();

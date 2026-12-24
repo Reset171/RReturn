@@ -513,6 +513,8 @@ pub struct DiskMobExtended {
     pub max_swell: i32,
     pub fire_ticks: i32,
     pub ticks_frozen: i32,
+    pub frostbite_time: i32,
+    pub frostbite_conversion: i32,
     pub air: i32,
     pub persistent: bool,
     pub standing_on: Option<String>,

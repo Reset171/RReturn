@@ -125,6 +125,7 @@ pub struct DiskFallingServer {
     pub no_gravity: bool,
     pub drop_item: bool,
     pub fall_distance: f64,
+    pub touched_water: bool,
     pub stuck: [f64; 3],
     pub hurt_entities: bool,
     pub cancel_drop: bool,
@@ -163,6 +164,7 @@ pub struct DiskProjectileServer {
     pub bonus_punch: u32,
     pub bonus_pierce: u32,
     pub no_deflect_ticks: u8,
+    pub ender_pearl_ticket_timer: i64,
     pub in_block_state_id: Option<u32>,
     pub bullet_target: Option<(bool, u32)>,
 }

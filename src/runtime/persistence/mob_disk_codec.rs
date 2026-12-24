@@ -139,6 +139,8 @@ impl DiskMobExtended {
             max_swell: m.max_swell,
             fire_ticks: m.fire_ticks,
             ticks_frozen: m.ticks_frozen,
+            frostbite_time: e.frostbite_time,
+            frostbite_conversion: e.frostbite_conversion,
             air: m.air,
             persistent: m.persistent,
             standing_on: m.standing_on.clone(),
@@ -174,6 +176,8 @@ impl DiskMobExtended {
         m.max_swell = self.max_swell;
         m.fire_ticks = self.fire_ticks;
         m.ticks_frozen = self.ticks_frozen;
+        m.extra.frostbite_time = self.frostbite_time;
+        m.extra.frostbite_conversion = self.frostbite_conversion;
         m.air = self.air;
         m.persistent = self.persistent;
         m.standing_on = self.standing_on.clone();

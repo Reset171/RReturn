@@ -282,7 +282,12 @@ pub struct DiskCommitPersistJob {
         Vec<((i32, i32, i32), Vec<u8>)>,
     )>,
     pub anvil_chunks_by_dim: Vec<(Dim, LevelShape, Vec<Arc<Chunk>>)>,
-    pub entities_by_dim: Vec<(Dim, LevelShape, Vec<((i32, i32), Vec<Tag>)>)>,
+    pub entities_by_dim: Vec<(
+        Dim,
+        LevelShape,
+        Vec<((i32, i32), Vec<Tag>)>,
+        Vec<(i32, i32)>,
+    )>,
     pub registry: &'static BlockRegistry,
     pub biomes: Arc<Biomes>,
     pub save_tables: Option<Arc<SaveTables>>,
@@ -442,9 +447,9 @@ fn seed_stage_region_file(
     rx: i32,
     rz: i32,
     blobs: &BTreeMap<String, String>,
-) {
+) -> bool {
     let Ok(dim_rel) = dim_root.strip_prefix(stage_dir) else {
-        return;
+        return false;
     };
     let rel = format!(
         "{}/{}/r.{}.{}.mca",
@@ -454,16 +459,16 @@ fn seed_stage_region_file(
         rz
     );
     let Some(sha) = blobs.get(&rel) else {
-        return;
+        return false;
     };
     let dst = dim_root.join(folder).join(format!("r.{}.{}.mca", rx, rz));
     if dst.exists() {
-        return;
+        return true;
     }
     if let Some(parent) = dst.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::copy(rr_vcs::object_path(world_root, sha), dst);
+    fs::copy(rr_vcs::object_path(world_root, sha), dst).is_ok()
 }
 
 fn worker_process_persist_commit(
@@ -496,8 +501,8 @@ fn worker_process_persist_commit(
             let _ = fs::create_dir_all(&dim_root);
         }
 
-        for (dim, shape, ents) in job.entities_by_dim {
-            if ents.is_empty() {
+        for (dim, shape, mut ents, resident_keys) in job.entities_by_dim {
+            if ents.is_empty() && resident_keys.is_empty() {
                 continue;
             }
             let dim_root = dimension_dir(&stage_dir, dim.id());
@@ -506,8 +511,12 @@ fn worker_process_persist_commit(
             for &((cx, cz), _) in &ents {
                 regions.insert((cx.div_euclid(32), cz.div_euclid(32)));
             }
+            for &(cx, cz) in &resident_keys {
+                regions.insert((cx.div_euclid(32), cz.div_euclid(32)));
+            }
+            let mut seeded_regions: HashSet<(i32, i32)> = HashSet::new();
             for (rx, rz) in regions {
-                seed_stage_region_file(
+                if seed_stage_region_file(
                     &job.world_root,
                     &stage_dir,
                     &dim_root,
@@ -515,10 +524,36 @@ fn worker_process_persist_commit(
                     rx,
                     rz,
                     &blobs,
-                );
+                ) {
+                    seeded_regions.insert((rx, rz));
+                }
             }
-            let sd = SaveDir::new(dim_root, shape);
-            let _ = sd.save_entities(ents);
+            if !ents.is_empty() || !seeded_regions.is_empty() {
+                let sd = SaveDir::new(dim_root, shape);
+                if !seeded_regions.is_empty() {
+                    let mut present_keys: HashSet<(i32, i32)> =
+                        HashSet::with_capacity(ents.len());
+                    for &((cx, cz), ref list) in &ents {
+                        present_keys.insert((cx, cz));
+                        if list.is_empty()
+                            && seeded_regions.contains(&(cx.div_euclid(32), cz.div_euclid(32)))
+                        {
+                            let _ = sd.load_entities(cx, cz);
+                        }
+                    }
+                    for (cx, cz) in resident_keys {
+                        if !present_keys.contains(&(cx, cz))
+                            && seeded_regions.contains(&(cx.div_euclid(32), cz.div_euclid(32)))
+                        {
+                            let _ = sd.load_entities(cx, cz);
+                            ents.push(((cx, cz), Vec::new()));
+                        }
+                    }
+                }
+                if !ents.is_empty() {
+                    let _ = sd.save_entities(ents);
+                }
+            }
         }
 
         for (dim, shape, chunks) in job.anvil_chunks_by_dim {
@@ -756,6 +791,7 @@ fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersi
         if same_tick_and_world {
             if dim == orig_dim {
                 let keys: HashSet<(i32, i32)> = lsnap.chunks.keys().copied().collect();
+                let resident_keys: Vec<(i32, i32)> = keys.iter().copied().collect();
                 let ents = game.rreturn_entity_chunks_for_keys(&keys);
                 let dirty_chunks = game.with_entities(
                     game.world
@@ -764,7 +800,7 @@ fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersi
                         .filter_map(|k| lsnap.chunks.get(k)),
                 );
                 anvil_chunks_by_dim.push((dim, game.save.shape, dirty_chunks));
-                entities_by_dim.push((dim, game.save.shape, ents));
+                entities_by_dim.push((dim, game.save.shape, ents, resident_keys));
             } else if game.levels.parked.contains_key(&dim)
                 && (level_has_any_entities(lsnap)
                     || game
@@ -775,6 +811,7 @@ fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersi
                 && game.enter_level(dim).is_ok()
             {
                 let keys: HashSet<(i32, i32)> = lsnap.chunks.keys().copied().collect();
+                let resident_keys: Vec<(i32, i32)> = keys.iter().copied().collect();
                 let ents = game.rreturn_entity_chunks_for_keys(&keys);
                 let dirty_chunks = game.with_entities(
                     game.world
@@ -783,7 +820,7 @@ fn dispatch_one_pending_disk_persist(game: &mut Game<'_>, item: PendingDiskPersi
                         .filter_map(|k| lsnap.chunks.get(k)),
                 );
                 anvil_chunks_by_dim.push((dim, game.save.shape, dirty_chunks));
-                entities_by_dim.push((dim, game.save.shape, ents));
+                entities_by_dim.push((dim, game.save.shape, ents, resident_keys));
                 let _ = game.enter_level(orig_dim);
             }
         } else if dim == orig_dim {

@@ -342,7 +342,21 @@ pub fn restore_future_mca_and_streaming(
                         }
 
                         let key_set: HashSet<(i32, i32)> = temp_keys.iter().copied().collect();
-                        let ent_chunks = game.entity_chunks(&key_set, false);
+                        let mut ent_chunks = game.entity_chunks(&key_set, false);
+                        let mut present_keys: HashSet<(i32, i32)> =
+                            HashSet::with_capacity(ent_chunks.len());
+                        for &((cx, cz), ref list) in &ent_chunks {
+                            present_keys.insert((cx, cz));
+                            if list.is_empty() {
+                                let _ = game.save.load_entities(cx, cz);
+                            }
+                        }
+                        for &(cx, cz) in &temp_keys {
+                            if !present_keys.contains(&(cx, cz)) {
+                                let _ = game.save.load_entities(cx, cz);
+                                ent_chunks.push(((cx, cz), Vec::new()));
+                            }
+                        }
                         let _ = game.save.save_entities_later(ent_chunks);
 
                         game.mobs = saved_mobs;
@@ -412,20 +426,27 @@ pub fn restore_future_mca_and_streaming(
         if game.dim != target_dim {
             let _ = game.enter_level(target_dim);
         }
-        if let Ok((mut fresh_streaming, fresh_save, _)) = super::super::world_loading::make_streaming(
-            &game.res,
-            &game.pack,
-            &game.options,
-            &game.settings,
-            &game.world_root,
-            target_dim,
-            game.world.shape,
-            game.level.seed,
-            &game.level.enabled_features,
-            game.res.biomes().clone(),
-            None,
-            Some(&game.save),
-        ) {
+        if let Ok((mut fresh_streaming, fresh_save, _, _)) =
+            super::super::world_loading::make_streaming(
+                &game.res,
+                &game.pack,
+                &game.options,
+                &game.settings,
+                &game.world_root,
+                target_dim,
+                game.world.shape,
+                horizon_world::worldgen::decoration::DecorationSeeds::salted(
+                    game.level.seed,
+                    game.levels.feature_seed_salt(),
+                ),
+                game.levels.structure_seed_salt(),
+                &game.level.enabled_features,
+                game.res.biomes().clone(),
+                None,
+                Some(&game.save),
+                game.level.world_gen_settings.as_ref(),
+            )
+        {
             fresh_streaming.center = game.streaming.center;
             fresh_streaming.extra = game.streaming.extra.clone();
             fresh_streaming.mesh = game.streaming.mesh;

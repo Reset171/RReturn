@@ -377,7 +377,6 @@ pub fn apply_level_snapshot_in_place_opts(
     restore_level_raids(game, dim, snap, policy, write_raids_to_disk);
 
     if any_entity_changed {
-        game.spawn_scratch = Default::default();
         game.mob_index = Default::default();
         game.dropped_index = Default::default();
         game.falling_index = Default::default();

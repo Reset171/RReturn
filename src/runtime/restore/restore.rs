@@ -480,6 +480,9 @@ pub fn apply_timeline_snapshot_on_server_opts(
         game.adv.announced.clear();
     }
     let mut restored_next = snap.next_entity.max(other_dims_entity_ceiling(target_dim));
+    if !policy.entities_presence || plan.has_entities {
+        restored_next = restored_next.max(game.next_entity);
+    }
     if let Some(host) = game.lan.as_ref() {
         for g in host.hub.guests.as_slice() {
             if g.entity_id >= 0 {
@@ -489,7 +492,13 @@ pub fn apply_timeline_snapshot_on_server_opts(
     }
     bump_session_entity_ceiling(restored_next, target_dim);
     game.next_entity = restored_next;
-    game.ticked_entities_through = snap.ticked_entities_through.max(restored_next);
+    game.ticked_entities_through = if policy.entities_presence && !plan.has_entities {
+        snap.ticked_entities_through.max(restored_next)
+    } else {
+        game.ticked_entities_through
+            .max(snap.ticked_entities_through)
+            .max(restored_next)
+    };
     game.rreturn_restore_ordered_state(&snap.ordered_state);
     game.creatures.cat.next_tick = snap.cat_tick;
     game.stats.rreturn_set_phantom_tick(snap.phantom_tick);

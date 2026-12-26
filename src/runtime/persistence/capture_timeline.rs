@@ -740,6 +740,12 @@ fn create_commit_internal(
     }
 
     let t_queue = std::time::Instant::now();
+    if !ephemeral {
+        cache_shared_disk_ui_slot(
+            &commit_id,
+            ui_disk.as_ref().map(|d| Arc::new(d.clone())),
+        );
+    }
     if eff_queue_disk
         && let Some(rec) = vcs_record_opt
     {

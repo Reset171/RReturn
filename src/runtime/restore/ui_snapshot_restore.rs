@@ -40,10 +40,25 @@ pub fn preopen_client_ui_on_server(
     preloaded_ui: Option<Arc<ClientUiSnapshot>>,
     policy: &RollbackPolicy,
 ) -> (Option<Arc<ClientUiSnapshot>>, Option<i32>) {
+    preopen_client_ui_on_server_opts(srv, slot, preloaded_ui, policy, true)
+}
+
+fn preopen_client_ui_on_server_opts(
+    srv: &mut Game<'_>,
+    slot: &str,
+    preloaded_ui: Option<Arc<ClientUiSnapshot>>,
+    policy: &RollbackPolicy,
+    send_fence_now: bool,
+) -> (Option<Arc<ClientUiSnapshot>>, Option<i32>) {
     let ui_arc = preloaded_ui.or_else(|| {
-        (slot != "scrub")
-            .then(|| load_disk_client_ui_slot_only(&srv.world_root, slot))
-            .flatten()
+        if slot == "scrub" {
+            return None;
+        }
+        match get_shared_disk_ui_slot(slot) {
+            Some(Some(disk_ui)) => Some(Arc::new((*disk_ui).clone().to_live())),
+            Some(None) => None,
+            None => load_disk_client_ui_slot_only(&srv.world_root, slot),
+        }
     });
     let srv_game_mode = if let Some(ref ui) = ui_arc
         && (has_server_menu_ui(ui) || policy.player_inventory || policy.player_abilities)
@@ -52,8 +67,31 @@ pub fn preopen_client_ui_on_server(
     } else {
         None
     };
-    queue_owner_rollback_fence_on_server(srv);
+    if send_fence_now {
+        queue_owner_rollback_fence_on_server(srv);
+    }
     (ui_arc, srv_game_mode)
+}
+
+pub fn publish_async_server_rollback_for_owner(
+    srv: &mut Game<'_>,
+    epoch: u64,
+    slot: String,
+    skip_client_ui: bool,
+) {
+    let owner_policy = resolve_local_client_policy(srv, false);
+    let pre = if skip_client_ui {
+        (None, None)
+    } else {
+        preopen_client_ui_on_server_opts(srv, &slot, None, &owner_policy, false)
+    };
+    store_pending_preopened_ui(epoch, slot, pre);
+    let nonce = next_remote_fence_nonce();
+    set_pending_owner_rollback_fence(nonce);
+    set_client_async_sync_pending(epoch);
+    if !send_owner_remote_fence(srv, nonce) {
+        set_pending_owner_rollback_fence(0);
+    }
 }
 
 pub fn restore_client_ui_on_rollback(

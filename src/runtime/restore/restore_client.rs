@@ -47,13 +47,27 @@ pub fn apply_client_rollback_with_ui_preopened(
                 cache_client_ui_slot(slot, Arc::clone(&ui_snap));
                 restore_client_ui_on_rollback_preopened(game, &ui_snap, &policy, srv_gm)
             }
-            _ => {
+            Some((None, _)) => {
+                let fence = take_owner_rollback_fence();
+                let t_poll = std::time::Instant::now();
+                if fence.is_some() && game.remote.is_some() {
+                    game.rreturn_drain_remote_until_fence(fence, false);
+                } else {
+                    let _ = game.poll_remote();
+                }
+                (t_poll.elapsed().as_nanos().min(u64::MAX as u128) as u64, 0)
+            }
+            None => {
                 let ui_root = resolve_ui_world_root(&game.world_root);
                 if let Some(ui_snap) = load_client_ui_slot(&ui_root, slot) {
                     restore_client_ui_on_rollback_timed(game, &ui_snap, &policy)
                 } else {
-                    let _ = take_owner_rollback_fence();
-                    (0, 0)
+                    let fence = take_owner_rollback_fence();
+                    let t_poll = std::time::Instant::now();
+                    if fence.is_some() && game.remote.is_some() {
+                        game.rreturn_drain_remote_until_fence(fence, false);
+                    }
+                    (t_poll.elapsed().as_nanos().min(u64::MAX as u128) as u64, 0)
                 }
             }
         };

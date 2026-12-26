@@ -217,6 +217,70 @@ pub fn should_suppress_mode_inventory_reset() -> bool {
 
 static PENDING_OWNER_ROLLBACK_FENCE: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+static CLIENT_ASYNC_SYNC_PENDING: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static SERVER_ASYNC_ROLLBACK_IN_PROGRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static SHARED_DISK_UI_SLOTS: OnceLock<Mutex<HashMap<String, Option<Arc<DiskUiSnapshot>>>>> =
+    OnceLock::new();
+
+pub struct ServerAsyncRollbackGuard;
+
+impl ServerAsyncRollbackGuard {
+    pub fn enter() -> Self {
+        SERVER_ASYNC_ROLLBACK_IN_PROGRESS.store(true, Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for ServerAsyncRollbackGuard {
+    fn drop(&mut self) {
+        SERVER_ASYNC_ROLLBACK_IN_PROGRESS.store(false, Ordering::Release);
+    }
+}
+
+pub fn is_server_async_rollback_in_progress() -> bool {
+    SERVER_ASYNC_ROLLBACK_IN_PROGRESS.load(Ordering::Acquire)
+}
+
+fn shared_disk_ui_slots_lock() -> &'static Mutex<HashMap<String, Option<Arc<DiskUiSnapshot>>>> {
+    SHARED_DISK_UI_SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn cache_shared_disk_ui_slot(slot: &str, snap: Option<Arc<DiskUiSnapshot>>) {
+    if slot.is_empty() || slot == "scrub" {
+        return;
+    }
+    if let Ok(mut map) = shared_disk_ui_slots_lock().lock() {
+        if map.len() >= 64 && !map.contains_key(slot) {
+            map.clear();
+        }
+        map.insert(slot.to_owned(), snap);
+    }
+}
+
+pub fn get_shared_disk_ui_slot(slot: &str) -> Option<Option<Arc<DiskUiSnapshot>>> {
+    shared_disk_ui_slots_lock()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(slot).cloned())
+}
+
+pub fn set_client_async_sync_pending(epoch: u64) {
+    CLIENT_ASYNC_SYNC_PENDING.store(epoch, Ordering::Release);
+}
+
+pub fn has_client_async_sync_pending() -> bool {
+    CLIENT_ASYNC_SYNC_PENDING.load(Ordering::Acquire) != 0
+}
+
+pub fn clear_client_async_sync_pending() {
+    CLIENT_ASYNC_SYNC_PENDING.store(0, Ordering::Release);
+}
+
+pub fn set_pending_owner_rollback_fence(nonce: u64) {
+    PENDING_OWNER_ROLLBACK_FENCE.store(nonce, Ordering::Release);
+}
 
 pub fn queue_owner_rollback_fence_on_server(srv: &Game<'_>) {
     let nonce = next_remote_fence_nonce();
@@ -254,11 +318,16 @@ pub fn close_client_container_local(game: &mut Game<'_>) {
 
 pub fn clear_client_ui_slots() {
     CLIENT_UI_GENERATION.fetch_add(1, Ordering::Release);
+    CLIENT_ASYNC_SYNC_PENDING.store(0, Ordering::Release);
+    PENDING_OWNER_ROLLBACK_FENCE.store(0, Ordering::Release);
     CLIENT_UI_SLOTS.with(|c| {
         let mut cell = c.borrow_mut();
         cell.0 = CLIENT_UI_GENERATION.load(Ordering::Acquire);
         cell.1.clear();
     });
+    if let Ok(mut map) = shared_disk_ui_slots_lock().lock() {
+        map.clear();
+    }
     if let Ok(mut guard) = pending_preopened_ui_lock().lock() {
         *guard = None;
     }
@@ -279,6 +348,7 @@ pub fn get_cached_client_ui_slot(slot: &str) -> Option<Arc<ClientUiSnapshot>> {
 
 pub fn cache_client_ui_slot(slot: &str, snap: Arc<ClientUiSnapshot>) {
     let epoch_gen = CLIENT_UI_GENERATION.load(Ordering::Acquire);
+    cache_shared_disk_ui_slot(slot, Some(Arc::new(DiskUiSnapshot::from_live(&snap))));
     CLIENT_UI_SLOTS.with(|c| {
         let mut cell = c.borrow_mut();
         if cell.0 != epoch_gen {
@@ -406,6 +476,11 @@ pub fn load_disk_client_ui_slot_only(
 pub fn load_client_ui_slot(world_root: &Path, slot: &str) -> Option<Arc<ClientUiSnapshot>> {
     if let Some(cached) = get_cached_client_ui_slot(slot) {
         return Some(cached);
+    }
+    if let Some(shared) = get_shared_disk_ui_slot(slot) {
+        let arc = Arc::new((*shared?).clone().to_live());
+        cache_client_ui_slot(slot, Arc::clone(&arc));
+        return Some(arc);
     }
     let resolved = resolve_ui_world_root(world_root);
     let parsed = load_disk_client_ui_slot_only(&resolved, slot)?;

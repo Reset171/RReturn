@@ -216,7 +216,9 @@ target = "horizon_client::game::remote::Game<'_>::poll_remote"
 kind = "HEAD"
 cancellable = true
 helper = "src/hooks/network/hook_poll_remote_pre.rs"
-bindings = []
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+]
 
 [[native.mixin]]
 id = "remote-poll-before-tick-pre"
@@ -224,7 +226,9 @@ target = "horizon_client::game::remote::polling::Game<'_>::poll_before_client_ti
 kind = "HEAD"
 cancellable = true
 helper = "src/hooks/network/hook_poll_remote_pre.rs"
-bindings = []
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+]
 
 [[native.mixin]]
 id = "remote-tick-local-player-pre"

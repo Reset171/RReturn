@@ -508,14 +508,46 @@ pub fn handle_tick(game: &mut Game<'_>) {
         }
     }
 
-    if game.remote.is_some() {
-        if client_epoch_needs_sync() && get_rollback_epoch() > 0 {
-            let epoch = get_rollback_epoch();
-            let cid = with_state(|st| st.head_commit.clone().unwrap_or_else(|| st.current_slot.clone()));
-            let preopened = take_pending_preopened_ui(epoch, &cid);
-            apply_client_rollback_with_ui_preopened(game, &cid, true, true, preopened);
-        }
+    sync_client_after_server_rollback_if_needed(game);
+}
+
+thread_local! {
+    static IN_CLIENT_ROLLBACK_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn sync_client_after_server_rollback_if_needed(game: &mut Game<'_>) {
+    if game.remote.is_none()
+        || IN_CLIENT_ROLLBACK_SYNC.with(|c| c.get())
+        || is_server_async_rollback_in_progress()
+    {
+        return;
     }
+    if !client_epoch_needs_sync() || get_rollback_epoch() == 0 {
+        return;
+    }
+    clear_client_async_sync_pending();
+    IN_CLIENT_ROLLBACK_SYNC.with(|c| c.set(true));
+    let epoch = get_rollback_epoch();
+    let cid = with_state(|st| st.head_commit.clone().unwrap_or_else(|| st.current_slot.clone()));
+    let preopened = take_pending_preopened_ui(epoch, &cid);
+    if game.screen == super::super::Screen::Dead {
+        game.screen = super::super::Screen::Playing;
+        game.ui.death_time = 0;
+        game.ui.died_at = None;
+        game.ui.death_confirm = None;
+    }
+    apply_client_rollback_with_ui_preopened(game, &cid, true, true, preopened);
+    IN_CLIENT_ROLLBACK_SYNC.with(|c| c.set(false));
+}
+
+pub fn handle_poll_remote_pre(game: &mut Game<'_>) -> bool {
+    if is_scrubbing() {
+        return true;
+    }
+    if has_client_async_sync_pending() && !IN_CLIENT_ROLLBACK_SYNC.with(|c| c.get()) {
+        sync_client_after_server_rollback_if_needed(game);
+    }
+    false
 }
 
 pub fn handle_server_tick_start(game: &mut Game<'_>) {
@@ -553,6 +585,7 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
         create_checkpoint_on_server(game, None);
     }
     if do_load || dead_rollback.is_some() {
+        let _async_guard = game.serving().then(ServerAsyncRollbackGuard::enter);
         let (ok, slot) = if let Some(victim_uuid) = dead_rollback {
             let death_ctx = take_pending_death_ctx();
             let (slot_ov, ov) = match death_ctx {
@@ -595,13 +628,12 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
                 !hint.silent_chat,
             );
         } else if ok {
-            let owner_policy = resolve_local_client_policy(game, false);
-            let pre = if hint.skip_client_ui {
-                (None, None)
-            } else {
-                preopen_client_ui_on_server(game, &slot, None, &owner_policy)
-            };
-            store_pending_preopened_ui(get_rollback_epoch(), slot, pre);
+            publish_async_server_rollback_for_owner(
+                game,
+                get_rollback_epoch(),
+                slot,
+                hint.skip_client_ui,
+            );
         }
         api_publish_runtime_status(game, true);
         return;
@@ -690,7 +722,7 @@ pub fn intercept_guest_die(
     store_pending_death_ctx(slot_override, overrides);
 
     let should_intercept = with_state_mut(|st| {
-        if !st.death_rollback || !st.has_checkpoint {
+        if !st.death_rollback || (!st.has_checkpoint && !st.has_autosave) {
             return false;
         }
         st.last_rollback_tick = Some(now);

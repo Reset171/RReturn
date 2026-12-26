@@ -744,15 +744,15 @@ pub fn intercept_owner_console_command(
         return ControlFlow::Continue(());
     }
     let owner = game.serving.as_ref().map(|s| s.owner);
+    let _async_guard = game.serving().then(ServerAsyncRollbackGuard::enter);
     let epoch_before = get_rollback_epoch();
     let lines = execute_rreturn_command(game, owner, trimmed);
     let epoch_after = get_rollback_epoch();
     if epoch_after != epoch_before && game.serving() {
         let cid = with_state(|st| st.head_commit.clone().unwrap_or_else(|| st.active_ref_label()));
-        let owner_policy = resolve_local_client_policy(game, false);
-        let pre = preopen_client_ui_on_server(game, &cid, None, &owner_policy);
-        store_pending_preopened_ui(epoch_after, cid, pre);
+        publish_async_server_rollback_for_owner(game, epoch_after, cid, false);
     }
+    drop(_async_guard);
     let is_dev_cmd = trimmed.starts_with("rreturn dev");
     let is_telemetry_output = is_telemetry_output_command(trimmed);
     let should_send = with_state(|st| st.dev_mode) || is_dev_cmd;

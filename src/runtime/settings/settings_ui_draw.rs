@@ -48,6 +48,14 @@ pub enum AutoSaveScheduleMode {
     Adaptive,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum SlotFilter {
+    #[default]
+    All,
+    Manual,
+    Autosave,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiConfirmAction {
     DeleteBranch(String),
@@ -64,6 +72,7 @@ pub enum PendingSlotOp {
     SwitchBranch(String),
     CheckoutCommit(Option<String>, String),
     RenameBranch(String, String),
+    RenameCommit(String, String),
     DeleteBranch(String),
     DeleteCommit(String),
     ResetBranch(String, String),
@@ -77,6 +86,8 @@ pub enum HitAction {
     ClearSearch,
     SelectTab(UiTab),
     JumpToSection(UiTab, String, Option<bool>),
+    SetSlotsBranchView(bool),
+    SetSlotFilter(SlotFilter),
     RefreshSlots,
     FocusSlotInput,
     ClearSlotInput,
@@ -84,6 +95,9 @@ pub enum HitAction {
     CreateBranchFromInput,
     ApplyRenameFromInput,
     CancelRename,
+    StartRenameCommit(String, String),
+    ApplyRenameCommitFromInput,
+    CancelRenameCommit,
     SwitchBranch(String),
     CommitBranch(String),
     ToggleBranchHistory(String),
@@ -224,6 +238,16 @@ pub trait UiCanvas {
     fn fill(&self, draw: &mut HudBatch, rect: [f32; 4], argb: u32);
     fn fill_quad(&self, draw: &mut HudBatch, corners: [[f32; 2]; 4], argb: u32);
     fn picture(&self, draw: &mut HudBatch, name: &str, rect: [f32; 4], argb: u32) -> bool;
+    fn dynamic_thumb(
+        &self,
+        _draw: &mut HudBatch,
+        _tex_id: &str,
+        _rect: [f32; 4],
+        _clip: [f32; 4],
+        _argb: u32,
+    ) -> bool {
+        false
+    }
     fn player_head(&self, draw: &mut HudBatch, uuid: u128, rect: [f32; 4]);
     fn text(&self, draw: &mut HudBatch, text: &str, at: [f32; 2], argb: u32, shadow: bool);
     fn text_width(&self, draw: &HudBatch, text: &str) -> f32;
@@ -246,6 +270,17 @@ impl UiCanvas for Game<'_> {
 
     fn picture(&self, draw: &mut HudBatch, name: &str, rect: [f32; 4], argb: u32) -> bool {
         canvas_picture(&self.gui.atlas, draw, name, rect, argb)
+    }
+
+    fn dynamic_thumb(
+        &self,
+        draw: &mut HudBatch,
+        tex_id: &str,
+        rect: [f32; 4],
+        clip: [f32; 4],
+        argb: u32,
+    ) -> bool {
+        self.rreturn_draw_thumb_clipped(draw, tex_id, rect, clip, argb)
     }
 
     fn player_head(&self, draw: &mut HudBatch, uuid: u128, rect: [f32; 4]) {
@@ -363,7 +398,11 @@ pub struct SettingsUiState {
     pub branches: Vec<rr_vcs::BranchInfo>,
     pub expanded_branch: Option<String>,
     pub expanded_commits: Vec<rr_vcs::CommitLogEntry>,
+    pub all_commits: Vec<rr_vcs::CommitLogEntry>,
+    pub thumb_world_root: std::path::PathBuf,
+    pub slot_filter: SlotFilter,
     pub renaming_branch: Option<String>,
+    pub renaming_commit: Option<String>,
     pub slots_can_admin: bool,
     pub slots_can_save: bool,
     pub slots_loaded: bool,
@@ -408,7 +447,11 @@ impl Default for SettingsUiState {
             branches: Vec::new(),
             expanded_branch: None,
             expanded_commits: Vec::new(),
+            all_commits: Vec::new(),
+            thumb_world_root: std::path::PathBuf::new(),
+            slot_filter: SlotFilter::All,
             renaming_branch: None,
+            renaming_commit: None,
             slots_can_admin: true,
             slots_can_save: true,
             slots_loaded: false,

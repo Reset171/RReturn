@@ -1,7 +1,8 @@
 use super::is_valid_branch_name;
 use super::objects::{
-    atomic_write_file, branch_ref_path, commit_dir, commit_meta_path, commit_tree_dir,
-    commits_dir, head_file_path, refs_heads_dir, sha256_bytes, write_commit_tree_files,
+    atomic_write_file, branch_ref_path, commit_dir, commit_meta_path, commit_thumb_path,
+    commit_tree_dir, commits_dir, head_file_path, refs_heads_dir, sha256_bytes,
+    write_commit_tree_files,
 };
 use super::short_commit_id;
 use super::types::{
@@ -790,6 +791,9 @@ pub fn log_commits(
         let branches_here = tips_map.get(&rec.id).cloned().unwrap_or_default();
         let is_head = head_commit.as_deref() == Some(rec.id.as_str());
         let short_id = short_commit_id(&rec.id).to_owned();
+        let is_autosave = rec.kind == CommitKind::Autosave
+            || (rev_spec == Some(AUTOSAVE_BRANCH) && rec.kind != CommitKind::Manual && rec.kind != CommitKind::Hotkey);
+        let has_thumb = commit_thumb_path(world_root, &rec.id).is_file();
         out.push(CommitLogEntry {
             id: rec.id,
             short_id,
@@ -799,10 +803,123 @@ pub fn log_commits(
             game_time: rec.game_time,
             saved_at_unix: rec.saved_at_unix,
             guests_count: rec.guests_count,
+            dim: rec.dim,
             is_head,
+            is_autosave,
+            has_thumb,
             branches_here,
         });
         cur = next;
     }
     out
+}
+
+pub fn list_all_commits(world_root: &Path, limit: usize) -> Vec<CommitLogEntry> {
+    let head = read_head(world_root);
+    let head_commit = resolve_head_commit(world_root);
+    let branches = list_branches_raw(world_root);
+
+    let mut tips_map: HashMap<String, Vec<String>> = HashMap::new();
+    for (bname, bref) in &branches {
+        if let Some(cid) = &bref.commit {
+            tips_map.entry(cid.clone()).or_default().push(bname.clone());
+        }
+    }
+    for v in tips_map.values_mut() {
+        v.sort();
+    }
+
+    let mut records: HashMap<String, CommitRecord> = HashMap::new();
+    let mut on_regular: HashSet<String> = HashSet::new();
+    let mut on_autosave: HashSet<String> = HashSet::new();
+
+    let mut walk = |start: Option<String>, is_auto_branch: bool| {
+        let mut cur = start;
+        let mut visited = HashSet::new();
+        while let Some(cid) = cur {
+            if !visited.insert(cid.clone()) {
+                break;
+            }
+            let next = if let Some(existing) = records.get(&cid) {
+                existing.parent.clone()
+            } else if let Some(rec) = read_commit(world_root, &cid) {
+                let p = rec.parent.clone();
+                records.insert(cid.clone(), rec);
+                p
+            } else {
+                break;
+            };
+            if is_auto_branch {
+                on_autosave.insert(cid);
+            } else {
+                on_regular.insert(cid);
+            }
+            cur = next;
+        }
+    };
+
+    for (bname, bref) in &branches {
+        walk(bref.commit.clone(), bname == AUTOSAVE_BRANCH);
+    }
+    if let HeadState::Detached { commit } = &head {
+        walk(Some(commit.clone()), false);
+    }
+
+    let mut out: Vec<CommitLogEntry> = records
+        .into_values()
+        .map(|rec| {
+            let branches_here = tips_map.get(&rec.id).cloned().unwrap_or_default();
+            let is_head = head_commit.as_deref() == Some(rec.id.as_str());
+            let short_id = short_commit_id(&rec.id).to_owned();
+            let is_autosave = rec.kind == CommitKind::Autosave
+                || (on_autosave.contains(&rec.id) && !on_regular.contains(&rec.id));
+            let has_thumb = commit_thumb_path(world_root, &rec.id).is_file();
+            CommitLogEntry {
+                id: rec.id,
+                short_id,
+                parent: rec.parent,
+                message: rec.message,
+                kind: rec.kind,
+                game_time: rec.game_time,
+                saved_at_unix: rec.saved_at_unix,
+                guests_count: rec.guests_count,
+                dim: rec.dim,
+                is_head,
+                is_autosave,
+                has_thumb,
+                branches_here,
+            }
+        })
+        .collect();
+
+    out.sort_by(|a, b| {
+        b.saved_at_unix
+            .cmp(&a.saved_at_unix)
+            .then_with(|| b.game_time.cmp(&a.game_time))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if limit > 0 && out.len() > limit {
+        out.truncate(limit);
+    }
+    out
+}
+
+pub fn rename_commit_message(
+    world_root: &Path,
+    commit_spec: &str,
+    new_message: &str,
+) -> Result<CommitRecord, String> {
+    let target_id = resolve_commit_id(world_root, commit_spec)?;
+    let mut rec = read_commit(world_root, &target_id)
+        .ok_or_else(|| format!("Commit '{target_id}' not found."))?;
+    let clean: String = new_message
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    rec.message = clean;
+    write_commit_meta(world_root, &rec)
+        .map_err(|e| format!("Failed to update commit metadata: {e}"))?;
+    Ok(rec)
 }

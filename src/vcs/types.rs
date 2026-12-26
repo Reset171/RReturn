@@ -105,7 +105,10 @@ pub struct CommitLogEntry {
     pub game_time: i64,
     pub saved_at_unix: u64,
     pub guests_count: u32,
+    pub dim: String,
     pub is_head: bool,
+    pub is_autosave: bool,
+    pub has_thumb: bool,
     pub branches_here: Vec<String>,
 }
 

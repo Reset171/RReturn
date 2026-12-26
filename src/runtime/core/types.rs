@@ -429,6 +429,7 @@ pub struct RReturnState {
     pub dev_mode: bool,
     pub scrub_enabled: bool,
     pub det_tnt_impulse: bool,
+    pub slots_branch_view: bool,
 }
 
 impl Default for RReturnState {
@@ -485,6 +486,7 @@ impl Default for RReturnState {
             f3_loop_hitboxes: true,
             dev_mode: std::env::var_os("RRETURN_DEV").is_some_and(|v| v == "1" || v == "true"),
             det_tnt_impulse: true,
+            slots_branch_view: false,
         }
     }
 }

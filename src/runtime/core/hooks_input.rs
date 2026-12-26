@@ -473,8 +473,9 @@ pub fn handle_frame_render_pre(
     }
     flush_pending_screen_hotkey(game);
     flush_settings_ui_actions(game);
+    poll_thumb_capture_on_frame_pre(game);
     sync_settings_player_heads(game);
-    if is_settings_ui_open(game) {
+    if is_settings_ui_open(game) && !thumb_will_hide_settings_overlay() {
         let _ = game.apply_screen_blur();
     }
     if !with_state(|st| st.scrub_enabled) {
@@ -485,6 +486,7 @@ pub fn handle_frame_render_pre(
 }
 
 pub fn handle_frame_render_post(game: &mut Game<'_>) {
+    clear_thumb_hide_overlay_failsafe();
     restore_scrub_real_cursor(game);
     if is_scrubbing() && with_state(|st| st.scrub_enabled) {
         let _ = horizon_client::widgets::take_cursor();

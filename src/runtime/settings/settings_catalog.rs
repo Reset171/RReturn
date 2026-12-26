@@ -54,6 +54,7 @@ pub enum UiGroup {
     ScrubEntities,
     ScrubPlayer,
     ScrubRules,
+    SysInterface,
     SysDiag,
 }
 
@@ -71,6 +72,7 @@ impl UiGroup {
             Self::ScrubEntities => "scrub_entities",
             Self::ScrubPlayer => "scrub_player",
             Self::ScrubRules => "scrub_rules",
+            Self::SysInterface => "sys_ui",
             Self::SysDiag => "sys_diag",
         }
     }
@@ -88,6 +90,7 @@ impl UiGroup {
             Self::ScrubEntities => "rreturn.ui.group.scrub_entities",
             Self::ScrubPlayer => "rreturn.ui.group.scrub_player",
             Self::ScrubRules => "rreturn.ui.group.scrub_rules",
+            Self::SysInterface => "rreturn.ui.group.sys_ui",
             Self::SysDiag => "rreturn.ui.group.sys_diag",
         }
     }
@@ -314,6 +317,7 @@ pub const SETTINGS_CATALOG: &[SettingEntry] = &[
     opt_b("scrub.server_forced_chunks", UiTab::Scrub, UiGroup::ScrubRules, POLICY_SPECS[32].1, POLICY_SPECS[32].2),
     opt_b("scrub.server_world_border", UiTab::Scrub, UiGroup::ScrubRules, POLICY_SPECS[33].1, POLICY_SPECS[33].2),
     opt_b("scrub.server_game_rules", UiTab::Scrub, UiGroup::ScrubRules, POLICY_SPECS[34].1, POLICY_SPECS[34].2),
+    opt_b("slots_branch_view", UiTab::System, UiGroup::SysInterface, "rreturn.ui.opt.slots_branch_view", "rreturn.ui.opt.slots_branch_view.desc"),
     opt_b("f3_loop_hitboxes", UiTab::System, UiGroup::SysDiag, "rreturn.ui.opt.f3_loop_hitboxes", "rreturn.ui.opt.f3_loop_hitboxes.desc"),
     opt_b("logs", UiTab::System, UiGroup::SysDiag, "rreturn.ui.opt.logs", "rreturn.ui.opt.logs.desc"),
     opt_b("dev_mode", UiTab::System, UiGroup::SysDiag, "rreturn.ui.opt.dev_mode", "rreturn.ui.opt.dev_mode.desc"),
@@ -376,6 +380,7 @@ pub fn read_bool_setting(st: &RReturnState, id: &str) -> bool {
         "scrub_disk_enabled" => st.scrub_disk_enabled,
         "scrub_reverse_audio" => st.scrub_reverse_audio,
         "scrub_show_hud" => st.scrub_show_hud,
+        "slots_branch_view" => st.slots_branch_view,
         "f3_loop_hitboxes" => st.f3_loop_hitboxes,
         "logs" => st.logs,
         "dev_mode" => st.dev_mode,
@@ -402,6 +407,7 @@ pub fn write_bool_setting(st: &mut RReturnState, id: &str, val: bool) {
         "scrub_disk_enabled" => st.scrub_disk_enabled = val,
         "scrub_reverse_audio" => st.scrub_reverse_audio = val,
         "scrub_show_hud" => st.scrub_show_hud = val,
+        "slots_branch_view" => st.slots_branch_view = val,
         "f3_loop_hitboxes" => st.f3_loop_hitboxes = val,
         "logs" => st.logs = val,
         "dev_mode" => st.dev_mode = val,

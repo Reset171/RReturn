@@ -782,6 +782,9 @@ fn create_commit_internal(
         cow_entity_lists_reused,
     };
     if !ephemeral {
+        if !game.world_root.as_os_str().is_empty() {
+            enqueue_commit_thumbnail(game.world_root.clone(), commit_id.clone(), false);
+        }
         with_state_mut(|st| st.last_save_benchmark = Some(save_bench));
         enqueue_save_bench_log(&game.world_root, &target_ref_label, save_bench, eff_queue_disk);
         api_after_save(

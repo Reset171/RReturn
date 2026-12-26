@@ -449,6 +449,12 @@ impl Default for ScrubSchema {
     }
 }
 
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct UiSchema {
+    branch_view: bool,
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct DebugSchema {
@@ -536,6 +542,7 @@ struct SettingsFileSchema {
     scrub: ScrubSchema,
     #[serde(skip_serializing)]
     scrub_enabled: Option<bool>,
+    ui: UiSchema,
     debug: DebugSchema,
     #[serde(rename = "playerOverrides", skip_serializing_if = "Option::is_none")]
     player_overrides: Option<BTreeMap<String, PlayerOverrideEntrySchema>>,
@@ -552,6 +559,7 @@ impl Default for SettingsFileSchema {
             anchor: AnchorSchema::default(),
             scrub: ScrubSchema::default(),
             scrub_enabled: None,
+            ui: UiSchema::default(),
             debug: DebugSchema::default(),
             player_overrides: None,
         }
@@ -618,6 +626,9 @@ impl SettingsFileSchema {
                 policy: NestedPolicySchema::from_policy(&st.scrub_policy),
             },
             scrub_enabled: None,
+            ui: UiSchema {
+                branch_view: st.slots_branch_view,
+            },
             debug: DebugSchema {
                 f3_loop_hitboxes: st.f3_loop_hitboxes,
                 logs: st.logs,
@@ -663,6 +674,7 @@ impl SettingsFileSchema {
         st.scrub_reverse_audio = self.scrub.reverse_audio;
         st.scrub_show_hud = self.scrub.show_hud;
         st.scrub_policy = self.scrub.policy.to_policy();
+        st.slots_branch_view = self.ui.branch_view;
         st.f3_loop_hitboxes = self.debug.f3_loop_hitboxes;
         st.logs = self.debug.logs;
         st.dev_mode = self.debug.dev_mode;

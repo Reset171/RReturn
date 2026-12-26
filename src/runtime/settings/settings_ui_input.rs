@@ -128,6 +128,28 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                 ui.pending_jump_section = Some(sec_id);
             }
         }),
+        HitAction::SetSlotsBranchView(branch_view) => {
+            with_mode_state_mut(mode, |st| st.slots_branch_view = branch_view);
+            with_ui_state_cell(|cell| {
+                let mut ui = cell.borrow_mut();
+                ui.slot_confirm_action = None;
+                ui.renaming_branch = None;
+                ui.renaming_commit = None;
+                ui.slot_input.clear();
+                ui.slot_input_focused = false;
+                ui.slot_feedback = None;
+                ui.scroll_y = 0.0;
+                ui.target_scroll_y = 0.0;
+            });
+            mark_dirty(None, None);
+        }
+        HitAction::SetSlotFilter(filt) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.slot_filter = filt;
+            ui.slot_confirm_action = None;
+            ui.scroll_y = 0.0;
+            ui.target_scroll_y = 0.0;
+        }),
         HitAction::RefreshSlots => with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
             ui.slot_feedback = None;
@@ -156,6 +178,28 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
         HitAction::CancelRename => with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
             ui.renaming_branch = None;
+            ui.slot_input.clear();
+            ui.slot_input_focused = false;
+            ui.slot_feedback = None;
+        }),
+        HitAction::StartRenameCommit(cid, cur_msg) => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.slot_confirm_action = None;
+            ui.renaming_branch = None;
+            ui.renaming_commit = Some(cid);
+            ui.slot_input = cur_msg;
+            ui.slot_input_focused = true;
+            ui.search_focused = false;
+            ui.scroll_y = 0.0;
+            ui.target_scroll_y = 0.0;
+            ui.slot_feedback = None;
+        }),
+        HitAction::ApplyRenameCommitFromInput => with_ui_state_cell(|cell| {
+            queue_apply_commit_rename_from_input(&mut cell.borrow_mut());
+        }),
+        HitAction::CancelRenameCommit => with_ui_state_cell(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.renaming_commit = None;
             ui.slot_input.clear();
             ui.slot_input_focused = false;
             ui.slot_feedback = None;
@@ -468,6 +512,11 @@ pub fn handle_settings_key_core(
                 ui.slot_input.clear();
                 ui.slot_input_focused = false;
                 true
+            } else if ui.renaming_commit.is_some() {
+                ui.renaming_commit = None;
+                ui.slot_input.clear();
+                ui.slot_input_focused = false;
+                true
             } else if ui.slot_input_focused && !ui.slot_input.is_empty() {
                 ui.slot_input.clear();
                 true
@@ -514,6 +563,8 @@ pub fn handle_settings_key_core(
                 let mut ui = cell.borrow_mut();
                 if ui.renaming_branch.is_some() {
                     queue_apply_rename_from_input(&mut ui);
+                } else if ui.renaming_commit.is_some() {
+                    queue_apply_commit_rename_from_input(&mut ui);
                 } else {
                     queue_commit_from_input(&mut ui);
                 }

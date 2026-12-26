@@ -28,6 +28,8 @@ pub struct ServerBranchUiSnap {
     pub branches: Vec<rr_vcs::BranchInfo>,
     pub expanded_branch: Option<String>,
     pub expanded_commits: Vec<rr_vcs::CommitLogEntry>,
+    pub all_commits: Vec<rr_vcs::CommitLogEntry>,
+    pub world_root: std::path::PathBuf,
     pub can_admin: bool,
     pub can_save: bool,
 }
@@ -52,12 +54,15 @@ fn collect_server_branch_ui_snap(
             None => Vec::new(),
         },
     };
+    let all_commits = rr_vcs::list_all_commits(&srv.world_root, 120);
     ServerBranchUiSnap {
         head_state,
         head_commit,
         branches,
         expanded_branch,
         expanded_commits,
+        all_commits,
+        world_root: srv.world_root.clone(),
         can_admin: has_level_4_permission(srv, None),
         can_save: has_cheat_permission(srv, None),
     }
@@ -81,6 +86,10 @@ fn sync_branches_into_ui(ui: &mut SettingsUiState, snap: ServerBranchUiSnap) {
     ui.branches = snap.branches;
     ui.expanded_branch = snap.expanded_branch;
     ui.expanded_commits = snap.expanded_commits;
+    ui.all_commits = snap.all_commits;
+    if !snap.world_root.as_os_str().is_empty() {
+        ui.thumb_world_root = snap.world_root;
+    }
     ui.slots_can_admin = snap.can_admin;
     ui.slots_can_save = snap.can_save;
     ui.slots_loaded = true;
@@ -93,6 +102,7 @@ pub fn set_branch_feedback(msg: String, is_err: bool) {
 }
 
 pub fn refresh_slots_from_server(game: &mut Game<'_>) {
+    reset_missing_slot_thumbs();
     let desired_exp = with_ui_state_cell(|cell| cell.borrow().expanded_branch.clone());
     if let Some(ref server) = game.integrated {
         if let Some(snap) = server.call(move |srv| collect_server_branch_ui_snap(srv, desired_exp.as_deref())) {
@@ -162,6 +172,15 @@ pub fn queue_apply_rename_from_input(ui: &mut SettingsUiState) {
     ui.pending_slot_op = Some(PendingSlotOp::RenameBranch(old_name, new_name));
 }
 
+pub fn queue_apply_commit_rename_from_input(ui: &mut SettingsUiState) {
+    ui.slot_confirm_action = None;
+    let Some(cid) = ui.renaming_commit.clone() else {
+        return;
+    };
+    let new_msg = ui.slot_input.trim().to_owned();
+    ui.pending_slot_op = Some(PendingSlotOp::RenameCommit(cid, new_msg));
+}
+
 pub fn queue_fork_from_commit(ui: &mut SettingsUiState, commit_id: String) {
     ui.slot_confirm_action = None;
     if !ui.slots_can_save {
@@ -205,6 +224,7 @@ fn finish_client_rollback_from_ui(
         ui.slot_input_focused = false;
         ui.slot_confirm_action = None;
         ui.renaming_branch = None;
+        ui.renaming_commit = None;
         ui.slot_feedback = None;
         ui.slots_loaded = false;
     });
@@ -262,6 +282,9 @@ fn exec_commit_op(
             if perm && let Some(ref cid) = saved_cid {
                 record_client_commit_cursor(cid, dim, pre_cursor);
                 cache_client_ui_slot(cid, Arc::new(ui_snap));
+                if !srv_root.as_os_str().is_empty() {
+                    enqueue_commit_thumbnail(srv_root.clone(), cid.clone(), true);
+                }
                 server.post(|srv| dispatch_pending_disk_persists(srv));
                 with_ui_state_cell(|cell| {
                     let mut ui = cell.borrow_mut();
@@ -421,6 +444,44 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
                 });
             }
         }
+        PendingSlotOp::RenameCommit(cid, new_msg) => {
+            let Some(ref server) = game.integrated else {
+                set_branch_feedback(tr("rreturn.ui.slots.remote_unsupported"), true);
+                return;
+            };
+            let desired_exp = with_ui_state_cell(|cell| cell.borrow().expanded_branch.clone());
+            let res = server.call(move |srv| {
+                let r = rr_vcs::rename_commit_message(&srv.world_root, &cid, &new_msg);
+                let snap = collect_server_branch_ui_snap(srv, desired_exp.as_deref());
+                (r, snap)
+            });
+            if let Some((result, snap)) = res {
+                let h = snap.head_state.clone();
+                let c = snap.head_commit.clone();
+                with_state_mut(|st| st.sync_head(h, c));
+                with_ui_state_cell(|cell| {
+                    let mut ui = cell.borrow_mut();
+                    sync_branches_into_ui(&mut ui, snap);
+                    match result {
+                        Ok(rec) => {
+                            ui.renaming_commit = None;
+                            ui.slot_input.clear();
+                            ui.slot_input_focused = false;
+                            let lbl = if rec.message.is_empty() {
+                                format!("#{}", rr_vcs::short_commit_id(&rec.id))
+                            } else {
+                                rec.message
+                            };
+                            ui.slot_feedback = Some((
+                                tr_args("rreturn.ui.slots.msg.moment_renamed", &[&lbl]),
+                                false,
+                            ));
+                        }
+                        Err(e) => ui.slot_feedback = Some((e, true)),
+                    }
+                });
+            }
+        }
         PendingSlotOp::DeleteBranch(name) => {
             let Some(ref server) = game.integrated else {
                 set_branch_feedback(tr("rreturn.ui.slots.remote_unsupported"), true);
@@ -486,9 +547,17 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
                 let h = snap.head_state.clone();
                 let c = snap.head_commit.clone();
                 with_state_mut(|st| st.sync_head(h, c));
+                if let Ok(ref deleted_cid) = result {
+                    invalidate_slot_thumb(game, deleted_cid);
+                }
                 with_ui_state_cell(|cell| {
                     let mut ui = cell.borrow_mut();
                     ui.slot_confirm_action = None;
+                    if let Ok(ref deleted_cid) = result
+                        && ui.renaming_commit.as_deref() == Some(deleted_cid.as_str())
+                    {
+                        ui.renaming_commit = None;
+                    }
                     sync_branches_into_ui(&mut ui, snap);
                     match result {
                         Ok(deleted_cid) => {

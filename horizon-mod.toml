@@ -193,6 +193,12 @@ file = "crates/horizon-client/src/game/blocks/sculk.rs"
 name = "rreturn_sculk"
 source = "src/ext/world/sculk_ext.rs"
 
+[[native.module]]
+id = "thumb_ext"
+file = "crates/horizon-client/src/game/interface/screenshot_writer.rs"
+name = "rreturn_thumb"
+source = "src/ext/client/thumb_ext.rs"
+
 [[native.mixin]]
 id = "remote-spawn-entity-post"
 target = "horizon_client::game::remote::Game<'_>::spawn_entity"
@@ -1391,6 +1397,15 @@ id = "scrub-client-stopping-flush"
 target = "horizon_client::game::native_hooks::client_stopping::Game<'_>::native_client_stopping"
 kind = "HEAD"
 helper = "src/hooks/lifecycle/hook_native_client_stopping.rs"
+bindings = [
+  { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+]
+
+[[native.mixin]]
+id = "slot-thumb-complete-screenshot-pre"
+target = "horizon_client::game::screenshot_writer::Game<'_>::complete_screenshot_result"
+kind = "HEAD"
+helper = "src/hooks/render/hook_complete_screenshot_pre.rs"
 bindings = [
   { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
 ]

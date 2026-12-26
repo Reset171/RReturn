@@ -176,6 +176,10 @@ pub fn commit_tree_dir(world_root: &Path, id: &str) -> PathBuf {
     commit_dir(world_root, id).join("tree")
 }
 
+pub fn commit_thumb_path(world_root: &Path, id: &str) -> PathBuf {
+    commit_dir(world_root, id).join("thumb.png")
+}
+
 pub fn refs_heads_dir(world_root: &Path) -> PathBuf {
     rreturn_dir(world_root).join("refs").join("heads")
 }

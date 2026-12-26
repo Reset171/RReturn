@@ -227,3 +227,35 @@ fn restore_world_files_replaces_changed_and_prunes_future_files() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn list_all_commits_orders_newest_classifies_autosave_and_renames_message() {
+    let root = temp_repo("all_commits_feed");
+    let m1 = make_commit(&root, None, CommitKind::Manual, "start", 10, &[("checkpoint.rrsn", b"m1")]);
+    let a1 = make_commit(
+        &root,
+        Some(AUTOSAVE_BRANCH),
+        CommitKind::Autosave,
+        "",
+        20,
+        &[("checkpoint.rrsn", b"a1")],
+    );
+    let _ = fs::write(commit_thumb_path(&root, &m1.id), b"fake_png");
+
+    let all = list_all_commits(&root, 50);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].id, a1.id);
+    assert!(all[0].is_autosave);
+    assert!(!all[0].has_thumb);
+    assert_eq!(all[1].id, m1.id);
+    assert!(!all[1].is_autosave);
+    assert!(all[1].has_thumb);
+    assert!(all[1].is_head);
+
+    let updated = rename_commit_message(&root, &m1.id, "  Before Boss\n").unwrap();
+    assert_eq!(updated.message, "Before Boss");
+    let after = list_all_commits(&root, 50);
+    assert_eq!(after.iter().find(|c| c.id == m1.id).unwrap().message, "Before Boss");
+
+    let _ = fs::remove_dir_all(&root);
+}

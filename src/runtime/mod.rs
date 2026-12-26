@@ -94,12 +94,16 @@ pub mod settings_catalog;
 pub mod settings_ui_draw;
 #[path = "settings/settings_ui_icons.rs"]
 pub mod settings_ui_icons;
+#[path = "settings/slot_thumbs.rs"]
+pub mod slot_thumbs;
 #[path = "settings/settings_ui_tabs.rs"]
 pub mod settings_ui_tabs;
 #[path = "settings/settings_ui_players.rs"]
 pub mod settings_ui_players;
 #[path = "settings/settings_ui_branch_ops.rs"]
 pub mod settings_ui_branch_ops;
+#[path = "settings/settings_ui_slots.rs"]
+pub mod settings_ui_slots;
 #[path = "settings/settings_ui_branches.rs"]
 pub mod settings_ui_branches;
 #[path = "settings/settings_ui_state.rs"]

@@ -68,6 +68,7 @@ pub fn open_global_settings_modal() {
         ui.slot_input_focused = false;
         ui.slot_confirm_action = None;
         ui.renaming_branch = None;
+        ui.renaming_commit = None;
         ui.slot_feedback = None;
         ui.pending_slot_op = None;
         ui.scroll_y = 0.0;
@@ -93,6 +94,7 @@ pub fn close_global_settings_modal() {
         ui.slot_input_focused = false;
         ui.slot_confirm_action = None;
         ui.renaming_branch = None;
+        ui.renaming_commit = None;
         ui.pending_slot_op = None;
         ui.dragging_slider = None;
         ui.dragging_scroll = None;
@@ -138,6 +140,7 @@ pub fn request_open_settings_tab(game: &mut Game<'_>, tab: Option<UiTab>) {
         ui.slot_input_focused = false;
         ui.slot_confirm_action = None;
         ui.renaming_branch = None;
+        ui.renaming_commit = None;
         ui.slot_feedback = None;
         ui.slots_loaded = false;
         ui.pending_slot_op = None;
@@ -218,13 +221,45 @@ pub fn settings_ui_bounds_json() -> String {
                     "game_time": c.game_time,
                     "saved_at_unix": c.saved_at_unix,
                     "guests_count": c.guests_count,
+                    "dim": c.dim,
                     "is_head": c.is_head,
+                    "is_autosave": c.is_autosave,
+                    "has_thumb": c.has_thumb,
                     "branches_here": c.branches_here,
                 })
             })
             .collect();
+        let all_commits_json: Vec<serde_json::Value> = ui
+            .all_commits
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "id": c.id,
+                    "short_id": c.short_id,
+                    "parent": c.parent,
+                    "message": c.message,
+                    "kind": c.kind.as_str(),
+                    "game_time": c.game_time,
+                    "saved_at_unix": c.saved_at_unix,
+                    "guests_count": c.guests_count,
+                    "dim": c.dim,
+                    "is_head": c.is_head,
+                    "is_autosave": c.is_autosave,
+                    "has_thumb": c.has_thumb,
+                    "branches_here": c.branches_here,
+                })
+            })
+            .collect();
+        let branch_view = with_mode_state(ui.mode, |st| st.slots_branch_view);
+        let filter_name = match ui.slot_filter {
+            SlotFilter::All => "all",
+            SlotFilter::Manual => "manual",
+            SlotFilter::Autosave => "autosave",
+        };
         let mut out = serde_json::Map::new();
         out.insert("mode".to_owned(), serde_json::Value::String(mode_name.to_owned()));
+        out.insert("slots_branch_view".to_owned(), serde_json::Value::Bool(branch_view));
+        out.insert("slot_filter".to_owned(), serde_json::Value::String(filter_name.to_owned()));
         out.insert("global_open".to_owned(), serde_json::Value::Bool(ui.global_modal_open));
         out.insert("window".to_owned(), serde_json::json!(ui.window_bounds));
         out.insert("active_tab".to_owned(), serde_json::Value::String(tab_name.to_owned()));
@@ -281,9 +316,16 @@ pub fn settings_ui_bounds_json() -> String {
                 .map_or(serde_json::Value::Null, serde_json::Value::String),
         );
         out.insert("expanded_commits".to_owned(), serde_json::Value::Array(commits_json));
+        out.insert("all_commits".to_owned(), serde_json::Value::Array(all_commits_json));
         out.insert(
             "renaming_branch".to_owned(),
             ui.renaming_branch
+                .clone()
+                .map_or(serde_json::Value::Null, serde_json::Value::String),
+        );
+        out.insert(
+            "renaming_commit".to_owned(),
+            ui.renaming_commit
                 .clone()
                 .map_or(serde_json::Value::Null, serde_json::Value::String),
         );

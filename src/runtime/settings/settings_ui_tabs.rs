@@ -561,9 +561,16 @@ pub fn draw_system_tab<C: UiCanvas>(
     let mut y = ly - scroll_y;
     let start_y = y;
 
+    let ui_mode = ui.mode;
+    ui.section_offsets
+        .insert("sys_ui".to_owned(), (y - start_y).max(0.0));
+    y += draw_group_header(canvas, draw, ui_mode, UiGroup::SysInterface, x, y, w, list_bounds, mouse, regions);
+    let ui_entries: Vec<&SettingEntry> = SETTINGS_CATALOG.iter().filter(|e| e.group == UiGroup::SysInterface).collect();
+    y += draw_grouped_card_rows(canvas, draw, ui, &ui_entries, x, y, w, list_bounds, mouse, regions);
+    y += 8.0;
+
     ui.section_offsets
         .insert("sys_diag".to_owned(), (y - start_y).max(0.0));
-    let ui_mode = ui.mode;
     y += draw_group_header(canvas, draw, ui_mode, UiGroup::SysDiag, x, y, w, list_bounds, mouse, regions);
     let entries: Vec<&SettingEntry> = SETTINGS_CATALOG.iter().filter(|e| e.group == UiGroup::SysDiag).collect();
     y += draw_grouped_card_rows(canvas, draw, ui, &entries, x, y, w, list_bounds, mouse, regions);

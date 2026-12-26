@@ -1,7 +1,9 @@
 """Test 11: Timeline branching with named slots."""
 
+import json
 import os
 import shutil
+import struct
 import tempfile
 import time
 from pathlib import Path
@@ -555,10 +557,12 @@ def test_155_fast_cow_hot_rollback_and_rrch_cold_load(h):
 
 
 def test_157_slots_ui_management_and_screenshots(h):
-    """Test 157: World-mode Slots tab UI create/save/select/load/delete CRUD and EN/RU screenshots."""
+    """Test 157: Default Simple Slots moment cards + 16:9 screenshots, filters, Branch View toggle & CRUD."""
     setup_clean_env(h)
     scratch_dir = Path(tempfile.gettempdir()) / "rreturn_e2e_screenshots"
     scratch_dir.mkdir(parents=True, exist_ok=True)
+    world_dir = default_saves_dir(h.instance) / h.world
+    settings_path = world_dir / "rreturn" / "settings.json"
     orig_lang = None
     try:
         lang_res = h.raw_send("options-get lang")
@@ -634,30 +638,272 @@ def test_157_slots_ui_management_and_screenshots(h):
         assert tag in controls, (
             f"Missing UI control '{tag}' in {sorted(controls.keys())} "
             f"(scroll={b.get('scroll_y')}/{b.get('max_scroll_y')}, "
-            f"branches={[br.get('name') for br in b.get('branches', [])]})"
+            f"branch_view={b.get('slots_branch_view')}, "
+            f"branches={[br.get('name') for br in b.get('branches', [])]}, "
+            f"all_commits={[c.get('short_id') for c in b.get('all_commits', [])]})"
         )
         return controls[tag]
 
+    def wait_thumb_file(commit_id, timeout_sec=5.0):
+        thumb_path = world_dir / "rreturn" / "commits" / commit_id / "thumb.png"
+        deadline = time.perf_counter() + timeout_sec
+        while time.perf_counter() < deadline:
+            if thumb_path.is_file() and thumb_path.stat().st_size > 128:
+                raw = thumb_path.read_bytes()
+                if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR":
+                    w, hh = struct.unpack(">II", raw[16:24])
+                    assert (w, hh) == (240, 135), f"Unexpected thumb dimensions {(w, hh)} for {commit_id}"
+                    return thumb_path, raw
+            time.sleep(0.08)
+        assert False, f"Thumbnail file not generated at {thumb_path}"
+
+    def open_slots_tab():
+        if h.screen().get("screen") != "mod":
+            h.raw_send("key k tap")
+            time.sleep(0.2)
+        assert h.screen().get("screen") == "mod", f"Expected mod screen on K: {h.screen()}"
+        if ui_bounds().get("active_tab") != "slots":
+            sx, sy = ui_pt("tab.slots")
+            h.raw_send(f"click-at {sx} {sy}")
+            time.sleep(0.2)
+        assert ui_bounds().get("active_tab") == "slots"
+
     try:
+        # Prepare a bright, recognizable 3D scene directly in front of the player.
+        h.command("time set 6000")
+        h.command("weather clear")
         h.tp(10.5, 70.0, 10.5)
-        h.command("fill 8 69 8 12 69 12 minecraft:stone")
-        h.command("fill 8 70 8 12 73 12 minecraft:air")
+        h.raw_send("look 0 5")
+        h.command("fill 7 69 7 14 69 16 minecraft:stone_bricks")
+        h.command("fill 7 70 7 14 74 16 minecraft:air")
         h.command("setblock 10 70 12 minecraft:diamond_block")
+        h.command("setblock 9 70 13 minecraft:emerald_block")
+        h.command("setblock 11 70 13 minecraft:gold_block")
+        h.command("setblock 10 71 13 minecraft:lapis_block")
+        h.command("setblock 8 70 14 minecraft:redstone_block")
+        h.command("setblock 12 70 14 minecraft:oak_planks")
         h.command("clear @s")
         h.command("give @s minecraft:emerald 5")
+        h.wait(6)
+
+        # === PART 1: Default Simple Slots mode (moments feed + 16:9 screenshots) ===
+        open_slots_tab()
+        b0 = ui_bounds()
+        assert b0.get("slots_branch_view") is False, f"Simple Slots view must be the default: {b0}"
+        assert b0.get("slot_filter") == "all", b0
+        for req in (
+            "slots.mode.simple",
+            "slots.mode.branches",
+            "slot.refresh",
+            "slot.input",
+            "slot.save_moment",
+            "slots.filter.all",
+            "slots.filter.manual",
+            "slots.filter.autosave",
+        ):
+            assert req in b0["controls"], f"Missing simple slots control '{req}' in {sorted(b0['controls'].keys())}"
+        assert "branch.create" not in b0["controls"], "Branch controls must be hidden in default Simple Slots mode"
+
+        # Save moment #1 ("Before Boss") from UI and verify fast save + 240x135 PNG thumbnail.
+        ix, iy = ui_pt("slot.input")
+        h.raw_send(f"click-at {ix} {iy}")
+        h.wait(2)
+        h.raw_send("type Before Boss")
+        h.wait(2)
+        smx, smy = ui_pt("slot.save_moment")
+        t_save_0 = time.perf_counter()
+        h.raw_send(f"click-at {smx} {smy}")
+        h.wait(4)
+        save_wall_ms = (time.perf_counter() - t_save_0) * 1000.0
+        st_save = h.rreturn("status --json")
+        save_bench = st_save.get("last_save_benchmark") or {}
+        assert save_bench.get("total_ms", 9999.0) < 250.0, f"Simple Slots save blocked server too long: {save_bench}"
+        assert save_wall_ms < 2500.0, f"Simple Slots save stalled wall clock: {save_wall_ms:.1f} ms"
+
+        b_after_boss = ui_bounds()
+        assert b_after_boss.get("slot_input") == "", f"Slot input did not reset after save: {b_after_boss}"
+        boss_entry = next((c for c in b_after_boss.get("all_commits", []) if c.get("message") == "Before Boss"), None)
+        assert boss_entry is not None, f"'Before Boss' moment missing from all_commits: {b_after_boss.get('all_commits')}"
+        cid_boss = boss_entry["id"]
+        short_boss = boss_entry["short_id"]
+
+        boss_thumb_path, boss_thumb_bytes = wait_thumb_file(cid_boss)
+        assert len(boss_thumb_bytes) > 1000, f"Thumbnail PNG suspiciously small ({len(boss_thumb_bytes)} B)"
+        shutil.copy2(boss_thumb_path, scratch_dir / "moment_thumb_boss.png")
+
+        # Refresh and confirm has_thumb is true in UI snapshot.
+        rx, ry = ui_pt("slot.refresh")
+        h.raw_send(f"click-at {rx} {ry}")
+        h.wait(3)
+        boss_refreshed = next(c for c in ui_bounds()["all_commits"] if c["id"] == cid_boss)
+        assert boss_refreshed.get("has_thumb") is True, f"has_thumb not reported after refresh: {boss_refreshed}"
+
+        # Change the scene & inventory, save moment #2 ("After Loot") from UI.
+        h.raw_send("key esc tap")
+        time.sleep(0.15)
+        assert h.screen().get("screen") == "playing", h.screen()
+        h.command("setblock 10 70 12 minecraft:cobblestone")
+        h.command("setblock 9 70 13 minecraft:red_wool")
+        h.command("setblock 11 70 13 minecraft:yellow_wool")
+        h.command("setblock 10 71 13 minecraft:orange_wool")
+        h.command("clear @s")
         h.wait(4)
 
-        # Open K -> navigate to Slots tab.
-        h.raw_send("key k tap")
-        time.sleep(0.2)
-        assert h.screen().get("screen") == "mod", f"Expected mod screen on K: {h.screen()}"
-        sx, sy = ui_pt("tab.slots")
-        h.raw_send(f"click-at {sx} {sy}")
-        time.sleep(0.2)
-        b0 = ui_bounds()
-        assert b0["active_tab"] == "slots", b0
-        assert "slot.input" in b0["controls"] and "branch.commit" in b0["controls"] and "branch.create" in b0["controls"], b0["controls"]
-        assert "branch.delete.main" in b0["controls"], "main branch must allow deletion like any git branch"
+        open_slots_tab()
+        ix, iy = ui_pt("slot.input")
+        h.raw_send(f"click-at {ix} {iy}")
+        h.wait(2)
+        h.raw_send("type After Loot")
+        h.wait(2)
+        smx, smy = ui_pt("slot.save_moment")
+        h.raw_send(f"click-at {smx} {smy}")
+        h.wait(4)
+        loot_entry = next((c for c in ui_bounds().get("all_commits", []) if c.get("message") == "After Loot"), None)
+        assert loot_entry is not None, f"'After Loot' moment missing: {ui_bounds().get('all_commits')}"
+        cid_loot = loot_entry["id"]
+        short_loot = loot_entry["short_id"]
+        wait_thumb_file(cid_loot)
+
+        # Trigger one autosave so the Autosaves filter has a real autosave card with thumbnail.
+        h.raw_send("key esc tap")
+        time.sleep(0.15)
+        h.command("effect clear @s")
+        for _ in range(8):
+            p = h.state().get("player", {})
+            if p.get("health", 0) >= 19.5 and p.get("on_ground", False):
+                break
+            h.command("effect give @s minecraft:instant_health 1 10 true")
+            h.wait(2)
+        h.command("effect clear @s")
+        h.rreturn("branch delete autosave")
+        h.rreturn("autosave on 300")
+        auto_cid = None
+        for _ in range(12):
+            bl = {b["name"]: b for b in h.rreturn("branch list").get("branches", [])}
+            if "autosave" in bl and bl["autosave"].get("tip_commit"):
+                auto_cid = bl["autosave"]["tip_commit"]
+                break
+            h.wait(4)
+        h.rreturn("autosave off")
+        assert auto_cid is not None, "Autosave commit was not created for filter test"
+        wait_thumb_file(auto_cid)
+
+        # Reopen Simple Slots tab and let textures upload, then verify filters & capture EN/RU screenshots.
+        open_slots_tab()
+        h.wait(6)
+        time.sleep(0.25)
+
+        b_all = ui_bounds()
+        auto_entry = next((c for c in b_all["all_commits"] if c["id"] == auto_cid), None)
+        assert auto_entry is not None and auto_entry.get("is_autosave") is True, b_all["all_commits"]
+        short_auto = auto_entry["short_id"]
+
+        h.raw_send(f"screenshot {scratch_dir / 'slots_simple_en.png'}")
+        time.sleep(0.15)
+        try:
+            h.raw_send("options-set lang ru_ru")
+            time.sleep(0.35)
+            h.raw_send(f"screenshot {scratch_dir / 'slots_simple_ru.png'}")
+            time.sleep(0.15)
+            # Also capture System tab in RU to verify the new 'Режим веток' toggle visually.
+            sys_x, sys_y = ui_pt("tab.system")
+            h.raw_send(f"click-at {sys_x} {sys_y}")
+            time.sleep(0.2)
+            assert "opt.slots_branch_view" in ui_bounds()["controls"], ui_bounds()["controls"]
+            h.raw_send(f"screenshot {scratch_dir / 'system_tab_ru.png'}")
+            time.sleep(0.15)
+            sx, sy = ui_pt("tab.slots")
+            h.raw_send(f"click-at {sx} {sy}")
+            time.sleep(0.2)
+        finally:
+            try:
+                h.raw_send("options-set lang en_us")
+                h.wait(6)
+                time.sleep(0.35)
+            except Exception:
+                pass
+
+        # Filter: Manual hides autosave, keeps manual moments.
+        fmx, fmy = ui_pt("slots.filter.manual")
+        h.raw_send(f"click-at {fmx} {fmy}")
+        h.wait(2)
+        b_man = ui_bounds()
+        assert b_man.get("slot_filter") == "manual", b_man
+        assert f"slot.load.{short_auto}" not in b_man["controls"], "Autosave card should be hidden under Manual filter"
+        ui_pt(f"slot.load.{short_boss}")
+
+        # Filter: Autosave shows autosave, hides manual moments.
+        fax, fay = ui_pt("slots.filter.autosave")
+        h.raw_send(f"click-at {fax} {fay}")
+        h.wait(2)
+        b_auto_f = ui_bounds()
+        assert b_auto_f.get("slot_filter") == "autosave", b_auto_f
+        assert f"slot.load.{short_boss}" not in b_auto_f["controls"], "Manual card should be hidden under Autosave filter"
+        ui_pt(f"slot.load.{short_auto}")
+
+        # Filter back to All.
+        falx, faly = ui_pt("slots.filter.all")
+        h.raw_send(f"click-at {falx} {faly}")
+        h.wait(2)
+        assert ui_bounds().get("slot_filter") == "all"
+
+        # Rename moment #2 ("After Loot" -> "Treasure Room") via UI.
+        rmx, rmy = ui_pt(f"slot.rename.{short_loot}")
+        h.raw_send(f"click-at {rmx} {rmy}")
+        h.wait(2)
+        assert ui_bounds().get("renaming_commit") == cid_loot, ui_bounds()
+        cx, cy = ui_pt("slot.input_clear")
+        h.raw_send(f"click-at {cx} {cy}")
+        h.wait(1)
+        h.raw_send("type Treasure Room")
+        h.wait(2)
+        apx, apy = ui_pt("slot.rename_apply")
+        h.raw_send(f"click-at {apx} {apy}")
+        h.wait(3)
+        renamed_loot = next(c for c in ui_bounds()["all_commits"] if c["id"] == cid_loot)
+        assert renamed_loot.get("message") == "Treasure Room", renamed_loot
+
+        # Load moment #1 ("Before Boss") -> UI must close & diamond_block + 5 emeralds must rewind.
+        ldx, ldy = ui_pt(f"slot.load.{short_boss}")
+        t_load_0 = time.perf_counter()
+        h.raw_send(f"click-at {ldx} {ldy}")
+        h.wait(6)
+        load_wall_ms = (time.perf_counter() - t_load_0) * 1000.0
+        assert h.screen().get("screen") == "playing", f"Expected UI close on moment load: {h.screen()}"
+        load_bench = h.rreturn("status --json").get("last_benchmark") or {}
+        assert load_bench.get("flush_save_ns", 999_999_999) < 100_000_000, load_bench
+        assert load_wall_ms < 2500.0, f"Simple Slots load stalled wall clock: {load_wall_ms:.1f} ms"
+        assert "diamond_block" in h.block(10, 70, 12).get("block", ""), h.block(10, 70, 12)
+        assert h.inventory().get("counts", {}).get("minecraft:emerald") == 5, h.inventory()
+
+        # Delete moment #2 ("Treasure Room") via 2-click confirmation & verify thumb.png is cleaned up.
+        open_slots_tab()
+        dlx, dly = ui_pt(f"slot.delete.{short_loot}")
+        h.raw_send(f"click-at {dlx} {dly}")
+        time.sleep(0.15)
+        assert any(c["id"] == cid_loot for c in ui_bounds()["all_commits"]), (
+            "Single click deleted moment without confirmation!"
+        )
+        dlx2, dly2 = ui_pt(f"slot.delete.{short_loot}")
+        h.raw_send(f"click-at {dlx2} {dly2}")
+        h.wait(4)
+        assert not any(c["id"] == cid_loot for c in ui_bounds()["all_commits"]), (
+            "Moment still listed after confirmed delete"
+        )
+        loot_thumb = world_dir / "rreturn" / "commits" / cid_loot / "thumb.png"
+        assert not loot_thumb.exists(), f"Deleted moment thumb.png still on disk: {loot_thumb}"
+
+        # === PART 2: Switch to Branch View via top switcher & verify persistence + full Git CRUD ===
+        bvx, bvy = ui_pt("slots.mode.branches")
+        h.raw_send(f"click-at {bvx} {bvy}")
+        h.wait(3)
+        b_br = ui_bounds()
+        assert b_br.get("slots_branch_view") is True, f"Branch View did not activate: {b_br}"
+        assert "slot.input" in b_br["controls"] and "branch.commit" in b_br["controls"] and "branch.create" in b_br["controls"], b_br["controls"]
+        assert "branch.delete.main" in b_br["controls"], "main branch must allow deletion like any git branch"
+        assert settings_path.is_file(), f"Missing world settings file {settings_path}"
+        saved_ui_cfg = json.loads(settings_path.read_text(encoding="utf-8"))
+        assert saved_ui_cfg.get("ui", {}).get("branch_view") is True, saved_ui_cfg
 
         # Invalid branch name validation when creating branch & clear button.
         ix, iy = ui_pt("slot.input")
@@ -688,9 +934,9 @@ def test_157_slots_ui_management_and_screenshots(h):
         h.wait(4)
         ui_save_elapsed_ms = (time.perf_counter() - t_ui_save_0) * 1000.0
         st_after_ui_save = h.rreturn("status --json")
-        save_bench = st_after_ui_save.get("last_save_benchmark") or {}
-        assert save_bench.get("total_ms", 9999.0) < 250.0, (
-            f"Branches UI commit blocked too long on server: {save_bench}"
+        save_bench_br = st_after_ui_save.get("last_save_benchmark") or {}
+        assert save_bench_br.get("total_ms", 9999.0) < 250.0, (
+            f"Branches UI commit blocked too long on server: {save_bench_br}"
         )
         assert ui_save_elapsed_ms < 2500.0, (
             f"Branches UI commit stalled wall clock: {ui_save_elapsed_ms:.1f} ms"
@@ -702,6 +948,7 @@ def test_157_slots_ui_management_and_screenshots(h):
         sr1 = next(b for b in b1["branches"] if b["name"] == "speedrun_1")
         assert sr1["is_active"] is True and sr1["tip_commit"], sr1
         assert st_after_ui_save.get("current_branch") == "speedrun_1"
+        wait_thumb_file(sr1["tip_commit"])
 
         # Modify world & items, create 'speedrun_2' via UI & commit.
         h.raw_send("key esc tap")
@@ -711,13 +958,7 @@ def test_157_slots_ui_management_and_screenshots(h):
         h.command("clear @s")
         h.wait(3)
 
-        h.raw_send("key k tap")
-        time.sleep(0.2)
-        b2 = ui_bounds()
-        if b2["active_tab"] != "slots":
-            sx, sy = ui_pt("tab.slots")
-            h.raw_send(f"click-at {sx} {sy}")
-            time.sleep(0.2)
+        open_slots_tab()
         ix, iy = ui_pt("slot.input")
         h.raw_send(f"click-at {ix} {iy}")
         h.wait(2)
@@ -733,14 +974,22 @@ def test_157_slots_ui_management_and_screenshots(h):
         b_both = ui_bounds()
         both_names = [b["name"] for b in b_both.get("branches", [])]
         assert "speedrun_1" in both_names and "speedrun_2" in both_names, b_both
+        sr2 = next(b for b in b_both["branches"] if b["name"] == "speedrun_2")
+        wait_thumb_file(sr2["tip_commit"])
+        h.wait(4)
         h.raw_send(f"screenshot {scratch_dir / 'branches_ui_en.png'}")
         time.sleep(0.15)
 
-        # Verify Russian locale rendering at 1280x720 too.
+        # Verify Russian locale rendering of Branch View & expanded commit thumbnails at 1280x720.
         try:
             h.raw_send("options-set lang ru_ru")
-            time.sleep(0.3)
+            time.sleep(0.35)
             h.raw_send(f"screenshot {scratch_dir / 'branches_ui_ru.png'}")
+            time.sleep(0.15)
+            # Scroll down to the expanded commit history to inspect 48x27 commit thumbnails too.
+            ui_pt(f"commit.checkout.{sr2['tip_commit']}")
+            time.sleep(0.15)
+            h.raw_send(f"screenshot {scratch_dir / 'branches_history_ru.png'}")
             time.sleep(0.15)
         finally:
             try:
@@ -759,9 +1008,9 @@ def test_157_slots_ui_management_and_screenshots(h):
         assert h.screen().get("screen") == "playing", (
             f"Expected UI to close cleanly on branch switch, got: {h.screen()}"
         )
-        load_bench = h.rreturn("status --json").get("last_benchmark") or {}
-        assert load_bench.get("flush_save_ns", 999_999_999) < 100_000_000, (
-            f"Branches UI switch stalled waiting for unrelated disk flush: {load_bench}"
+        load_bench_br = h.rreturn("status --json").get("last_benchmark") or {}
+        assert load_bench_br.get("flush_save_ns", 999_999_999) < 100_000_000, (
+            f"Branches UI switch stalled waiting for unrelated disk flush: {load_bench_br}"
         )
         assert ui_load_elapsed_ms < 2500.0, (
             f"Branches UI switch stalled wall clock: {ui_load_elapsed_ms:.1f} ms"
@@ -775,13 +1024,7 @@ def test_157_slots_ui_management_and_screenshots(h):
         assert h.rreturn("status --json").get("current_branch") == "speedrun_1"
 
         # Reopen UI: rename 'speedrun_2' -> 'speedrun_2_ren', then double-click delete both branches.
-        h.raw_send("key k tap")
-        time.sleep(0.2)
-        if ui_bounds()["active_tab"] != "slots":
-            sx, sy = ui_pt("tab.slots")
-            h.raw_send(f"click-at {sx} {sy}")
-            time.sleep(0.2)
-
+        open_slots_tab()
         rnx, rny = ui_pt("branch.rename.speedrun_2")
         h.raw_send(f"click-at {rnx} {rny}")
         h.wait(2)
@@ -801,7 +1044,6 @@ def test_157_slots_ui_management_and_screenshots(h):
             dx, dy = ui_pt(f"branch.delete.{target}")
             h.raw_send(f"click-at {dx} {dy}")
             time.sleep(0.15)
-            # First click arms confirmation; branch still exists.
             assert any(b["name"] == target for b in ui_bounds().get("branches", [])), (
                 f"Single click deleted {target} without confirmation!"
             )
@@ -811,8 +1053,24 @@ def test_157_slots_ui_management_and_screenshots(h):
             assert not any(b["name"] == target for b in ui_bounds().get("branches", [])), (
                 f"{target} still present in UI after confirm delete"
             )
-            ref_file = default_saves_dir(h.instance) / h.world / "rreturn" / "refs" / "heads" / f"{target}.ref"
+            ref_file = world_dir / "rreturn" / "refs" / "heads" / f"{target}.ref"
             assert not ref_file.exists(), f"{target} ref file still exists on disk: {ref_file}"
+
+        # Disable Branch View via System tab toggle and verify Simple Slots mode returns.
+        sys_x, sys_y = ui_pt("tab.system")
+        h.raw_send(f"click-at {sys_x} {sys_y}")
+        h.wait(2)
+        bvt_x, bvt_y = ui_pt("opt.slots_branch_view")
+        h.raw_send(f"click-at {bvt_x} {bvt_y}")
+        h.wait(2)
+        sx, sy = ui_pt("tab.slots")
+        h.raw_send(f"click-at {sx} {sy}")
+        h.wait(2)
+        b_back = ui_bounds()
+        assert b_back.get("slots_branch_view") is False, f"System toggle did not disable Branch View: {b_back}"
+        assert "slot.save_moment" in b_back["controls"], b_back["controls"]
+        saved_ui_cfg_2 = json.loads(settings_path.read_text(encoding="utf-8"))
+        assert saved_ui_cfg_2.get("ui", {}).get("branch_view") is False, saved_ui_cfg_2
 
         h.raw_send("key esc tap")
         time.sleep(0.15)
@@ -831,11 +1089,13 @@ def test_157_slots_ui_management_and_screenshots(h):
                 h.raw_send(f"options-set lang {orig_lang}")
             except Exception:
                 pass
+        h.rreturn("autosave off")
         h.rreturn("branch switch main")
         h.rreturn("branch delete speedrun_1")
         h.rreturn("branch delete speedrun_2")
         h.rreturn("branch delete speedrun_2_ren")
+        h.rreturn("branch delete autosave")
         h.command("clear @s")
-        h.command("fill 8 69 8 12 73 12 minecraft:air")
+        h.command("fill 7 69 7 14 74 16 minecraft:air")
         h.wait(2)
 

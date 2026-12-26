@@ -26,6 +26,9 @@ pub fn render_settings_screen(game: &Game<'_>, draw: &mut HudBatch) {
     if !is_settings_ui_open(game) {
         return;
     }
+    if consume_hide_settings_overlay_for_thumb() {
+        return;
+    }
     render_settings_canvas(game, draw, game.world.game_time);
 }
 
@@ -74,6 +77,7 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
 
     let (
         mode,
+        branch_view,
         rb_counts,
         sc_counts,
         slots_cnt,
@@ -88,16 +92,22 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
             ui.active_tab = UiTab::Rollback;
         }
         let m = ui.mode;
-        let (rb_c, sc_c, pl_c) = with_mode_state(m, |st| {
+        let (rb_c, sc_c, pl_c, bv) = with_mode_state(m, |st| {
             (
                 count_tab_policies(st, UiTab::Rollback),
                 count_tab_policies(st, UiTab::Scrub),
                 st.online_players.len().max(st.player_overrides.len()),
+                st.slots_branch_view,
             )
         });
-        let sl_c = ui.branches.len().max(ui.slots.iter().filter(|s| s.exists).count());
+        let sl_c = if bv {
+            ui.branches.len().max(ui.slots.iter().filter(|s| s.exists).count())
+        } else {
+            ui.all_commits.len()
+        };
         (
             m,
+            bv,
             rb_c,
             sc_c,
             sl_c,
@@ -189,8 +199,13 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
             UiTab::Players => format!("{}", player_cnt),
             UiTab::System => String::new(),
         };
+        let tab_title_key = if tab == UiTab::Slots && !branch_view {
+            "rreturn.ui.tab.slots_simple"
+        } else {
+            tab.title_key()
+        };
         let bw = if badge.is_empty() { 0.0 } else { canvas.text_width(draw, &badge) + 7.0 };
-        let lfit = fit_text(canvas, draw, &tr(tab.title_key()), tr_rect[2] - 25.0 - bw);
+        let lfit = fit_text(canvas, draw, &tr(tab_title_key), tr_rect[2] - 25.0 - bw);
         let ty = tr_rect[1] + (tab_h - 8.0) * 0.5;
         canvas.text(draw, &lfit, [tr_rect[0] + 21.0, ty], if active { UI_TEXT_PRI } else { UI_TEXT_SEC }, false);
         if !badge.is_empty() {
@@ -229,11 +244,19 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
     );
     regions.push(HitRegion { tag: "close".to_owned(), rect: close_rect, action: HitAction::Close });
 
-    let hdr_title = tr(if searching { "rreturn.ui.search_results" } else { active_tab.title_key() });
+    let hdr_title = tr(if searching {
+        "rreturn.ui.search_results"
+    } else if active_tab == UiTab::Slots && !branch_view {
+        "rreturn.ui.tab.slots_simple"
+    } else {
+        active_tab.title_key()
+    });
     let hdr_sub = if searching {
         search_q.trim().to_owned()
     } else if mode == SettingsUiMode::Global {
         tr("rreturn.ui.global.sub")
+    } else if active_tab == UiTab::Slots && !branch_view {
+        tr("rreturn.ui.tab.slots_simple.sub")
     } else {
         tr(active_tab.subtitle_key())
     };

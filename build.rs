@@ -52,9 +52,11 @@ const RUNTIME_FILES: &[&str] = &[
     "settings/settings_catalog.rs",
     "settings/settings_ui_draw.rs",
     "settings/settings_ui_icons.rs",
+    "settings/slot_thumbs.rs",
     "settings/settings_ui_tabs.rs",
     "settings/settings_ui_players.rs",
     "settings/settings_ui_branch_ops.rs",
+    "settings/settings_ui_slots.rs",
     "settings/settings_ui_branches.rs",
     "settings/settings_ui_state.rs",
     "settings/settings_ui.rs",
@@ -228,6 +230,9 @@ use crate::game::remote::rreturn_remote::{
     ClientDimVisualState, GameRemoteContainerExt, RemoteExt, RemoteMiningSnapshot,
 };
 use crate::game::sculk::rreturn_sculk::SculkExt;
+use crate::game::screenshot_writer::rreturn_thumb::{
+    rreturn_decode_png_rgba, rreturn_encode_png_rgba, ThumbExt,
+};
 use crate::game::sign_edit::rreturn_sign_edit::{SignEditExt, SignEditorSnapshot};
 use crate::game::stations::rreturn_stations::{
     MerchantOfferSnapshot, MerchantUiSnapshot, StationUiSnapshot, StationsExt,

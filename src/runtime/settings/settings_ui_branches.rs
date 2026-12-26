@@ -5,7 +5,7 @@ use super::types::{tr, tr_args};
 use horizon_client::hud::HudBatch;
 
 const BRANCH_LOCKED_BG: u32 = 0xFF1C1E27;
-const BRANCH_ROW_H: f32 = 36.0;
+const BRANCH_ROW_H: f32 = 40.0;
 
 fn branch_now_unix() -> i64 {
     std::time::SystemTime::now()
@@ -126,29 +126,7 @@ fn draw_head_banner<C: UiCanvas>(
         draw_rounded_rect(canvas, draw, [x + 2.0, y + 6.0, 2.5, h - 12.0], 1.2, UI_BLUE);
     }
 
-    let ref_lbl = tr("rreturn.ui.slots.refresh");
-    let ref_w = (canvas.text_width(draw, &ref_lbl) + 14.0).clamp(50.0, 84.0);
-    let ref_r = [x + w - ref_w - 10.0, y + 8.0, ref_w, 18.0];
-    let [mx, my] = mouse;
-    let ref_hov = hit_in_rect(mx, my, list_bounds) && hit_in_rect(mx, my, ref_r);
-    draw_pill(
-        canvas,
-        draw,
-        ref_r,
-        &fit_text(canvas, draw, &ref_lbl, ref_w - 6.0),
-        if ref_hov { UI_PILL_HOV } else { UI_PILL_BG },
-        if ref_hov { UI_TEXT_PRI } else { UI_TEXT_SEC },
-    );
-    push_clipped_region(
-        regions,
-        list_bounds,
-        HitRegion {
-            tag: "slot.refresh".to_owned(),
-            rect: ref_r,
-            action: HitAction::RefreshSlots,
-        },
-    );
-
+    let _ = (mouse, regions);
     let (dot_col, title, sub) = match &ui.head_state {
         rr_vcs::HeadState::Branch { branch } => {
             let cid_part = ui
@@ -177,7 +155,7 @@ fn draw_head_banner<C: UiCanvas>(
         ),
     };
     draw_rounded_rect(canvas, draw, [x + 11.0, y + 7.5, 6.5, 6.5], 3.25, dot_col);
-    let tmax = (ref_r[0] - x - 30.0).max(40.0);
+    let tmax = (w - 34.0).max(40.0);
     canvas.text(
         draw,
         &fit_text(canvas, draw, &title, tmax),
@@ -187,7 +165,7 @@ fn draw_head_banner<C: UiCanvas>(
     );
     canvas.text(
         draw,
-        &fit_text(canvas, draw, &sub, (ref_r[0] - x - 20.0).max(40.0)),
+        &fit_text(canvas, draw, &sub, (w - 24.0).max(40.0)),
         [x + 11.0, y + 19.5],
         UI_TEXT_MUTED,
         false,
@@ -397,7 +375,22 @@ fn draw_commit_timeline<C: UiCanvas>(
         if visible {
             canvas.fill(draw, [x + 12.0, cy, w - 24.0, 1.0], UI_DIVIDER);
             let dot_col = if c.is_head { UI_BLUE } else { UI_TEXT_SEC };
-            draw_rounded_rect(canvas, draw, [rail_x - 2.5, cy + 8.5, 6.5, 6.5], 3.25, dot_col);
+            draw_rounded_rect(canvas, draw, [rail_x - 2.5, cy + 16.5, 6.5, 6.5], 3.25, dot_col);
+
+            let mini_w = 48.0;
+            let mini_h = 27.0;
+            let mini_r = [rail_x + 9.0, cy + 6.5, mini_w, mini_h];
+            draw_commit_thumb_box(
+                canvas,
+                draw,
+                &ui.thumb_world_root,
+                &c.id,
+                &c.dim,
+                c.is_head,
+                mini_r,
+                list_bounds,
+            );
+            let content_x = mini_r[0] + mini_w + 7.0;
 
             let right_meta = {
                 let mut parts = vec![tr_args("rreturn.ui.slots.meta.tick", &[&c.game_time.to_string()])];
@@ -422,19 +415,19 @@ fn draw_commit_timeline<C: UiCanvas>(
                 None
             };
             let hb_w = head_badge.as_ref().map_or(0.0, |b| canvas.text_width(draw, b) + 12.0);
-            let lmax = (rm_x - (rail_x + 12.0) - if hb_w > 0.0 { hb_w + 6.0 } else { 4.0 }).max(24.0);
+            let lmax = (rm_x - content_x - if hb_w > 0.0 { hb_w + 6.0 } else { 4.0 }).max(24.0);
             let fit_lbl = fit_text(canvas, draw, &label_part, lmax);
             canvas.text(
                 draw,
                 &fit_lbl,
-                [rail_x + 10.0, cy + 7.5],
+                [content_x, cy + 7.5],
                 if c.is_head { UI_TEXT_PRI } else { UI_TEXT_SEC },
                 false,
             );
             if let Some(hb) = head_badge {
                 let tw = canvas.text_width(draw, &fit_lbl);
-                let hbx = (rail_x + 10.0 + tw + 6.0).min(rm_x - hb_w - 4.0);
-                if hbx > rail_x + 14.0 {
+                let hbx = (content_x + tw + 6.0).min(rm_x - hb_w - 4.0);
+                if hbx > content_x + 4.0 {
                     draw_pill(canvas, draw, [hbx, cy + 5.5, hb_w - 2.0, 12.0], &hb, UI_BLUE_SOFT, UI_BLUE);
                 }
             }
@@ -521,8 +514,8 @@ fn draw_commit_timeline<C: UiCanvas>(
                 canvas,
                 draw,
                 &specs,
-                rail_x + 10.0,
-                cy + 19.0,
+                content_x,
+                cy + 20.5,
                 15.0,
                 x + w - 12.0,
                 list_bounds,
@@ -748,11 +741,29 @@ pub fn draw_slots_tab<C: UiCanvas>(
     mouse: [f32; 2],
     regions: &mut Vec<HitRegion>,
 ) -> f32 {
+    if with_mode_state(ui.mode, |st| st.slots_branch_view) {
+        draw_branches_view(canvas, draw, ui, list_bounds, scroll_y, mouse, regions)
+    } else {
+        draw_simple_slots_view(canvas, draw, ui, list_bounds, scroll_y, mouse, regions)
+    }
+}
+
+fn draw_branches_view<C: UiCanvas>(
+    canvas: &C,
+    draw: &mut HudBatch,
+    ui: &mut SettingsUiState,
+    list_bounds: [f32; 4],
+    scroll_y: f32,
+    mouse: [f32; 2],
+    regions: &mut Vec<HitRegion>,
+) -> f32 {
     let x = list_bounds[0];
     let w = list_bounds[2];
     let mut y = list_bounds[1] - scroll_y;
     let start_y = y;
 
+    y += draw_slots_mode_bar(canvas, draw, true, x, y, w, list_bounds, mouse, regions);
+    y += 6.0;
     y += draw_head_banner(canvas, draw, ui, x, y, w, list_bounds, mouse, regions);
     y += 6.0;
     y += draw_action_card(canvas, draw, ui, x, y, w, list_bounds, mouse, regions);

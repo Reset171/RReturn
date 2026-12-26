@@ -618,7 +618,7 @@ pub struct ServerSegment {
     pub sealed_mob_patches: Option<RrtlBlob>,
     pub sealed_full_mobs: Option<RrtlBlob>,
     pub sealed_world_deltas: Option<RrtlBlob>,
-    pub sealed_header: Option<RrtlBlob>,
+    pub sealed_header: Option<SealedHeaderHandle>,
     pub sealed_world_counts: [u32; 5],
     pub dim_table: Vec<Dim>,
     pub header_chunks: HashMap<Dim, Arc<FxHashMap<(i32, i32), Arc<Chunk>>>>,

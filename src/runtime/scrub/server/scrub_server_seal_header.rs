@@ -16,7 +16,7 @@ use horizon_core::{nbt::Tag, ticks::ChunkTicks};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SealedHeaderPayload {
     pub section_pool: Vec<DiskSectionData>,
     pub header_chunks: Vec<(u16, Vec<((i32, i32), DiskPooledChunk)>)>,
@@ -48,6 +48,113 @@ fn seg_dim_idx(dim_table: &mut Vec<Dim>, dim: Dim) -> u16 {
     }
 }
 
+enum SealedHeaderSlot {
+    Encoding(Option<Arc<SealedHeaderPayload>>),
+    Ready(RrtlBlob),
+}
+
+#[derive(Clone)]
+pub struct SealedHeaderHandle {
+    inner: Arc<(std::sync::Mutex<SealedHeaderSlot>, std::sync::Condvar)>,
+    ram_len: Arc<std::sync::atomic::AtomicUsize>,
+    raw_len: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl SealedHeaderHandle {
+    pub fn empty() -> Self {
+        let blob = RrtlBlob::RamZlib {
+            data: Vec::new(),
+            raw_len: 0,
+        };
+        Self {
+            inner: Arc::new((
+                std::sync::Mutex::new(SealedHeaderSlot::Ready(blob)),
+                std::sync::Condvar::new(),
+            )),
+            ram_len: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            raw_len: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn spawn_zlib(payload: SealedHeaderPayload) -> Self {
+        let arc_payload = Arc::new(payload);
+        let inner = Arc::new((
+            std::sync::Mutex::new(SealedHeaderSlot::Encoding(Some(Arc::clone(&arc_payload)))),
+            std::sync::Condvar::new(),
+        ));
+        let ram_len = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let raw_len = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let inner_bg = Arc::clone(&inner);
+        let ram_bg = Arc::clone(&ram_len);
+        let raw_bg = Arc::clone(&raw_len);
+        let spawn_res = std::thread::Builder::new()
+            .name("rreturn-hdr-zlib".to_owned())
+            .spawn(move || {
+                let blob = match rrbin_encode(arc_payload.as_ref()) {
+                    Ok(raw) => {
+                        let rl = raw.len();
+                        let data = horizon_world::compression::Compression::Zlib
+                            .encode(&raw)
+                            .unwrap_or(raw);
+                        ram_bg.store(data.len(), std::sync::atomic::Ordering::Release);
+                        raw_bg.store(rl, std::sync::atomic::Ordering::Release);
+                        RrtlBlob::RamZlib { data, raw_len: rl }
+                    }
+                    Err(_) => RrtlBlob::RamZlib {
+                        data: Vec::new(),
+                        raw_len: 0,
+                    },
+                };
+                drop(arc_payload);
+                if let Ok(mut guard) = inner_bg.0.lock() {
+                    *guard = SealedHeaderSlot::Ready(blob);
+                }
+                inner_bg.1.notify_all();
+                horizon_threads::release_free_memory();
+            });
+        if spawn_res.is_err() {
+            if let Ok(mut guard) = inner.0.lock()
+                && let SealedHeaderSlot::Encoding(opt) = &mut *guard
+                && let Some(p) = opt.take()
+                && let Ok(raw) = rrbin_encode(p.as_ref())
+            {
+                let rl = raw.len();
+                let data = horizon_world::compression::Compression::Zlib
+                    .encode(&raw)
+                    .unwrap_or(raw);
+                ram_len.store(data.len(), std::sync::atomic::Ordering::Release);
+                raw_len.store(rl, std::sync::atomic::Ordering::Release);
+                *guard = SealedHeaderSlot::Ready(RrtlBlob::RamZlib { data, raw_len: rl });
+            }
+        }
+        Self {
+            inner,
+            ram_len,
+            raw_len,
+        }
+    }
+
+    pub fn ram_bytes(&self) -> usize {
+        self.ram_len.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn raw_bytes(&self) -> usize {
+        self.raw_len.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn decode_payload(&self) -> Option<SealedHeaderPayload> {
+        let blob = {
+            let guard = self.inner.0.lock().ok()?;
+            match &*guard {
+                SealedHeaderSlot::Encoding(Some(arc)) => return Some((**arc).clone()),
+                SealedHeaderSlot::Encoding(None) => return None,
+                SealedHeaderSlot::Ready(b) => b.clone(),
+            }
+        };
+        decode_segment_header_payload(&blob)
+    }
+}
+
 pub fn seal_segment_header(seg: &mut ServerSegment, game: &Game<'_>) {
     if !seg.is_keyframe || seg.sealed_header.is_some() || seg.sealed_world_deltas.is_none() {
         return;
@@ -59,10 +166,7 @@ pub fn seal_segment_header(seg: &mut ServerSegment, game: &Game<'_>) {
         && seg.header_persist_uuids.is_empty()
         && seg.header_inhabited.is_empty()
     {
-        seg.sealed_header = Some(RrtlBlob::RamZlib {
-            data: Vec::new(),
-            raw_len: 0,
-        });
+        seg.sealed_header = Some(SealedHeaderHandle::empty());
         return;
     }
 
@@ -166,25 +270,19 @@ pub fn seal_segment_header(seg: &mut ServerSegment, game: &Game<'_>) {
         header_persist_uuids,
         header_inhabited,
     };
-    if let Ok(raw) = rrbin_encode(&payload) {
-        let raw_len = raw.len();
-        let data = horizon_world::compression::Compression::Zlib
-            .encode(&raw)
-            .unwrap_or(raw);
-        seg.sealed_header = Some(RrtlBlob::RamZlib { data, raw_len });
-        seg.header_chunks.clear();
-        seg.header_chunks.shrink_to_fit();
-        seg.header_chunk_ticks.clear();
-        seg.header_chunk_ticks.shrink_to_fit();
-        seg.header_block_entities.clear();
-        seg.header_block_entities.shrink_to_fit();
-        seg.header_persist_raw.clear();
-        seg.header_persist_raw.shrink_to_fit();
-        seg.header_persist_uuids.clear();
-        seg.header_persist_uuids.shrink_to_fit();
-        seg.header_inhabited.clear();
-        seg.header_inhabited.shrink_to_fit();
-    }
+    seg.sealed_header = Some(SealedHeaderHandle::spawn_zlib(payload));
+    seg.header_chunks.clear();
+    seg.header_chunks.shrink_to_fit();
+    seg.header_chunk_ticks.clear();
+    seg.header_chunk_ticks.shrink_to_fit();
+    seg.header_block_entities.clear();
+    seg.header_block_entities.shrink_to_fit();
+    seg.header_persist_raw.clear();
+    seg.header_persist_raw.shrink_to_fit();
+    seg.header_persist_uuids.clear();
+    seg.header_persist_uuids.shrink_to_fit();
+    seg.header_inhabited.clear();
+    seg.header_inhabited.shrink_to_fit();
 }
 
 pub fn decode_segment_header_payload(blob: &RrtlBlob) -> Option<SealedHeaderPayload> {
@@ -196,8 +294,8 @@ pub fn decode_segment_header_payload(blob: &RrtlBlob) -> Option<SealedHeaderPayl
 }
 
 pub fn decode_segment_header(seg: &ServerSegment) -> DecodedSegHeader {
-    if let Some(blob) = &seg.sealed_header
-        && let Some(p) = decode_segment_header_payload(blob)
+    if let Some(handle) = &seg.sealed_header
+        && let Some(p) = handle.decode_payload()
     {
         let sec_pool = decode_section_pool_parallel(&p.section_pool);
         let mut chunks = HashMap::with_capacity(p.header_chunks.len());
@@ -324,10 +422,10 @@ pub fn decode_segment_header_chunks(
             .map(|(&d, m)| (d, (**m).clone()))
             .collect();
     }
-    let Some(blob) = &seg.sealed_header else {
+    let Some(handle) = &seg.sealed_header else {
         return HashMap::new();
     };
-    let Some(p) = decode_segment_header_payload(blob) else {
+    let Some(p) = handle.decode_payload() else {
         return HashMap::new();
     };
     let sec_pool = decode_section_pool_parallel(&p.section_pool);
@@ -344,4 +442,155 @@ pub fn decode_segment_header_chunks(
         }
     }
     chunks
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SealedBaselineBlob {
+    section_pool: Vec<DiskSectionData>,
+    entry: DiskUnloadedEntry,
+}
+
+pub fn seal_chunk_baseline(
+    game: &Game<'_>,
+    dim: Dim,
+    cx: i32,
+    cz: i32,
+    b: &mut ChunkBaseline,
+) -> bool {
+    let BaselineData::Live {
+        chunk,
+        block_entities,
+        block_names,
+        entities,
+    } = &b.data
+    else {
+        return false;
+    };
+    let facts = game.res.facts();
+    let mut sec_pool = DiskSectionPoolEncoder::default();
+    let be_list = block_entities
+        .iter()
+        .map(|&(pos, ref be)| {
+            let bn = if pos.1 == horizon_gameplay::minecarts::CART_KEY_Y {
+                "minecraft:chest"
+            } else {
+                facts
+                    .get(chunk.block(pos.0 & 15, pos.1, pos.2 & 15))
+                    .name
+                    .as_ref()
+            };
+            encode_be_for_disk(pos, be, bn)
+        })
+        .collect();
+    let entry = DiskUnloadedEntry {
+        dim: dim.id().to_owned(),
+        cx,
+        cz,
+        tick: b.first_seen_tick,
+        chunk: pooled_chunk_to_disk(chunk, &mut sec_pool),
+        block_entities: be_list,
+        block_names: block_names
+            .iter()
+            .map(|((x, y, z), t)| ([*x, *y, *z], pack_tag_bytes(t)))
+            .collect(),
+        entities: entities_bundle_to_disk(game, entities),
+    };
+    let blob = SealedBaselineBlob {
+        section_pool: sec_pool.pool,
+        entry,
+    };
+    if let Ok(raw) = rrbin_encode(&blob)
+        && let Ok(zlib) = horizon_world::compression::Compression::Zlib.encode(&raw)
+    {
+        b.data = BaselineData::Sealed(Arc::new(zlib));
+        return true;
+    }
+    false
+}
+
+pub fn unpack_chunk_baseline(
+    game: &Game<'_>,
+    b: &ChunkBaseline,
+) -> Option<(
+    Arc<Chunk>,
+    Vec<((i32, i32, i32), BlockEntity)>,
+    Vec<((i32, i32, i32), Tag)>,
+    UnloadedChunkEntities,
+)> {
+    match &b.data {
+        BaselineData::Live {
+            chunk,
+            block_entities,
+            block_names,
+            entities,
+        } => Some((
+            Arc::clone(chunk),
+            block_entities.clone(),
+            block_names.clone(),
+            entities.clone(),
+        )),
+        BaselineData::Sealed(zlib) => {
+            let raw = horizon_world::compression::Compression::Zlib
+                .decode(zlib, 64 * 1024 * 1024)
+                .ok()?;
+            let blob: SealedBaselineBlob = rrbin_decode(&raw).ok()?;
+            let sec_pool = decode_section_pool_parallel(&blob.section_pool);
+            let ch = disk_to_pooled_chunk(&blob.entry.chunk, &sec_pool)?;
+            let bes = blob
+                .entry
+                .block_entities
+                .iter()
+                .filter_map(|(_, bn, bytes)| decode_be_from_disk(bn, bytes))
+                .collect();
+            let bnames = blob
+                .entry
+                .block_names
+                .iter()
+                .filter_map(|(p, bytes)| unpack_tag_bytes(bytes).map(|t| ((p[0], p[1], p[2]), t)))
+                .collect();
+            let ents = disk_to_unloaded_entities(game, &blob.entry.entities);
+            Some((Arc::new(ch), bes, bnames, ents))
+        }
+    }
+}
+
+pub fn seal_unloaded_baselines_batch(
+    unloaded: &mut UnloadedChunkJournal,
+    game: &Game<'_>,
+    budget: usize,
+) {
+    let mut sealed = 0usize;
+    let keys: Vec<(Dim, i32, i32)> = unloaded
+        .baselines
+        .iter()
+        .filter_map(|(&k, b)| match &b.data {
+            BaselineData::Live {
+                chunk,
+                block_entities,
+                entities,
+                ..
+            } => {
+                let diverged = unloaded
+                    .last_seen_chunks
+                    .get(&k)
+                    .is_none_or(|ls| !Arc::ptr_eq(ls, chunk));
+                let heavy = !entities.mobs.is_empty()
+                    || !entities.dropped.is_empty()
+                    || !block_entities.is_empty();
+                (diverged || heavy).then_some(k)
+            }
+            BaselineData::Sealed(_) => None,
+        })
+        .take(budget)
+        .collect();
+    for (dim, cx, cz) in keys {
+        if let Some(b) = unloaded.baselines.get_mut(&(dim, cx, cz))
+            && seal_chunk_baseline(game, dim, cx, cz, b)
+        {
+            sealed += 1;
+        }
+    }
+    if sealed > 0 {
+        horizon_threads::release_free_memory();
+    }
 }

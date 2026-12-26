@@ -372,12 +372,29 @@ pub fn capture_chunk_entities_parked(
 }
 
 #[derive(Clone)]
+pub enum BaselineData {
+    Live {
+        chunk: Arc<Chunk>,
+        block_entities: Vec<((i32, i32, i32), BlockEntity)>,
+        block_names: Vec<((i32, i32, i32), Tag)>,
+        entities: UnloadedChunkEntities,
+    },
+    Sealed(Arc<Vec<u8>>),
+}
+
+#[derive(Clone)]
 pub struct ChunkBaseline {
     pub first_seen_tick: i64,
-    pub chunk: Arc<Chunk>,
-    pub block_entities: Vec<((i32, i32, i32), BlockEntity)>,
-    pub block_names: Vec<((i32, i32, i32), Tag)>,
-    pub entities: UnloadedChunkEntities,
+    pub data: BaselineData,
+}
+
+impl ChunkBaseline {
+    pub fn live_chunk(&self) -> Option<&Arc<Chunk>> {
+        match &self.data {
+            BaselineData::Live { chunk, .. } => Some(chunk),
+            BaselineData::Sealed(_) => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -498,10 +515,12 @@ impl UnloadedChunkJournal {
                 key,
                 ChunkBaseline {
                     first_seen_tick: tick,
-                    chunk: Arc::clone(chunk),
-                    block_entities,
-                    block_names,
-                    entities,
+                    data: BaselineData::Live {
+                        chunk: Arc::clone(chunk),
+                        block_entities,
+                        block_names,
+                        entities,
+                    },
                 },
             );
             self.last_seen_chunks.insert(key, Arc::clone(chunk));
@@ -511,6 +530,9 @@ impl UnloadedChunkJournal {
                 let in_hist = self.history.contains_key(&key);
                 self.last_modified_tick.insert(key, tick);
                 self.last_seen_chunks.insert(key, Arc::clone(chunk));
+                if let Some(b) = self.baselines.get_mut(&key) {
+                    let _ = seal_chunk_baseline(game, game.dim, cx, cz, b);
+                }
                 if first_mod || in_hist {
                     self.dirty_rev = self.dirty_rev.wrapping_add(1);
                 }
@@ -548,10 +570,12 @@ impl UnloadedChunkJournal {
                 key,
                 ChunkBaseline {
                     first_seen_tick: tick,
-                    chunk: Arc::clone(chunk),
-                    block_entities,
-                    block_names,
-                    entities,
+                    data: BaselineData::Live {
+                        chunk: Arc::clone(chunk),
+                        block_entities,
+                        block_names,
+                        entities,
+                    },
                 },
             );
             self.last_seen_chunks.insert(key, Arc::clone(chunk));
@@ -561,6 +585,9 @@ impl UnloadedChunkJournal {
                 let in_hist = self.history.contains_key(&key);
                 self.last_modified_tick.insert(key, tick);
                 self.last_seen_chunks.insert(key, Arc::clone(chunk));
+                if let Some(b) = self.baselines.get_mut(&key) {
+                    let _ = seal_chunk_baseline(game, dim, cx, cz, b);
+                }
                 if first_mod || in_hist {
                     self.dirty_rev = self.dirty_rev.wrapping_add(1);
                 }
@@ -795,14 +822,9 @@ impl UnloadedChunkJournal {
                     )
                 })
                 .or_else(|| {
-                    self.baselines.get(&key).map(|b| {
-                        (
-                            Arc::clone(&b.chunk),
-                            b.block_entities.clone(),
-                            b.block_names.clone(),
-                            b.entities.clone(),
-                        )
-                    })
+                    self.baselines
+                        .get(&key)
+                        .and_then(|b| unpack_chunk_baseline(game, b))
                 });
             if let Some((chunk, block_entities, block_names, entities)) = at_target {
                 restores.push(UnloadedChunkRestore {

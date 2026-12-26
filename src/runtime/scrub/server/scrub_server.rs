@@ -211,10 +211,9 @@ impl ServerScrubJournal {
                 disk += blob.disk_bytes();
                 raw += blob.raw_bytes();
             }
-            if let Some(blob) = &seg.sealed_header {
-                ram += blob.ram_bytes();
-                disk += blob.disk_bytes();
-                raw += blob.raw_bytes();
+            if let Some(handle) = &seg.sealed_header {
+                ram += handle.ram_bytes();
+                raw += handle.raw_bytes();
             }
         }
         if scrub_disk_is_open() && ram > MAX_RRTL_SERVER_RAM_BYTES {
@@ -850,6 +849,7 @@ impl ServerScrubJournal {
                     self.seal_world_chunks = known_chunks;
                     seal_segment_header(&mut self.segments[fidx], game);
                 }
+                seal_unloaded_baselines_batch(&mut self.unloaded, game, 64);
                 self.update_rrtl_stats_and_spill();
                 horizon_threads::release_free_memory();
             }
@@ -886,6 +886,15 @@ impl ServerScrubJournal {
             let Some(drop_count) = next_kf else {
                 break;
             };
+            let drop_ticks: usize = self
+                .segments
+                .iter()
+                .take(drop_count)
+                .map(|s| s.ticks.len())
+                .sum();
+            if self.total_ticks.saturating_sub(drop_ticks) < max_limit {
+                break;
+            }
             if scrub_disk_is_open() {
                 for idx in 0..drop_count {
                     self.spill_segment_to_disk(game, idx, false);

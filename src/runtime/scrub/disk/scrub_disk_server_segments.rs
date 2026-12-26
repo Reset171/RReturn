@@ -588,18 +588,19 @@ pub fn unloaded_to_disk(game: &Game<'_>, u: &UnloadedChunkJournal) -> DiskServer
         .filter(|(key, _)| {
             u.history.contains_key(*key) || u.last_modified_tick.contains_key(*key)
         })
-        .map(|(&(dim, cx, cz), b)| {
-            encode_entry(
+        .filter_map(|(&(dim, cx, cz), b)| {
+            let (chunk, bes, bnames, ents) = unpack_chunk_baseline(game, b)?;
+            Some(encode_entry(
                 &mut sec_pool,
                 dim,
                 cx,
                 cz,
                 b.first_seen_tick,
-                &b.chunk,
-                &b.block_entities,
-                &b.block_names,
-                &b.entities,
-            )
+                &chunk,
+                &bes,
+                &bnames,
+                &ents,
+            ))
         })
         .collect();
     let last_seen = u
@@ -607,7 +608,12 @@ pub fn unloaded_to_disk(game: &Game<'_>, u: &UnloadedChunkJournal) -> DiskServer
         .iter()
         .filter(|(key, _)| u.history.contains_key(*key))
         .map(|(&key @ (dim, cx, cz), ch)| {
-            let opt_chunk = if u.baselines.get(&key).is_some_and(|b| Arc::ptr_eq(&b.chunk, ch)) {
+            let opt_chunk = if u
+                .baselines
+                .get(&key)
+                .and_then(|b| b.live_chunk())
+                .is_some_and(|bc| Arc::ptr_eq(bc, ch))
+            {
                 None
             } else {
                 Some(pooled_chunk_to_disk(ch, &mut sec_pool))
@@ -683,10 +689,12 @@ pub fn disk_to_unloaded(game: &Game<'_>, d: &DiskServerUnloadedPayload) -> Unloa
                 (Dim::from_id(&e.dim), e.cx, e.cz),
                 ChunkBaseline {
                     first_seen_tick: e.tick,
-                    chunk: Arc::new(ch),
-                    block_entities: decode_bes(&e.block_entities),
-                    block_names: decode_bnames(&e.block_names),
-                    entities: disk_to_unloaded_entities(game, &e.entities),
+                    data: BaselineData::Live {
+                        chunk: Arc::new(ch),
+                        block_entities: decode_bes(&e.block_entities),
+                        block_names: decode_bnames(&e.block_names),
+                        entities: disk_to_unloaded_entities(game, &e.entities),
+                    },
                 },
             );
         }
@@ -695,7 +703,11 @@ pub fn disk_to_unloaded(game: &Game<'_>, d: &DiskServerUnloadedPayload) -> Unloa
         let key = (Dim::from_id(dim), *cx, *cz);
         let chunk_arc = match opt_dc {
             Some(dc) => disk_to_pooled_chunk(dc, &sec_pool).map(Arc::new),
-            None => out.baselines.get(&key).map(|b| Arc::clone(&b.chunk)),
+            None => out
+                .baselines
+                .get(&key)
+                .and_then(|b| b.live_chunk())
+                .map(Arc::clone),
         };
         if let Some(ch) = chunk_arc {
             out.last_seen_chunks.insert(key, ch);

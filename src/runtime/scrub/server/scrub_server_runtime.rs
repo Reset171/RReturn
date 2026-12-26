@@ -654,9 +654,9 @@ pub fn compute_server_journal_mem_summary(
             world_deltas_ram += blob.ram_bytes();
             world_deltas_raw += blob.raw_bytes();
         }
-        if let Some(blob) = &seg.sealed_header {
-            hdr_zlib_ram += blob.ram_bytes();
-            hdr_zlib_raw += blob.raw_bytes();
+        if let Some(handle) = &seg.sealed_header {
+            hdr_zlib_ram += handle.ram_bytes();
+            hdr_zlib_raw += handle.raw_bytes();
         }
         for map in seg.header_chunks.values() {
             for c in map.values() {
@@ -712,15 +712,30 @@ pub fn compute_server_journal_mem_summary(
     let mut unl_secs: HashSet<usize> = HashSet::new();
     let mut unl_mobs = 0usize;
     let mut unl_bes = 0usize;
+    let mut unl_sealed = 0usize;
+    let mut unl_zlib = 0usize;
     for b in unloaded.baselines.values() {
-        for s in &b.chunk.sections {
-            let p = Arc::as_ptr(s) as usize;
-            if !latest_kf_secs.contains(&p) && !uniq_sections.contains(&p) {
-                unl_secs.insert(p);
+        match &b.data {
+            BaselineData::Live {
+                chunk,
+                block_entities,
+                entities,
+                ..
+            } => {
+                for s in &chunk.sections {
+                    let p = Arc::as_ptr(s) as usize;
+                    if !latest_kf_secs.contains(&p) && !uniq_sections.contains(&p) {
+                        unl_secs.insert(p);
+                    }
+                }
+                unl_mobs += entities.mobs.len();
+                unl_bes += block_entities.len();
+            }
+            BaselineData::Sealed(z) => {
+                unl_sealed += 1;
+                unl_zlib += z.len();
             }
         }
-        unl_mobs += b.entities.mobs.len();
-        unl_bes += b.block_entities.len();
     }
     let top_be = be_counts
         .into_iter()
@@ -730,7 +745,7 @@ pub fn compute_server_journal_mem_summary(
     format!(
         "├── Journal Buckets: segs={} (kf={}) ticks={} deltas_some={} uniq(rare={}, glob={}, guest={}, grare={}, ord={})\n\
          ├── World Deltas: chunk_ch={} uniq(chunks={}, secs={}, dead_kf_secs={}) hdr_zlib={:.2}MB (raw={:.2}MB) be_ch={} [top={}] tick_ch={} inh_ch={}\n\
-         ├── Sealed World: zlib={:.2}MB (raw={:.2}MB) cnt(ch_full={}, ch_patch={}, be={}, tick={}, ent={}) unl(base={}, hist={}, extra_secs={}, mobs={}, bes={})\n\
+         ├── Sealed World: zlib={:.2}MB (raw={:.2}MB) cnt(ch_full={}, ch_patch={}, be={}, tick={}, ent={}) unl(base={}, sealed={}/{:.2}MB, hist={}, extra_secs={}, mobs={}, bes={})\n\
          └── Entity Buckets: hdr_mobs={} spawn_mobs={} full_mobs_zlib={:.2}MB (raw={:.2}MB) drop_ch={} cart_ch={} raw_ch={} uuid_ch={}\n",
         segments.len(),
         kf_segs,
@@ -759,6 +774,8 @@ pub fn compute_server_journal_mem_summary(
         w_cnt[3],
         w_cnt[4],
         unloaded.baselines.len(),
+        unl_sealed,
+        unl_zlib as f64 / 1_048_576.0,
         unl_hist,
         unl_secs.len(),
         unl_mobs,

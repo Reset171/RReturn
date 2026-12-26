@@ -178,6 +178,20 @@ impl ServerScrubJournal {
         let mut reconstructed_mobs: HashMap<Dim, FxHashMap<u32, Arc<super::super::Mob>>> =
             HashMap::new();
         let mut reconstructed_mob_order: HashMap<Dim, Vec<u32>> = HashMap::new();
+        let mut reconstructed_dropped: HashMap<
+            Dim,
+            (
+                HashMap<u32, (Arc<super::super::ItemEntity>, i64, bool)>,
+                Vec<u32>,
+            ),
+        > = HashMap::new();
+        let mut reconstructed_carts: HashMap<
+            Dim,
+            (
+                HashMap<u32, (Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>,
+                Vec<u32>,
+            ),
+        > = HashMap::new();
         for (&dim, list) in &kf_seg.header_mobs {
             let mut map = FxHashMap::default();
             let mut order = Vec::with_capacity(list.len());
@@ -297,6 +311,22 @@ impl ServerScrubJournal {
                     if let Some(ord) = &lrec.mob_order_changed {
                         reconstructed_mob_order.insert(*dim, (**ord).clone());
                     }
+                    let d_entry = reconstructed_dropped.entry(*dim).or_default();
+                    apply_dropped_delta(
+                        lrec.dropped_is_full,
+                        &lrec.dropped_changes,
+                        lrec.dropped_order_changed.as_deref(),
+                        &mut d_entry.0,
+                        &mut d_entry.1,
+                    );
+                    let c_entry = reconstructed_carts.entry(*dim).or_default();
+                    apply_carts_delta(
+                        lrec.carts_is_full,
+                        &lrec.carts_changes,
+                        lrec.carts_order_changed.as_deref(),
+                        &mut c_entry.0,
+                        &mut c_entry.1,
+                    );
                 }
             }
         }
@@ -375,15 +405,23 @@ impl ServerScrubJournal {
                     block_events: (*lrec.block_events).clone(),
                     hoppers: (*lrec.hoppers).clone(),
                     mobs: Arc::new(mobs),
-                    dropped: materialize_dropped(&lrec.dropped, lrec.dropped_age_delta),
+                    dropped: {
+                        if let Some((d_map, d_ord)) = reconstructed_dropped.remove(dim) {
+                            materialize_dropped_from_map(&d_map, &d_ord, target_tick)
+                        } else {
+                            empty_dropped()
+                        }
+                    },
                     orbs: materialize_orbs(&lrec.orbs, lrec.orbs_age_delta),
                     projectiles: Arc::clone(&lrec.projectiles),
                     boats: Arc::clone(&lrec.boats),
-                    carts: materialize_carts(
-                        &lrec.carts,
-                        lrec.carts_tick_delta,
-                        lrec.carts_last_tick,
-                    ),
+                    carts: {
+                        if let Some((c_map, c_ord)) = reconstructed_carts.remove(dim) {
+                            materialize_carts_from_map(&c_map, &c_ord, target_tick)
+                        } else {
+                            empty_carts()
+                        }
+                    },
                     tnts: Arc::clone(&lrec.tnts),
                     falling: Arc::clone(&lrec.falling),
                     paintings: Arc::clone(&lrec.paintings),

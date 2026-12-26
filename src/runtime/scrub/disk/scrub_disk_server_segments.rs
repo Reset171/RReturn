@@ -156,6 +156,20 @@ pub fn server_seg_to_disk(
             )
         };
     let mut ticks = Vec::with_capacity(seg.ticks.len());
+    let mut dropped_caches: HashMap<
+        Dim,
+        (
+            HashMap<u32, (Arc<super::super::ItemEntity>, i64, bool)>,
+            Vec<u32>,
+        ),
+    > = HashMap::new();
+    let mut carts_caches: HashMap<
+        Dim,
+        (
+            HashMap<u32, (Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>,
+            Vec<u32>,
+        ),
+    > = HashMap::new();
     let mut prev_tick: Option<&ServerTickRecord> = None;
     for (t_idx, t) in seg.ticks.iter().enumerate() {
         ticks.push(server_tick_to_disk(
@@ -163,6 +177,8 @@ pub fn server_seg_to_disk(
             t,
             prev_tick,
             &mut chunk_caches,
+            &mut dropped_caches,
+            &mut carts_caches,
             &mut sec_pool,
             omitted_by_tick.get(t_idx),
         ));

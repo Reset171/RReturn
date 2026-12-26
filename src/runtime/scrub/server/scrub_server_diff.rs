@@ -44,6 +44,7 @@ pub fn capture_cow_level_direct(
     prev: &mut CowLevelPrev,
     any_menu_open: bool,
     force_full: bool,
+    dropped_full: bool,
 ) -> CowLevelRecord {
     let m_chunks_0 = StatmMem::current();
     let live_chunks = &*world.chunks;
@@ -169,7 +170,8 @@ pub fn capture_cow_level_direct(
     let m_mobs_1 = StatmMem::current();
     record_mem_cow_mobs(game.world.game_time, m_mobs_0, m_mobs_1, mob_changes.len());
 
-    let (dropped, dropped_age_delta) = cow_capture_dropped(&game.dropped, prev);
+    let (dropped_changes, dropped_order_changed, dropped_is_full) =
+        cow_capture_dropped_sparse(&game.dropped, game.world.game_time, prev, dropped_full);
     let (orbs, orbs_age_delta) = cow_capture_orbs(&game.orbs, prev);
     let tnts = cow_stamped_or_empty!(tnts, tnts_stamp, game.tnts, empty_tnts);
     let paintings = cow_capture_paintings(&game.paintings, prev);
@@ -186,7 +188,8 @@ pub fn capture_cow_level_direct(
         empty_proj
     );
     let boats = cow_stamped_or_empty!(boats, boats_stamp, game.boats, empty_boats);
-    let (carts, carts_tick_delta, carts_last_tick) = cow_capture_carts(&game.carts, prev);
+    let (carts_changes, carts_order_changed, carts_is_full) =
+        cow_capture_carts_sparse(&game.carts, game.world.game_time, prev, dropped_full);
     let falling = cow_stamped_or_empty!(falling, falling_stamp, game.falling, empty_falling);
 
     let others = if game.others.is_empty() {
@@ -332,9 +335,16 @@ pub fn capture_cow_level_direct(
         Arc::new(game.block_ticks.torch_toggles.clone())
     };
     let comparator_outputs = if game.block_ticks.comparator_outputs.is_empty() {
+        prev.comparator_outputs = None;
         empty_comparators()
+    } else if let Some(p) = &prev.comparator_outputs
+        && **p == game.block_ticks.comparator_outputs
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.block_ticks.comparator_outputs.clone())
+        let arc = Arc::new(game.block_ticks.comparator_outputs.clone());
+        prev.comparator_outputs = Some(Arc::clone(&arc));
+        arc
     };
     let hoppers = if game.hoppers.is_empty() {
         empty_hoppers()
@@ -532,15 +542,16 @@ pub fn capture_cow_level_direct(
         hoppers,
         mob_changes,
         mob_order_changed,
-        dropped,
-        dropped_age_delta,
+        dropped_changes,
+        dropped_order_changed,
+        dropped_is_full,
         orbs,
         orbs_age_delta,
         projectiles,
         boats,
-        carts,
-        carts_tick_delta,
-        carts_last_tick,
+        carts_changes,
+        carts_order_changed,
+        carts_is_full,
         tnts,
         falling,
         paintings,

@@ -43,6 +43,7 @@ pub fn capture_cow_parked_direct(
     parked: &crate::game::levels::Parked,
     prev: &mut CowLevelPrev,
     force_full: bool,
+    dropped_full: bool,
 ) -> CowLevelRecord {
     let world = &parked.world;
     let live_chunks = &*world.chunks;
@@ -151,7 +152,8 @@ pub fn capture_cow_parked_direct(
 
     let (mob_changes, mob_order_changed) =
         diff_mobs_cow(&parked.mobs, &mut prev.mobs, &mut prev.mob_order, force_full);
-    let (dropped, dropped_age_delta) = cow_capture_dropped(&parked.dropped, prev);
+    let (dropped_changes, dropped_order_changed, dropped_is_full) =
+        cow_capture_dropped_sparse(&parked.dropped, game.world.game_time, prev, dropped_full);
     let (orbs, orbs_age_delta) = cow_capture_orbs(&parked.orbs, prev);
     let tnts = cow_stamped_or_empty!(tnts, tnts_stamp, parked.tnts, empty_tnts);
     let paintings = cow_capture_paintings(&parked.paintings, prev);
@@ -168,7 +170,8 @@ pub fn capture_cow_parked_direct(
         empty_proj
     );
     let boats = cow_stamped_or_empty!(boats, boats_stamp, parked.boats, empty_boats);
-    let (carts, carts_tick_delta, carts_last_tick) = cow_capture_carts(&parked.carts, prev);
+    let (carts_changes, carts_order_changed, carts_is_full) =
+        cow_capture_carts_sparse(&parked.carts, game.world.game_time, prev, dropped_full);
     let falling = cow_stamped_or_empty!(falling, falling_stamp, parked.falling, empty_falling);
 
     let others = if parked.others.is_empty() {
@@ -426,15 +429,16 @@ pub fn capture_cow_parked_direct(
         hoppers,
         mob_changes,
         mob_order_changed,
-        dropped,
-        dropped_age_delta,
+        dropped_changes,
+        dropped_order_changed,
+        dropped_is_full,
         orbs,
         orbs_age_delta,
         projectiles,
         boats,
-        carts,
-        carts_tick_delta,
-        carts_last_tick,
+        carts_changes,
+        carts_order_changed,
+        carts_is_full,
         tnts,
         falling,
         paintings,

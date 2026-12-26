@@ -358,6 +358,20 @@ pub fn server_tick_to_disk(
     t: &ServerTickRecord,
     prev: Option<&ServerTickRecord>,
     chunk_caches: &mut HashMap<Dim, HashMap<(i32, i32), Arc<Chunk>>>,
+    dropped_caches: &mut HashMap<
+        Dim,
+        (
+            HashMap<u32, (Arc<super::super::ItemEntity>, i64, bool)>,
+            Vec<u32>,
+        ),
+    >,
+    carts_caches: &mut HashMap<
+        Dim,
+        (
+            HashMap<u32, (Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>,
+            Vec<u32>,
+        ),
+    >,
     sec_pool: &mut DiskSectionPoolEncoder,
     omit_mobs: Option<&HashMap<Dim, HashSet<u32>>>,
 ) -> DiskServerTick {
@@ -379,6 +393,8 @@ pub fn server_tick_to_disk(
         .iter()
         .map(|(dim, lrec)| {
             let cache = chunk_caches.entry(*dim).or_default();
+            let d_cache = dropped_caches.entry(*dim).or_default();
+            let c_cache = carts_caches.entry(*dim).or_default();
             let prev_lvl = prev.and_then(|p| p.levels.iter().find(|(pd, _)| pd == dim).map(|(_, l)| l));
             (
                 dim.id().to_owned(),
@@ -389,6 +405,8 @@ pub fn server_tick_to_disk(
                     prev_lvl,
                     t.game_time,
                     cache,
+                    d_cache,
+                    c_cache,
                     sec_pool,
                     omit_mobs.and_then(|m| m.get(dim)),
                 ),

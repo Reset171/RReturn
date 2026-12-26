@@ -33,6 +33,7 @@ pub fn disk_to_cow_level(
     game: &Game<'_>,
     d: &DiskCowLevel,
     prev: Option<&CowLevelRecord>,
+    game_time: i64,
     sec_pool: &[Arc<Section>],
     world_seed: i64,
 ) -> CowLevelRecord {
@@ -272,12 +273,24 @@ pub fn disk_to_cow_level(
             .map(|(id, opt)| (*id, opt.as_ref().and_then(|m| disk_full_to_mob(m, game, false)).map(Arc::new)))
             .collect(),
         mob_order_changed: d.mob_order_changed.clone().map(Arc::new),
-        dropped: cow_decode_or_prev(prev.map(|p| &p.dropped), d.dropped_nbt.as_ref(), |v| {
-            v.iter()
-                .filter_map(|(id, nbt, rt)| disk_server_to_item_entity(*id, nbt, rt))
-                .collect()
+        dropped_changes: match d.dropped_nbt.as_ref() {
+            Some(v) => v
+                .iter()
+                .filter_map(|(id, nbt, rt)| {
+                    disk_server_to_item_entity(*id, nbt, rt)
+                        .map(|it| (it.id, Some((Arc::new(it), game_time, true))))
+                })
+                .collect(),
+            None => Vec::new(),
+        },
+        dropped_order_changed: d.dropped_nbt.as_ref().map(|v| {
+            Arc::new(
+                v.iter()
+                    .filter_map(|(id, nbt, rt)| disk_server_to_item_entity(*id, nbt, rt).map(|it| it.id))
+                    .collect(),
+            )
         }),
-        dropped_age_delta: 0,
+        dropped_is_full: d.dropped_nbt.is_some(),
         orbs: cow_decode_or_prev(prev.map(|p| &p.orbs), d.orbs_nbt.as_ref(), |v| {
             v.iter()
                 .filter_map(|(id, nbt, ticks)| disk_server_to_orb(*id, nbt, *ticks))
@@ -292,11 +305,24 @@ pub fn disk_to_cow_level(
         boats: cow_decode_or_prev(prev.map(|p| &p.boats), d.boats_nbt.as_ref(), |v| {
             v.iter().map(disk_server_to_boat).collect()
         }),
-        carts: cow_decode_or_prev(prev.map(|p| &p.carts), d.carts_nbt.as_ref(), |v| {
-            v.iter().filter_map(disk_server_to_cart).collect()
+        carts_changes: match d.carts_nbt.as_ref() {
+            Some(v) => v
+                .iter()
+                .filter_map(|raw| {
+                    disk_server_to_cart(raw)
+                        .map(|c| (c.id, Some((Arc::new(c), game_time, false))))
+                })
+                .collect(),
+            None => Vec::new(),
+        },
+        carts_order_changed: d.carts_nbt.as_ref().map(|v| {
+            Arc::new(
+                v.iter()
+                    .filter_map(|raw| disk_server_to_cart(raw).map(|c| c.id))
+                    .collect(),
+            )
         }),
-        carts_tick_delta: 0,
-        carts_last_tick: None,
+        carts_is_full: d.carts_nbt.is_some(),
         tnts: cow_decode_or_prev(prev.map(|p| &p.tnts), d.tnts_nbt.as_ref(), |v| {
             v.iter().map(disk_server_to_tnt).collect()
         }),

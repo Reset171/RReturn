@@ -69,6 +69,14 @@ pub fn cow_level_to_disk(
     prev: Option<&CowLevelRecord>,
     game_time: i64,
     chunk_cache: &mut HashMap<(i32, i32), Arc<Chunk>>,
+    dropped_cache: &mut (
+        HashMap<u32, (Arc<super::super::ItemEntity>, i64, bool)>,
+        Vec<u32>,
+    ),
+    carts_cache: &mut (
+        HashMap<u32, (Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>,
+        Vec<u32>,
+    ),
     sec_pool: &mut DiskSectionPoolEncoder,
     omit_mob_ids: Option<&HashSet<u32>>,
 ) -> DiskCowLevel {
@@ -287,13 +295,20 @@ pub fn cow_level_to_disk(
             .collect(),
         mob_order_changed: l.mob_order_changed.as_deref().cloned(),
         dropped_nbt: {
-            let mat = materialize_dropped(&l.dropped, l.dropped_age_delta);
-            let p = prev
-                .filter(|p| p.dropped_age_delta == 0 && l.dropped_age_delta == 0)
-                .map(|p| &p.dropped);
-            cow_field_if_changed(p, &mat, |j| {
-                j.iter().map(item_entity_to_disk_server).collect()
-            })
+            let was_non_empty = !dropped_cache.0.is_empty();
+            apply_dropped_delta(
+                l.dropped_is_full,
+                &l.dropped_changes,
+                l.dropped_order_changed.as_deref(),
+                &mut dropped_cache.0,
+                &mut dropped_cache.1,
+            );
+            let mat = materialize_dropped_from_map(&dropped_cache.0, &dropped_cache.1, game_time);
+            if mat.is_empty() && !was_non_empty {
+                None
+            } else {
+                Some(mat.iter().map(item_entity_to_disk_server).collect())
+            }
         },
         orbs_nbt: {
             let mat = materialize_orbs(&l.orbs, l.orbs_age_delta);
@@ -311,16 +326,20 @@ pub fn cow_level_to_disk(
             j.iter().map(boat_to_disk_server).collect()
         }),
         carts_nbt: {
-            let mat = materialize_carts(&l.carts, l.carts_tick_delta, l.carts_last_tick);
-            let p = prev
-                .filter(|p| {
-                    p.carts_tick_delta == 0
-                        && l.carts_tick_delta == 0
-                        && p.carts_last_tick.is_none()
-                        && l.carts_last_tick.is_none()
-                })
-                .map(|p| &p.carts);
-            cow_field_if_changed(p, &mat, |j| j.iter().map(cart_to_disk_server).collect())
+            let was_non_empty = !carts_cache.0.is_empty();
+            apply_carts_delta(
+                l.carts_is_full,
+                &l.carts_changes,
+                l.carts_order_changed.as_deref(),
+                &mut carts_cache.0,
+                &mut carts_cache.1,
+            );
+            let mat = materialize_carts_from_map(&carts_cache.0, &carts_cache.1, game_time);
+            if mat.is_empty() && !was_non_empty {
+                None
+            } else {
+                Some(mat.iter().map(cart_to_disk_server).collect())
+            }
         },
         tnts_nbt: cow_field_if_changed(prev.map(|p| &p.tnts), &l.tnts, |j| {
             j.iter().map(tnt_to_disk_server).collect()

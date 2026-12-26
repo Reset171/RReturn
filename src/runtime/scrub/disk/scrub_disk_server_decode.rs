@@ -307,7 +307,7 @@ pub fn disk_to_server_tick(
                 let prev_lvl = prev.and_then(|p| p.levels.iter().find(|(pd, _)| *pd == d_id).map(|(_, l)| l));
                 (
                     d_id,
-                    disk_to_cow_level(game, dl, prev_lvl, sec_pool, world_seed),
+                    disk_to_cow_level(game, dl, prev_lvl, d.game_time, sec_pool, world_seed),
                 )
             })
             .collect(),

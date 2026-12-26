@@ -6,6 +6,7 @@ use horizon_client::{
     join_seq::JoinList,
 };
 use horizon_gameplay::minecarts::Minecart;
+use horizon_core::geometry::Vec3;
 use std::sync::Arc;
 
 #[inline]
@@ -32,11 +33,73 @@ fn rng_eq(
         && a.cached_gaussian().map(f64::to_bits) == b.cached_gaussian().map(f64::to_bits)
 }
 
-fn item_matches_with_delta(base: &ItemEntity, live: &ItemEntity, delta: u32) -> bool {
+fn expected_pickup_delay_after(base_delay: i64, dt: i64) -> i64 {
+    if dt > 0
+        && base_delay > 0
+        && base_delay != i64::from(i16::MAX)
+        && base_delay != i64::from(u32::MAX)
+    {
+        (base_delay - dt).max(0)
+    } else {
+        base_delay
+    }
+}
+
+fn resting_item_vy_after(base_vy: f64, base_ticks: u32, id: u32, dt: u32) -> Option<f64> {
+    let rem = base_ticks.wrapping_add(id) & 3;
+    let mut expect = 0.0_f64;
+    for _ in 0..rem {
+        expect -= 0.04_f64;
+    }
+    if base_vy.to_bits() != expect.to_bits() {
+        return None;
+    }
+    if dt == 0 {
+        return Some(base_vy);
+    }
+    let new_rem = base_ticks.wrapping_add(dt).wrapping_add(id) & 3;
+    let mut out = 0.0_f64;
+    for _ in 0..new_rem {
+        out -= 0.04_f64;
+    }
+    Some(out)
+}
+
+fn item_velocity_matches_at_dt(base: &ItemEntity, live: &ItemEntity, dt: u32) -> bool {
+    if vec3_eq(base.velocity, live.velocity) {
+        return true;
+    }
+    if dt > 0
+        && base.on_ground
+        && live.on_ground
+        && !base.no_gravity
+        && !live.no_gravity
+        && !base.was_touching_water
+        && !live.was_touching_water
+        && base.stuck == Vec3::ZERO
+        && live.stuck == Vec3::ZERO
+        && base.velocity.x == 0.0
+        && base.velocity.z == 0.0
+        && live.velocity.x == 0.0
+        && live.velocity.z == 0.0
+    {
+        return resting_item_vy_after(base.velocity.y, base.ticks, base.id, dt)
+            .is_some_and(|want_vy| live.velocity.y.to_bits() == want_vy.to_bits());
+    }
+    false
+}
+
+fn item_matches_at_dt(base: &ItemEntity, live: &ItemEntity, dt: i64) -> bool {
+    if dt < 0 || dt > u32::MAX as i64 {
+        return false;
+    }
+    let delta = dt as u32;
     let want_age = base.age.checked_add(delta as i32);
     let want_ticks = base.ticks.checked_add(delta);
+    let want_delay = expected_pickup_delay_after(base.pickup_delay, dt);
     want_age == Some(live.age)
         && want_ticks == Some(live.ticks)
+        && want_delay == live.pickup_delay
         && base.id == live.id
         && base.join == live.join
         && base.section_order == live.section_order
@@ -44,14 +107,13 @@ fn item_matches_with_delta(base: &ItemEntity, live: &ItemEntity, delta: u32) -> 
         && f32_eq(base.rotation[1], live.rotation[1])
         && base.health == live.health
         && base.fire_ticks == live.fire_ticks
-        && base.pickup_delay == live.pickup_delay
         && f32_eq(base.bob_offset, live.bob_offset)
         && base.needs_sync == live.needs_sync
         && base.thrower == live.thrower
         && base.target == live.target
         && vec3_eq(base.position, live.position)
         && vec3_eq(base.previous, live.previous)
-        && vec3_eq(base.velocity, live.velocity)
+        && item_velocity_matches_at_dt(base, live, delta)
         && base.on_ground == live.on_ground
         && base.support == live.support
         && f64_eq(base.fall_distance, live.fall_distance)
@@ -92,12 +154,14 @@ fn orb_matches_with_delta(base: &ExperienceOrb, live: &ExperienceOrb, delta: u32
         && base.size_answer == live.size_answer
 }
 
-fn cart_matches_with_delta(
+fn cart_matches_at_dt(
     base: &Minecart,
     live: &Minecart,
-    tick_delta: i32,
-    expected_last_tick: Option<Option<u64>>,
+    dt: i64,
 ) -> bool {
+    if dt < 0 || dt > i32::MAX as i64 {
+        return false;
+    }
     if base.spawner.is_some()
         || live.spawner.is_some()
         || !base.lerp_steps.is_empty()
@@ -115,12 +179,13 @@ fn cart_matches_with_delta(
     {
         return false;
     }
-    if base.tick_count.checked_add(tick_delta) != Some(live.tick_count) {
-        return false;
-    }
-    if let Some(want_lt) = expected_last_tick
-        && live.last_tick != want_lt
-    {
+    let want_tc = base.tick_count.checked_add(dt as i32);
+    let want_lt = if dt == 0 {
+        base.last_tick
+    } else {
+        base.last_tick.and_then(|lt| lt.checked_add(dt as u64))
+    };
+    if want_tc != Some(live.tick_count) || live.last_tick != want_lt {
         return false;
     }
     base.id == live.id
@@ -256,37 +321,199 @@ pub fn empty_crystals() -> Arc<JoinList<super::super::dragon::Crystal>> {
     Arc::clone(E.get_or_init(|| Arc::new(JoinList::default())))
 }
 
-pub fn cow_capture_dropped(
+pub fn cow_capture_dropped_sparse(
     live: &JoinList<ItemEntity>,
+    game_time: i64,
     prev: &mut CowLevelPrev,
-) -> (Arc<JoinList<ItemEntity>>, u32) {
-    if live.is_empty() {
-        prev.dropped_stamp = Some(live.stamp());
-        prev.dropped = None;
-        return (empty_dropped(), 0);
-    }
+    force_full: bool,
+) -> (
+    Vec<(u32, Option<(Arc<ItemEntity>, i64, bool)>)>,
+    Option<Arc<Vec<u32>>>,
+    bool,
+) {
     let st = live.stamp();
-    if let Some(base) = prev.dropped.as_ref() {
-        if prev.dropped_stamp == Some(st) {
-            return (Arc::clone(base), 0);
+    if live.is_empty() {
+        let was_non_empty = !prev.dropped_map.is_empty() || !prev.dropped_order.is_empty();
+        prev.dropped_stamp = Some(st);
+        if force_full {
+            prev.dropped_map.clear();
+            prev.dropped_order.clear();
+            return (Vec::new(), Some(empty_u32_order()), true);
         }
-        if base.len() == live.len() {
-            let b0 = &base[0];
-            let l0 = &live[0];
-            if let Some(delta) = l0.ticks.checked_sub(b0.ticks)
-                && base
-                    .iter()
-                    .zip(live.iter())
-                    .all(|(b, l)| item_matches_with_delta(b, l, delta))
+        if was_non_empty {
+            let mut changes = Vec::with_capacity(prev.dropped_order.len());
+            for id in prev.dropped_order.drain(..) {
+                changes.push((id, None));
+            }
+            prev.dropped_map.clear();
+            return (changes, Some(empty_u32_order()), false);
+        }
+        return (Vec::new(), None, false);
+    }
+    if !force_full && prev.dropped_stamp == Some(st) && !prev.dropped_map.is_empty() {
+        return (Vec::new(), None, false);
+    }
+    if force_full && prev.dropped_stamp == Some(st) && !prev.dropped_map.is_empty() {
+        let changes = prev
+            .dropped_order
+            .iter()
+            .filter_map(|id| {
+                prev.dropped_map
+                    .get(id)
+                    .map(|(arc, bgt, ticking)| (*id, Some((Arc::clone(arc), *bgt, *ticking))))
+            })
+            .collect();
+        return (changes, Some(Arc::new(prev.dropped_order.clone())), true);
+    }
+    let mut changes = Vec::new();
+    let mut new_order = Vec::with_capacity(live.len());
+    let mut seen = std::collections::HashSet::with_capacity(live.len());
+    for it in live.iter() {
+        seen.insert(it.id);
+        new_order.push(it.id);
+        let unchanged = prev.dropped_map.get(&it.id).is_some_and(|(base, bgt, ticking)| {
+            let dt = if *ticking { game_time - *bgt } else { 0 };
+            item_matches_at_dt(base, it, dt)
+        });
+        if !unchanged {
+            let next_ticking = if let Some((base, bgt, was_ticking)) = prev.dropped_map.get(&it.id)
+                && game_time > *bgt
             {
-                return (Arc::clone(base), delta);
+                if *was_ticking && item_matches_at_dt(base, it, 0) {
+                    false
+                } else {
+                    true
+                }
+            } else {
+                true
+            };
+            let arc = prev
+                .dropped_map
+                .get(&it.id)
+                .filter(|(base, _, _)| item_matches_at_dt(base, it, 0))
+                .map(|(base, _, _)| Arc::clone(base))
+                .unwrap_or_else(|| Arc::new(it.clone()));
+            prev.dropped_map
+                .insert(it.id, (Arc::clone(&arc), game_time, next_ticking));
+            if !force_full {
+                changes.push((it.id, Some((arc, game_time, next_ticking))));
             }
         }
     }
-    let arc = Arc::new(live.clone());
+    let mut removed = Vec::new();
+    for &id in prev.dropped_map.keys() {
+        if !seen.contains(&id) {
+            removed.push(id);
+        }
+    }
+    for id in removed {
+        prev.dropped_map.remove(&id);
+        if !force_full {
+            changes.push((id, None));
+        }
+    }
+    let order_changed = if force_full {
+        prev.dropped_order = new_order;
+        Some(Arc::new(prev.dropped_order.clone()))
+    } else if prev.dropped_order != new_order {
+        prev.dropped_order = new_order;
+        Some(Arc::new(prev.dropped_order.clone()))
+    } else {
+        None
+    };
     prev.dropped_stamp = Some(st);
-    prev.dropped = Some(Arc::clone(&arc));
-    (arc, 0)
+    if force_full {
+        let full_entries = prev
+            .dropped_order
+            .iter()
+            .filter_map(|id| {
+                prev.dropped_map
+                    .get(id)
+                    .map(|(arc, bgt, ticking)| (*id, Some((Arc::clone(arc), *bgt, *ticking))))
+            })
+            .collect();
+        (full_entries, order_changed, true)
+    } else {
+        (changes, order_changed, false)
+    }
+}
+
+fn empty_u32_order() -> Arc<Vec<u32>> {
+    static E: std::sync::OnceLock<Arc<Vec<u32>>> = std::sync::OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
+}
+
+pub fn apply_dropped_delta(
+    is_full: bool,
+    changes: &[(u32, Option<(Arc<ItemEntity>, i64, bool)>)],
+    order_changed: Option<&Vec<u32>>,
+    map: &mut std::collections::HashMap<u32, (Arc<ItemEntity>, i64, bool)>,
+    order: &mut Vec<u32>,
+) {
+    if is_full {
+        map.clear();
+        order.clear();
+    }
+    for (id, opt) in changes {
+        match opt {
+            Some((arc, bgt, ticking)) => {
+                map.insert(*id, (Arc::clone(arc), *bgt, *ticking));
+            }
+            None => {
+                map.remove(id);
+            }
+        }
+    }
+    if let Some(new_ord) = order_changed {
+        *order = new_ord.clone();
+    }
+}
+
+pub fn materialize_dropped_from_map(
+    map: &std::collections::HashMap<u32, (Arc<ItemEntity>, i64, bool)>,
+    order: &[u32],
+    target_tick: i64,
+) -> Arc<JoinList<ItemEntity>> {
+    if map.is_empty() {
+        return empty_dropped();
+    }
+    let mut out = JoinList::default();
+    let mut used = std::collections::HashSet::with_capacity(order.len());
+    for &id in order {
+        if let Some((base, bgt, ticking)) = map.get(&id) {
+            used.insert(id);
+            let dt = if *ticking { target_tick - *bgt } else { 0 };
+            out.push(advance_item_entity(base, dt));
+        }
+    }
+    for (&id, (base, bgt, ticking)) in map {
+        if !used.contains(&id) {
+            let dt = if *ticking { target_tick - *bgt } else { 0 };
+            out.push(advance_item_entity(base, dt));
+        }
+    }
+    Arc::new(out)
+}
+
+fn advance_item_entity(base: &ItemEntity, dt: i64) -> ItemEntity {
+    let mut it = base.clone();
+    if dt > 0 {
+        let d_u32 = dt.min(u32::MAX as i64) as u32;
+        if base.on_ground
+            && !base.no_gravity
+            && !base.was_touching_water
+            && base.stuck == Vec3::ZERO
+            && base.velocity.x == 0.0
+            && base.velocity.z == 0.0
+            && let Some(new_vy) = resting_item_vy_after(base.velocity.y, base.ticks, base.id, d_u32)
+        {
+            it.velocity.y = new_vy;
+        }
+        it.age = it.age.wrapping_add(d_u32 as i32);
+        it.ticks = it.ticks.wrapping_add(d_u32);
+        it.pickup_delay = expected_pickup_delay_after(it.pickup_delay, dt);
+    }
+    it
 }
 
 pub fn cow_capture_orbs(
@@ -322,45 +549,187 @@ pub fn cow_capture_orbs(
     (arc, 0)
 }
 
-pub fn cow_capture_carts(
+pub fn cow_capture_carts_sparse(
     live: &JoinList<Minecart, false>,
+    game_time: i64,
     prev: &mut CowLevelPrev,
-) -> (Arc<JoinList<Minecart, false>>, i32, Option<Option<u64>>) {
-    if live.is_empty() {
-        prev.carts_stamp = Some(live.stamp());
-        prev.carts = None;
-        return (empty_carts(), 0, None);
-    }
+    force_full: bool,
+) -> (
+    Vec<(u32, Option<(Arc<Minecart>, i64, bool)>)>,
+    Option<Arc<Vec<u32>>>,
+    bool,
+) {
     let st = live.stamp();
-    if let Some(base) = prev.carts.as_ref() {
-        if prev.carts_stamp == Some(st) {
-            return (Arc::clone(base), 0, None);
+    if live.is_empty() {
+        let was_non_empty = !prev.carts_map.is_empty() || !prev.carts_order.is_empty();
+        prev.carts_stamp = Some(st);
+        if force_full {
+            prev.carts_map.clear();
+            prev.carts_order.clear();
+            return (Vec::new(), Some(empty_u32_order()), true);
         }
-        if base.len() == live.len() {
-            let b0 = &base[0];
-            let l0 = &live[0];
-            if let Some(delta) = l0.tick_count.checked_sub(b0.tick_count)
-                && delta >= 0
+        if was_non_empty {
+            let mut changes = Vec::with_capacity(prev.carts_order.len());
+            for id in prev.carts_order.drain(..) {
+                changes.push((id, None));
+            }
+            prev.carts_map.clear();
+            return (changes, Some(empty_u32_order()), false);
+        }
+        return (Vec::new(), None, false);
+    }
+    if !force_full && prev.carts_stamp == Some(st) && !prev.carts_map.is_empty() {
+        return (Vec::new(), None, false);
+    }
+    if force_full && prev.carts_stamp == Some(st) && !prev.carts_map.is_empty() {
+        let changes = prev
+            .carts_order
+            .iter()
+            .filter_map(|id| {
+                prev.carts_map
+                    .get(id)
+                    .map(|(arc, bgt, ticking)| (*id, Some((Arc::clone(arc), *bgt, *ticking))))
+            })
+            .collect();
+        return (changes, Some(Arc::new(prev.carts_order.clone())), true);
+    }
+    let mut changes = Vec::new();
+    let mut new_order = Vec::with_capacity(live.len());
+    let mut seen = std::collections::HashSet::with_capacity(live.len());
+    for c in live.iter() {
+        seen.insert(c.id);
+        new_order.push(c.id);
+        let unchanged = prev.carts_map.get(&c.id).is_some_and(|(base, bgt, ticking)| {
+            let dt = if *ticking { game_time - *bgt } else { 0 };
+            cart_matches_at_dt(base, c, dt)
+        });
+        if !unchanged {
+            let next_ticking = if let Some((base, bgt, was_ticking)) = prev.carts_map.get(&c.id)
+                && game_time > *bgt
             {
-                let same_last = base
-                    .iter()
-                    .zip(live.iter())
-                    .all(|(b, l)| b.last_tick == l.last_tick);
-                let expected_lt = if same_last { None } else { Some(l0.last_tick) };
-                if base
-                    .iter()
-                    .zip(live.iter())
-                    .all(|(b, l)| cart_matches_with_delta(b, l, delta, expected_lt))
-                {
-                    return (Arc::clone(base), delta, expected_lt);
+                let dt_full = game_time - *bgt;
+                if *was_ticking && cart_matches_at_dt(base, c, 0) {
+                    false
+                } else if !*was_ticking && cart_matches_at_dt(base, c, dt_full) {
+                    true
+                } else {
+                    c.last_tick.is_some()
                 }
+            } else {
+                false
+            };
+            let arc = prev
+                .carts_map
+                .get(&c.id)
+                .filter(|(base, _, _)| cart_matches_at_dt(base, c, 0))
+                .map(|(base, _, _)| Arc::clone(base))
+                .unwrap_or_else(|| Arc::new(c.clone()));
+            prev.carts_map
+                .insert(c.id, (Arc::clone(&arc), game_time, next_ticking));
+            if !force_full {
+                changes.push((c.id, Some((arc, game_time, next_ticking))));
             }
         }
     }
-    let arc = Arc::new(live.clone());
+    let mut removed = Vec::new();
+    for &id in prev.carts_map.keys() {
+        if !seen.contains(&id) {
+            removed.push(id);
+        }
+    }
+    for id in removed {
+        prev.carts_map.remove(&id);
+        if !force_full {
+            changes.push((id, None));
+        }
+    }
+    let order_changed = if force_full {
+        prev.carts_order = new_order;
+        Some(Arc::new(prev.carts_order.clone()))
+    } else if prev.carts_order != new_order {
+        prev.carts_order = new_order;
+        Some(Arc::new(prev.carts_order.clone()))
+    } else {
+        None
+    };
     prev.carts_stamp = Some(st);
-    prev.carts = Some(Arc::clone(&arc));
-    (arc, 0, None)
+    if force_full {
+        let full_entries = prev
+            .carts_order
+            .iter()
+            .filter_map(|id| {
+                prev.carts_map
+                    .get(id)
+                    .map(|(arc, bgt, ticking)| (*id, Some((Arc::clone(arc), *bgt, *ticking))))
+            })
+            .collect();
+        (full_entries, order_changed, true)
+    } else {
+        (changes, order_changed, false)
+    }
+}
+
+pub fn apply_carts_delta(
+    is_full: bool,
+    changes: &[(u32, Option<(Arc<Minecart>, i64, bool)>)],
+    order_changed: Option<&Vec<u32>>,
+    map: &mut std::collections::HashMap<u32, (Arc<Minecart>, i64, bool)>,
+    order: &mut Vec<u32>,
+) {
+    if is_full {
+        map.clear();
+        order.clear();
+    }
+    for (id, opt) in changes {
+        match opt {
+            Some((arc, bgt, ticking)) => {
+                map.insert(*id, (Arc::clone(arc), *bgt, *ticking));
+            }
+            None => {
+                map.remove(id);
+            }
+        }
+    }
+    if let Some(new_ord) = order_changed {
+        *order = new_ord.clone();
+    }
+}
+
+pub fn materialize_carts_from_map(
+    map: &std::collections::HashMap<u32, (Arc<Minecart>, i64, bool)>,
+    order: &[u32],
+    target_tick: i64,
+) -> Arc<JoinList<Minecart, false>> {
+    if map.is_empty() {
+        return empty_carts();
+    }
+    let mut out = JoinList::default();
+    let mut used = std::collections::HashSet::with_capacity(order.len());
+    for &id in order {
+        if let Some((base, bgt, ticking)) = map.get(&id) {
+            used.insert(id);
+            let dt = if *ticking { target_tick - *bgt } else { 0 };
+            out.push(advance_cart_entity(base, dt));
+        }
+    }
+    for (&id, (base, bgt, ticking)) in map {
+        if !used.contains(&id) {
+            let dt = if *ticking { target_tick - *bgt } else { 0 };
+            out.push(advance_cart_entity(base, dt));
+        }
+    }
+    Arc::new(out)
+}
+
+fn advance_cart_entity(base: &Minecart, dt: i64) -> Minecart {
+    let mut c = base.clone();
+    if dt > 0 {
+        c.tick_count = c.tick_count.wrapping_add(dt as i32);
+        if let Some(lt) = c.last_tick {
+            c.last_tick = Some(lt.wrapping_add(dt as u64));
+        }
+    }
+    c
 }
 
 pub fn cow_capture_cushions(
@@ -449,22 +818,6 @@ pub fn cow_capture_item_frames(
     arc
 }
 
-pub fn materialize_dropped(
-    base: &Arc<JoinList<ItemEntity>>,
-    age_delta: u32,
-) -> Arc<JoinList<ItemEntity>> {
-    if age_delta == 0 {
-        return Arc::clone(base);
-    }
-    let mut cloned = (**base).clone();
-    let d_i32 = age_delta as i32;
-    for it in cloned.iter_mut() {
-        it.age = it.age.wrapping_add(d_i32);
-        it.ticks = it.ticks.wrapping_add(age_delta);
-    }
-    Arc::new(cloned)
-}
-
 pub fn materialize_orbs(
     base: &Arc<JoinList<ExperienceOrb>>,
     age_delta: u32,
@@ -479,26 +832,6 @@ pub fn materialize_orbs(
         o.ticks = o.ticks.wrapping_add(age_delta);
     }
     Arc::new(cloned)
-}
-
-pub fn materialize_carts(
-    base: &Arc<JoinList<Minecart, false>>,
-    tick_delta: i32,
-    last_tick_override: Option<Option<u64>>,
-) -> Arc<JoinList<Minecart, false>> {
-    if tick_delta == 0 && last_tick_override.is_none() {
-        return Arc::clone(base);
-    }
-    let mut out = JoinList::default();
-    for c in base.iter() {
-        let mut copy = c.clone();
-        copy.tick_count = copy.tick_count.wrapping_add(tick_delta);
-        if let Some(lt) = last_tick_override {
-            copy.last_tick = lt;
-        }
-        out.push(copy);
-    }
-    Arc::new(out)
 }
 
 pub fn materialize_cushions(

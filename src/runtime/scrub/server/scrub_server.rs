@@ -537,6 +537,7 @@ impl ServerScrubJournal {
                 active_prev,
                 any_menu_open,
                 is_keyframe_seg,
+                start_new_segment,
             );
             if is_keyframe_seg {
                 let (hc, ht, hbe, hm, hraw, hu, hinh) = snapshot_level_headers(active_prev);
@@ -553,7 +554,14 @@ impl ServerScrubJournal {
 
         for (&dim, parked) in &game.levels.parked {
             let p_prev = self.cow_prev.levels.entry(dim).or_default();
-            let p_cow = capture_cow_parked_direct(game, dim, parked, p_prev, is_keyframe_seg);
+            let p_cow = capture_cow_parked_direct(
+                game,
+                dim,
+                parked,
+                p_prev,
+                is_keyframe_seg,
+                start_new_segment,
+            );
             if is_keyframe_seg {
                 let (hc, ht, hbe, hm, hraw, hu, hinh) = snapshot_level_headers(p_prev);
                 header_chunks.insert(dim, hc);

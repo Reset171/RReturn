@@ -34,7 +34,7 @@ pub struct LiveEntitiesBackup {
     pub boats: JoinList<Boat, false>,
     pub carts: JoinList<Minecart, false>,
     pub tnts: JoinList<PrimedTnt>,
-    pub falling: JoinList<FallingBlock, false>,
+    pub falling: JoinList<Box<FallingBlock>, false>,
     pub paintings: JoinList<Painting>,
     pub item_frames: JoinList<ItemFrame>,
     pub armor_stands: JoinList<ArmorStand>,

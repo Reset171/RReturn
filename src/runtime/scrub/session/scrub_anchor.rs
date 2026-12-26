@@ -65,7 +65,7 @@ pub struct AnchorClientState {
     pub dropped: horizon_client::join_seq::JoinList<ItemEntity>,
     pub orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
     pub tnts: horizon_client::join_seq::JoinList<PrimedTnt>,
-    pub falling: horizon_client::join_seq::JoinList<FallingBlock, false>,
+    pub falling: horizon_client::join_seq::JoinList<Box<FallingBlock>, false>,
     pub boats: horizon_client::join_seq::JoinList<Boat, false>,
     pub carts: horizon_client::join_seq::JoinList<Minecart, false>,
     pub projectiles:

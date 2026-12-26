@@ -281,8 +281,6 @@ pub fn build_disk_levels_meta(snap: &TimelineSnapshot) -> DiskLevelsMeta {
         let raid_runtime = DiskRaidRuntime {
             present: lsnap.raid_runtime.present,
             loaded: lsnap.raid_runtime.loaded,
-            omen_loaded: lsnap.raid_runtime.omen_loaded,
-            omen_position: lsnap.raid_runtime.omen_position,
             unseeded: lsnap
                 .raid_runtime
                 .unseeded

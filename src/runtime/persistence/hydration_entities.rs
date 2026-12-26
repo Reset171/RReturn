@@ -21,7 +21,7 @@ pub struct HydratedEntitiesResult {
     pub boats: horizon_client::join_seq::JoinList<Boat, false>,
     pub carts: horizon_client::join_seq::JoinList<Minecart, false>,
     pub tnts: horizon_client::join_seq::JoinList<PrimedTnt>,
-    pub falling: horizon_client::join_seq::JoinList<FallingBlock, false>,
+    pub falling: horizon_client::join_seq::JoinList<Box<FallingBlock>, false>,
     pub paintings: horizon_client::join_seq::JoinList<Painting>,
     pub item_frames: horizon_client::join_seq::JoinList<ItemFrame>,
     pub armor_stands: horizon_client::join_seq::JoinList<ArmorStand>,

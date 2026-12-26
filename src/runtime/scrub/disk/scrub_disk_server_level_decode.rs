@@ -297,7 +297,7 @@ pub fn disk_to_cow_level(
             v.iter().map(disk_server_to_tnt).collect()
         }),
         falling: cow_decode_or_prev(prev.map(|p| &p.falling), d.falling_nbt.as_ref(), |v| {
-            v.iter().map(disk_server_to_falling).collect()
+            v.iter().map(|df| Box::new(disk_server_to_falling(df))).collect()
         }),
         paintings: cow_decode_or_prev(prev.map(|p| &p.paintings), d.paintings_nbt.as_ref(), |v| {
             v.iter()
@@ -487,8 +487,6 @@ pub fn disk_to_cow_level(
             |rr| RaidRuntimeSnapshot {
                 present: rr.present,
                 loaded: rr.loaded,
-                omen_loaded: rr.omen_loaded,
-                omen_position: rr.omen_position,
                 unseeded: rr
                     .unseeded
                     .as_ref()

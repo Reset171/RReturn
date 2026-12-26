@@ -490,8 +490,6 @@ pub struct DiskChunkTicksEntry {
 pub struct DiskRaidRuntime {
     pub present: bool,
     pub loaded: bool,
-    pub omen_loaded: bool,
-    pub omen_position: Option<[i32; 3]>,
     pub unseeded: Option<Vec<(i32, u32)>>,
     pub bar_hurts: Vec<(i32, u64)>,
     pub homes: Vec<(i32, i64, Vec<[i32; 3]>)>,

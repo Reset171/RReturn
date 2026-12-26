@@ -259,7 +259,7 @@ pub fn restore_future_mca_and_streaming(
                                 game.tnts.push(t.clone());
                             }
                             for f in &ent.falling {
-                                game.falling.push(f.clone());
+                                game.falling.push(Box::new(f.clone()));
                             }
                             for p in &ent.paintings {
                                 game.paintings.push(p.clone());

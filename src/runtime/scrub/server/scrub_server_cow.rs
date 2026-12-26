@@ -348,8 +348,8 @@ pub fn empty_carts(
     Arc::clone(E.get_or_init(|| Arc::new(Default::default())))
 }
 
-pub fn empty_falling() -> Arc<horizon_client::join_seq::JoinList<super::super::FallingBlock, false>> {
-    static E: OnceLock<Arc<horizon_client::join_seq::JoinList<super::super::FallingBlock, false>>> =
+pub fn empty_falling() -> Arc<horizon_client::join_seq::JoinList<Box<super::super::FallingBlock>, false>> {
+    static E: OnceLock<Arc<horizon_client::join_seq::JoinList<Box<super::super::FallingBlock>, false>>> =
         OnceLock::new();
     Arc::clone(E.get_or_init(|| Arc::new(Default::default())))
 }

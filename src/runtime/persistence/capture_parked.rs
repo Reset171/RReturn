@@ -68,9 +68,7 @@ fn capture_parked_snapshot_cow(
         None
     };
     let raids_mem = Some(p.raiding.raids.clone());
-    let mut raid_runtime = capture_raiding_runtime(&p.raiding, dim);
-    raid_runtime.omen_position = game.raiding.omen_position;
-    raid_runtime.omen_loaded = game.raiding.omen_loaded;
+    let raid_runtime = capture_raiding_runtime(&p.raiding, dim);
     let (chunks_arc, chunks_touch_cursor, chunks_reused) = cow_capture_chunks(dim, &p.world.chunks);
     let t_be_0 = std::time::Instant::now();
     let mut be_attachments = Vec::new();

@@ -345,9 +345,7 @@ pub fn capture_cow_parked_direct(
         prev.raids_mem = Some(Arc::clone(&arc));
         Some(arc)
     };
-    let mut cur_raid_runtime = capture_raiding_runtime(&parked.raiding, dim);
-    cur_raid_runtime.omen_position = game.raiding.omen_position;
-    cur_raid_runtime.omen_loaded = game.raiding.omen_loaded;
+    let cur_raid_runtime = capture_raiding_runtime(&parked.raiding, dim);
     let raid_runtime = if !force_full
         && let Some(prev_rt) = prev.raid_runtime.as_ref()
         && **prev_rt == cur_raid_runtime

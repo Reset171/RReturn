@@ -307,7 +307,7 @@ pub fn cow_level_to_disk(
             j.iter().map(tnt_to_disk_server).collect()
         }),
         falling_nbt: cow_field_if_changed(prev.map(|p| &p.falling), &l.falling, |j| {
-            j.iter().map(falling_to_disk_server).collect()
+            j.iter().map(|f| falling_to_disk_server(f)).collect()
         }),
         paintings_nbt: cow_field_if_changed(prev.map(|p| &p.paintings), &l.paintings, |j| {
             j.iter()
@@ -478,8 +478,6 @@ pub fn cow_level_to_disk(
             |rr| DiskRaidRuntime {
                 present: rr.present,
                 loaded: rr.loaded,
-                omen_loaded: rr.omen_loaded,
-                omen_position: rr.omen_position,
                 unseeded: rr
                     .unseeded
                     .as_ref()

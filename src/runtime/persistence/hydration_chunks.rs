@@ -186,8 +186,6 @@ pub fn hydrate_chunks_from_disk(
             disk_raid_runtime = RaidRuntimeSnapshot {
                 present: true,
                 loaded: lm.raid_runtime.loaded,
-                omen_position: lm.raid_runtime.omen_position,
-                omen_loaded: lm.raid_runtime.omen_loaded,
                 unseeded: lm
                     .raid_runtime
                     .unseeded

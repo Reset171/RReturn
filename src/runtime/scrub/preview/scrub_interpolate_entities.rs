@@ -304,7 +304,7 @@ pub fn apply_interpolated_mobile_entities(
                 f.previous = f.position;
                 f.velocity = Vec3::ZERO;
                 f.age = pose.extra_i32;
-                game.falling.push(f);
+                game.falling.push(Box::new(f));
             }
         }
     });

@@ -17,8 +17,6 @@ pub struct VillageSiegeSnapshot {
 pub struct RaidRuntimeSnapshot {
     pub present: bool,
     pub loaded: bool,
-    pub omen_position: Option<[i32; 3]>,
-    pub omen_loaded: bool,
     pub unseeded: Option<Vec<(i32, usize)>>,
     pub bar_hurts: Vec<(i32, u64)>,
     pub homes: Vec<(i32, i64, std::sync::Arc<Vec<[i32; 3]>>)>,
@@ -40,8 +38,6 @@ pub(in crate::game) fn capture_raiding_runtime(
     RaidRuntimeSnapshot {
         present: true,
         loaded: raiding.loaded == Some(dim),
-        omen_position: raiding.omen_position,
-        omen_loaded: raiding.omen_loaded,
         unseeded: raiding.unseeded.clone(),
         bar_hurts,
         homes,
@@ -69,8 +65,6 @@ impl RaidsExt for Game<'_> {
 
     fn rreturn_restore_raid_runtime(&mut self, dim: Dim, meta: &RaidRuntimeSnapshot) {
         self.raiding.loaded = meta.loaded.then_some(dim);
-        self.raiding.omen_position = meta.omen_position;
-        self.raiding.omen_loaded = meta.omen_loaded;
         self.raiding.unseeded = meta.unseeded.clone();
         self.raiding.bar_hurts = meta.bar_hurts.iter().copied().collect();
         self.raiding.homes = meta
@@ -83,8 +77,6 @@ impl RaidsExt for Game<'_> {
     fn rreturn_clear_raid_runtime(&mut self) {
         self.raiding.raids = Default::default();
         self.raiding.loaded = None;
-        self.raiding.omen_position = None;
-        self.raiding.omen_loaded = false;
         self.raiding.unseeded = None;
         self.raiding.bar_hurts.clear();
         self.raiding.homes.clear();
@@ -96,8 +88,6 @@ impl RaidsExt for Game<'_> {
     }
 
     fn rreturn_restore_raid_runtime_after_disk_load(&mut self, meta: &RaidRuntimeSnapshot) {
-        self.raiding.omen_position = meta.omen_position;
-        self.raiding.omen_loaded = meta.omen_loaded;
         if meta.unseeded.is_some() {
             self.raiding.unseeded = meta.unseeded.clone();
         }

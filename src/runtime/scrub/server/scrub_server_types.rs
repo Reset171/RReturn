@@ -269,7 +269,7 @@ pub struct CowLevelRecord {
     pub boats: Arc<horizon_client::join_seq::JoinList<horizon_gameplay::boats::Boat, false>>,
     pub carts: Arc<horizon_client::join_seq::JoinList<horizon_gameplay::minecarts::Minecart, false>>,
     pub tnts: Arc<horizon_client::join_seq::JoinList<horizon_gameplay::tnt::PrimedTnt>>,
-    pub falling: Arc<horizon_client::join_seq::JoinList<super::super::FallingBlock, false>>,
+    pub falling: Arc<horizon_client::join_seq::JoinList<Box<super::super::FallingBlock>, false>>,
     pub paintings: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Painting>>,
     pub item_frames: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>>,
     pub armor_stands: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>>,
@@ -529,7 +529,7 @@ pub struct CowLevelPrev {
     pub carts:
         Option<Arc<horizon_client::join_seq::JoinList<horizon_gameplay::minecarts::Minecart, false>>>,
     pub falling_stamp: Option<horizon_client::join_seq::ListStamp>,
-    pub falling: Option<Arc<horizon_client::join_seq::JoinList<super::super::FallingBlock, false>>>,
+    pub falling: Option<Arc<horizon_client::join_seq::JoinList<Box<super::super::FallingBlock>, false>>>,
     pub paintings_stamp: Option<horizon_client::join_seq::ListStamp>,
     pub paintings: Option<Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Painting>>>,
     pub frames_stamp: Option<horizon_client::join_seq::ListStamp>,

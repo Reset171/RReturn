@@ -655,7 +655,7 @@ impl PreviewEntityPool {
         }
         for f in game.falling.iter() {
             self.entity_last_tick.insert((3, f.id), now_tick);
-            self.falling.entry(f.id).or_insert_with(|| f.clone());
+            self.falling.entry(f.id).or_insert_with(|| (**f).clone());
         }
         for b in game.boats.iter() {
             self.entity_last_tick.insert((4, b.id), now_tick);

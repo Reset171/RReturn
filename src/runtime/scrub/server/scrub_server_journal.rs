@@ -78,7 +78,7 @@ pub fn capture_chunk_entities_active(game: &Game<'_>, cx: i32, cz: i32) -> Unloa
     for f in game.falling.iter() {
         if in_chunk(f.position, cx, cz) {
             ids.insert(f.id);
-            out.falling.push(f.clone());
+            out.falling.push((**f).clone());
         }
     }
     for p in game.paintings.iter() {
@@ -251,7 +251,7 @@ pub fn capture_chunk_entities_parked(
     for f in p.falling.iter() {
         if in_chunk(f.position, cx, cz) {
             ids.insert(f.id);
-            out.falling.push(f.clone());
+            out.falling.push((**f).clone());
         }
     }
     for pa in p.paintings.iter() {

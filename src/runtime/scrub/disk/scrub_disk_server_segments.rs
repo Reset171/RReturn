@@ -53,19 +53,32 @@ pub fn server_seg_to_disk(
     known_seed: Option<&HashMap<Dim, HashSet<u32>>>,
     base_chunks_seed: Option<&HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>>>,
 ) -> DiskServerSegPayload {
+    let decoded_hdr_opt = seg.sealed_header.is_some().then(|| decode_segment_header(seg));
     let mut chunk_caches: HashMap<Dim, HashMap<(i32, i32), Arc<Chunk>>> = HashMap::new();
     let mut sec_pool = DiskSectionPoolEncoder::default();
     let facts = game.res.facts();
     let reg = Some(game.pack.assets.registry);
-    let mut header_chunks = Vec::with_capacity(seg.header_chunks.len());
-    for (&dim, map) in &seg.header_chunks {
-        let cache = chunk_caches.entry(dim).or_default();
-        let mut entries = Vec::with_capacity(map.len());
-        for (&pos, ch) in map.iter() {
-            cache.insert(pos, Arc::clone(ch));
-            entries.push((pos, pooled_chunk_to_disk(ch, &mut sec_pool)));
+    let mut header_chunks = Vec::new();
+    if let Some(ref dh) = decoded_hdr_opt {
+        for (&dim, map) in &dh.chunks {
+            let cache = chunk_caches.entry(dim).or_default();
+            let mut entries = Vec::with_capacity(map.len());
+            for (&pos, ch) in map.iter() {
+                cache.insert(pos, Arc::clone(ch));
+                entries.push((pos, pooled_chunk_to_disk(ch, &mut sec_pool)));
+            }
+            header_chunks.push((dim.id().to_owned(), entries));
         }
-        header_chunks.push((dim.id().to_owned(), entries));
+    } else {
+        for (&dim, map) in &seg.header_chunks {
+            let cache = chunk_caches.entry(dim).or_default();
+            let mut entries = Vec::with_capacity(map.len());
+            for (&pos, ch) in map.iter() {
+                cache.insert(pos, Arc::clone(ch));
+                entries.push((pos, pooled_chunk_to_disk(ch, &mut sec_pool)));
+            }
+            header_chunks.push((dim.id().to_owned(), entries));
+        }
     }
     if let Some(seed_chunks) = base_chunks_seed {
         for (&dim, map) in seed_chunks {
@@ -77,30 +90,48 @@ pub fn server_seg_to_disk(
     }
     let mut header_chunk_block_ticks = Vec::new();
     let mut header_chunk_fluid_ticks = Vec::new();
-    for (&dim, map) in &seg.header_chunk_ticks {
-        let mut b_entries = Vec::new();
-        let mut f_entries = Vec::new();
-        for (&(cx, cz), pair) in map.iter() {
-            if let Some(bt) = encode_chunk_ticks_entry(cx, cz, &pair.0, seg.start_tick) {
-                b_entries.push(bt);
+    if let Some(ref dh) = decoded_hdr_opt {
+        for (&dim, map) in &dh.chunk_ticks {
+            let mut b_entries = Vec::new();
+            let mut f_entries = Vec::new();
+            for (&(cx, cz), pair) in map.iter() {
+                if let Some(bt) = encode_chunk_ticks_entry(cx, cz, &pair.0, seg.start_tick) {
+                    b_entries.push(bt);
+                }
+                if let Some(ft) = encode_chunk_ticks_entry(cx, cz, &pair.1, seg.start_tick) {
+                    f_entries.push(ft);
+                }
             }
-            if let Some(ft) = encode_chunk_ticks_entry(cx, cz, &pair.1, seg.start_tick) {
-                f_entries.push(ft);
-            }
+            header_chunk_block_ticks.push((dim.id().to_owned(), b_entries));
+            header_chunk_fluid_ticks.push((dim.id().to_owned(), f_entries));
         }
-        header_chunk_block_ticks.push((dim.id().to_owned(), b_entries));
-        header_chunk_fluid_ticks.push((dim.id().to_owned(), f_entries));
+    } else {
+        for (&dim, map) in &seg.header_chunk_ticks {
+            let mut b_entries = Vec::new();
+            let mut f_entries = Vec::new();
+            for (&(cx, cz), pair) in map.iter() {
+                if let Some(bt) = encode_chunk_ticks_entry(cx, cz, &pair.0, seg.start_tick) {
+                    b_entries.push(bt);
+                }
+                if let Some(ft) = encode_chunk_ticks_entry(cx, cz, &pair.1, seg.start_tick) {
+                    f_entries.push(ft);
+                }
+            }
+            header_chunk_block_ticks.push((dim.id().to_owned(), b_entries));
+            header_chunk_fluid_ticks.push((dim.id().to_owned(), f_entries));
+        }
     }
-    let mut header_block_entities = Vec::with_capacity(seg.header_block_entities.len());
-    for (&dim, map) in &seg.header_block_entities {
-        let cache = chunk_caches.entry(dim).or_default();
+    let mut header_block_entities = Vec::new();
+    let encode_be_map = |dim: Dim,
+                         map: &HashMap<(i32, i32, i32), Arc<BlockEntity>>,
+                         cache: &HashMap<(i32, i32), Arc<Chunk>>|
+     -> Vec<([i32; 3], String, Vec<u8>)> {
         let live_chunks = if game.dim == dim {
             Some(&game.world.chunks)
         } else {
             game.levels.parked.get(&dim).map(|p| &p.world.chunks)
         };
-        let list = map
-            .iter()
+        map.iter()
             .map(|(&pos, be)| {
                 let bn = if pos.1 == horizon_gameplay::minecarts::CART_KEY_Y {
                     "minecraft:chest".to_owned()
@@ -109,13 +140,29 @@ pub fn server_seg_to_disk(
                     cache
                         .get(&key)
                         .or_else(|| live_chunks.and_then(|m| m.get(&key)))
-                        .map(|c| facts.get(c.block(pos.0 & 15, pos.1, pos.2 & 15)).name.as_ref().to_owned())
+                        .map(|c| {
+                            facts
+                                .get(c.block(pos.0 & 15, pos.1, pos.2 & 15))
+                                .name
+                                .as_ref()
+                                .to_owned()
+                        })
                         .unwrap_or_else(|| "minecraft:stone".to_owned())
                 };
                 encode_be_for_disk(pos, be, &bn)
             })
-            .collect();
-        header_block_entities.push((dim.id().to_owned(), list));
+            .collect()
+    };
+    if let Some(ref dh) = decoded_hdr_opt {
+        for (&dim, map) in &dh.block_entities {
+            let cache = chunk_caches.entry(dim).or_default();
+            header_block_entities.push((dim.id().to_owned(), encode_be_map(dim, map, cache)));
+        }
+    } else {
+        for (&dim, map) in &seg.header_block_entities {
+            let cache = chunk_caches.entry(dim).or_default();
+            header_block_entities.push((dim.id().to_owned(), encode_be_map(dim, map, cache)));
+        }
     }
     let sealed_full_payload = seg
         .sealed_full_mobs
@@ -156,26 +203,55 @@ pub fn server_seg_to_disk(
             }
         }
     }
-    let header_persist_raw = seg
-        .header_persist_raw
-        .iter()
-        .map(|(&dim, map)| {
-            (
-                dim.id().to_owned(),
-                map.iter().map(|(&id, t)| (id, pack_tag_bytes(t))).collect(),
-            )
-        })
-        .collect();
-    let header_persist_uuids = seg
-        .header_persist_uuids
-        .iter()
-        .map(|(&dim, map)| (dim.id().to_owned(), map.iter().map(|(&id, &u)| (id, u)).collect()))
-        .collect();
-    let header_inhabited = seg
-        .header_inhabited
-        .iter()
-        .map(|(&dim, map)| (dim.id().to_owned(), map.iter().map(|(&k, &v)| (k, v)).collect()))
-        .collect();
+    let header_persist_raw: Vec<(String, Vec<(u32, Vec<u8>)>)> = if let Some(ref dh) =
+        decoded_hdr_opt
+    {
+        dh.persist_raw
+            .iter()
+            .map(|(&dim, map)| {
+                (
+                    dim.id().to_owned(),
+                    map.iter().map(|(&id, t)| (id, pack_tag_bytes(t))).collect(),
+                )
+            })
+            .collect()
+    } else {
+        seg.header_persist_raw
+            .iter()
+            .map(|(&dim, map)| {
+                (
+                    dim.id().to_owned(),
+                    map.iter().map(|(&id, t)| (id, pack_tag_bytes(t))).collect(),
+                )
+            })
+            .collect()
+    };
+    let header_persist_uuids: Vec<(String, Vec<(u32, [i32; 4])>)> = if let Some(ref dh) =
+        decoded_hdr_opt
+    {
+        dh.persist_uuids
+            .iter()
+            .map(|(&dim, map)| (dim.id().to_owned(), map.iter().map(|(&id, &u)| (id, u)).collect()))
+            .collect()
+    } else {
+        seg.header_persist_uuids
+            .iter()
+            .map(|(&dim, map)| (dim.id().to_owned(), map.iter().map(|(&id, &u)| (id, u)).collect()))
+            .collect()
+    };
+    let header_inhabited: Vec<(String, Vec<((i32, i32), i64)>)> = if let Some(ref dh) =
+        decoded_hdr_opt
+    {
+        dh.inhabited
+            .iter()
+            .map(|(&dim, map)| (dim.id().to_owned(), map.iter().map(|(&k, &v)| (k, v)).collect()))
+            .collect()
+    } else {
+        seg.header_inhabited
+            .iter()
+            .map(|(&dim, map)| (dim.id().to_owned(), map.iter().map(|(&k, &v)| (k, v)).collect()))
+            .collect()
+    };
     let (dim_table, sealed_mob_patches_blob, omitted_by_tick) =
         if let Some(blob) = &seg.sealed_mob_patches {
             (
@@ -454,6 +530,7 @@ pub fn disk_to_server_seg(
             }),
         sealed_full_mobs: None,
         sealed_world_deltas: None,
+        sealed_header: None,
         sealed_world_counts: [0; 5],
         dim_table: d.dim_table.iter().map(|s| Dim::from_id(s)).collect(),
         header_chunks,

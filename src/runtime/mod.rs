@@ -154,6 +154,10 @@ pub mod scrub_server_parked;
 pub mod scrub_server;
 #[path = "scrub/server/scrub_server_replay.rs"]
 pub mod scrub_server_replay;
+#[path = "scrub/server/scrub_server_seal_items.rs"]
+pub mod scrub_server_seal_items;
+#[path = "scrub/server/scrub_server_seal_header.rs"]
+pub mod scrub_server_seal_header;
 #[path = "scrub/server/scrub_server_seal.rs"]
 pub mod scrub_server_seal;
 #[path = "scrub/server/scrub_server_runtime.rs"]

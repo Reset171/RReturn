@@ -82,6 +82,8 @@ const RUNTIME_FILES: &[&str] = &[
     "scrub/server/scrub_server_parked.rs",
     "scrub/server/scrub_server.rs",
     "scrub/server/scrub_server_replay.rs",
+    "scrub/server/scrub_server_seal_items.rs",
+    "scrub/server/scrub_server_seal_header.rs",
     "scrub/server/scrub_server_seal.rs",
     "scrub/server/scrub_server_runtime.rs",
     "scrub/preview/scrub_spline.rs",

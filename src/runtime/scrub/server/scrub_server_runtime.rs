@@ -611,6 +611,8 @@ pub fn compute_server_journal_mem_summary(
     let mut full_mobs_raw = 0usize;
     let mut world_deltas_ram = 0usize;
     let mut world_deltas_raw = 0usize;
+    let mut hdr_zlib_ram = 0usize;
+    let mut hdr_zlib_raw = 0usize;
     let mut w_cnt = [0u64; 5];
 
     let mut uniq_chunks: HashSet<usize> = HashSet::new();
@@ -619,6 +621,7 @@ pub fn compute_server_journal_mem_summary(
     let mut uniq_rare: HashSet<usize> = HashSet::new();
     let mut uniq_globals: HashSet<usize> = HashSet::new();
     let mut uniq_guests: HashSet<usize> = HashSet::new();
+    let mut uniq_guest_rare: HashSet<usize> = HashSet::new();
     let mut uniq_ordered: HashSet<usize> = HashSet::new();
     let mut be_counts: HashMap<&'static str, usize> = HashMap::new();
 
@@ -651,6 +654,10 @@ pub fn compute_server_journal_mem_summary(
             world_deltas_ram += blob.ram_bytes();
             world_deltas_raw += blob.raw_bytes();
         }
+        if let Some(blob) = &seg.sealed_header {
+            hdr_zlib_ram += blob.ram_bytes();
+            hdr_zlib_raw += blob.raw_bytes();
+        }
         for map in seg.header_chunks.values() {
             for c in map.values() {
                 if uniq_chunks.insert(Arc::as_ptr(c) as usize) {
@@ -663,6 +670,9 @@ pub fn compute_server_journal_mem_summary(
         for rec in &seg.ticks {
             uniq_globals.insert(Arc::as_ptr(&rec.globals) as usize);
             uniq_guests.insert(Arc::as_ptr(&rec.guests) as *const () as usize);
+            for g in rec.guests.iter() {
+                uniq_guest_rare.insert(Arc::as_ptr(&g.rare) as usize);
+            }
             uniq_ordered.insert(Arc::as_ptr(&rec.ordered_state) as usize);
             for (_, lrec) in rec.levels.iter() {
                 uniq_rare.insert(Arc::as_ptr(&lrec.rare) as usize);
@@ -718,8 +728,8 @@ pub fn compute_server_journal_mem_summary(
         .map_or_else(|| "none".to_owned(), |(k, n)| format!("{k}({n})"));
     let unl_hist: usize = unloaded.history.values().map(|v| v.len()).sum();
     format!(
-        "├── Journal Buckets: segs={} (kf={}) ticks={} deltas_some={} uniq(rare={}, glob={}, guest={}, ord={})\n\
-         ├── World Deltas: chunk_ch={} uniq(chunks={}, secs={}, dead_kf_secs={}) be_ch={} [top={}] tick_ch={} inh_ch={}\n\
+        "├── Journal Buckets: segs={} (kf={}) ticks={} deltas_some={} uniq(rare={}, glob={}, guest={}, grare={}, ord={})\n\
+         ├── World Deltas: chunk_ch={} uniq(chunks={}, secs={}, dead_kf_secs={}) hdr_zlib={:.2}MB (raw={:.2}MB) be_ch={} [top={}] tick_ch={} inh_ch={}\n\
          ├── Sealed World: zlib={:.2}MB (raw={:.2}MB) cnt(ch_full={}, ch_patch={}, be={}, tick={}, ent={}) unl(base={}, hist={}, extra_secs={}, mobs={}, bes={})\n\
          └── Entity Buckets: hdr_mobs={} spawn_mobs={} full_mobs_zlib={:.2}MB (raw={:.2}MB) drop_ch={} cart_ch={} raw_ch={} uuid_ch={}\n",
         segments.len(),
@@ -729,11 +739,14 @@ pub fn compute_server_journal_mem_summary(
         uniq_rare.len(),
         uniq_globals.len(),
         uniq_guests.len(),
+        uniq_guest_rare.len(),
         uniq_ordered.len(),
         chunk_ch,
         uniq_chunks.len(),
         uniq_sections.len(),
         dead_kf_secs,
+        hdr_zlib_ram as f64 / 1_048_576.0,
+        hdr_zlib_raw as f64 / 1_048_576.0,
         be_ch,
         top_be,
         tick_ch,

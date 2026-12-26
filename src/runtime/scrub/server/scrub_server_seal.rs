@@ -75,7 +75,7 @@ pub struct SealedWorldDeltasPayload {
     pub be_deltas: Vec<(u16, u16, [i32; 3], Option<(String, Vec<u8>)>)>,
     pub chunk_tick_deltas:
         Vec<(u16, u16, (i32, i32), Option<(Vec<DiskChunkTicksEntry>, Vec<DiskChunkTicksEntry>)>)>,
-    pub dropped_deltas: Vec<(u16, u16, u32, Option<(Vec<u8>, DiskItemRtEntry, i64, bool)>)>,
+    pub dropped_v2: Vec<u8>,
     pub carts_deltas: Vec<(u16, u16, u32, Option<(DiskCartServer, i64, bool)>)>,
 }
 
@@ -324,8 +324,7 @@ pub fn seal_segment_world_deltas(
         (i32, i32),
         Option<(Vec<DiskChunkTicksEntry>, Vec<DiskChunkTicksEntry>)>,
     )> = Vec::new();
-    let mut dropped_deltas: Vec<(u16, u16, u32, Option<(Vec<u8>, DiskItemRtEntry, i64, bool)>)> =
-        Vec::new();
+    let mut dropped_raw: Vec<(u16, u16, u32, Option<(Arc<ItemEntity>, i64, bool)>)> = Vec::new();
     let mut carts_deltas: Vec<(u16, u16, u32, Option<(DiskCartServer, i64, bool)>)> = Vec::new();
 
     let mut ch_full = 0u32;
@@ -441,11 +440,7 @@ pub fn seal_segment_world_deltas(
             if !d.dropped_changes.is_empty() {
                 let dr_box = std::mem::take(&mut d.dropped_changes);
                 for (id, opt_it) in dr_box.into_vec() {
-                    let enc = opt_it.map(|(it, bgt, ticking)| {
-                        let (_, nbt, rt) = item_entity_to_disk_server(&it);
-                        (nbt, rt, bgt, ticking)
-                    });
-                    dropped_deltas.push((t_idx as u16, d_idx, id, enc));
+                    dropped_raw.push((t_idx as u16, d_idx, id, opt_it));
                 }
             }
             if !d.carts_changes.is_empty() {
@@ -466,12 +461,12 @@ pub fn seal_segment_world_deltas(
         ch_patch,
         be_deltas.len() as u32,
         chunk_tick_deltas.len() as u32,
-        (dropped_deltas.len() + carts_deltas.len()) as u32,
+        (dropped_raw.len() + carts_deltas.len()) as u32,
     ];
     if chunk_deltas.is_empty()
         && be_deltas.is_empty()
         && chunk_tick_deltas.is_empty()
-        && dropped_deltas.is_empty()
+        && dropped_raw.is_empty()
         && carts_deltas.is_empty()
     {
         seg.sealed_world_deltas = Some(RrtlBlob::RamZlib {
@@ -481,17 +476,17 @@ pub fn seal_segment_world_deltas(
         return;
     }
 
-    // Group identical entity/BE streams together inside Zlib's 32 KB LZ77 window.
+    // Group identical BE/cart streams together inside Zlib's 32 KB LZ77 window.
     be_deltas.sort_unstable_by_key(|e| (e.1, e.2, e.0));
-    dropped_deltas.sort_unstable_by_key(|e| (e.1, e.2, e.0));
     carts_deltas.sort_unstable_by_key(|e| (e.1, e.2, e.0));
+    let dropped_v2 = encode_sealed_items_v2(&dropped_raw);
 
     let payload = SealedWorldDeltasPayload {
         section_pool: sec_pool.pool,
         chunk_deltas,
         be_deltas,
         chunk_tick_deltas,
-        dropped_deltas,
+        dropped_v2,
         carts_deltas,
     };
     if let Ok(raw) = rrbin_encode(&payload) {
@@ -569,14 +564,11 @@ pub fn prepare_decoded_world_deltas(
     }
     let mut dropped: HashMap<(usize, Dim), Vec<(u32, Option<(Arc<ItemEntity>, i64, bool)>)>> =
         HashMap::new();
-    for (ti, di, id, enc) in payload.dropped_deltas {
+    for (ti, di, id, val) in decode_sealed_items_v2(&payload.dropped_v2) {
         let t = ti as usize;
         if t <= end_ti
             && let Some(&dim) = seg.dim_table.get(di as usize)
         {
-            let val = enc.and_then(|(nbt, rt, bgt, ticking)| {
-                disk_server_to_item_entity(id, &nbt, &rt).map(|it| (Arc::new(it), bgt, ticking))
-            });
             dropped.entry((t, dim)).or_default().push((id, val));
         }
     }
@@ -637,12 +629,7 @@ pub fn reconstruct_chunks_before_seg(
     }
     let mut out: HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>> = segments
         .get(kf_idx)
-        .map(|kf| {
-            kf.header_chunks
-                .iter()
-                .map(|(&d, m)| (d, (**m).clone()))
-                .collect()
-        })
+        .map(decode_segment_header_chunks)
         .unwrap_or_default();
     for s in segments.iter().skip(kf_idx).take(seg_idx.saturating_sub(kf_idx)) {
         let mut wd = prepare_decoded_world_deltas(s, s.ticks.len().saturating_sub(1));

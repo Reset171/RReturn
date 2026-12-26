@@ -720,3 +720,141 @@ pub fn guest_play_eq_ignoring_attack_ticks(
         && a.use_start_item == b.use_start_item
 }
 
+#[inline]
+fn world_clock_meta_eq(
+    a: &super::super::chat::WorldClock,
+    b: &super::super::chat::WorldClock,
+) -> bool {
+    a.partial.to_bits() == b.partial.to_bits()
+        && a.rate.to_bits() == b.rate.to_bits()
+        && a.paused == b.paused
+}
+
+pub fn command_clocks_match_with_ticking(
+    base: &BTreeMap<String, (i64, super::super::chat::WorldClock)>,
+    live: &BTreeMap<String, (i64, super::super::chat::WorldClock)>,
+    ticking: &[String],
+) -> Option<i64> {
+    if base.len() != live.len() || ticking.is_empty() {
+        return None;
+    }
+    let k0 = &ticking[0];
+    let (bt0, _) = base.get(k0)?;
+    let (lt0, _) = live.get(k0)?;
+    let delta = lt0.checked_sub(*bt0)?;
+    if delta < 0 {
+        return None;
+    }
+    for (k, (bt, bc)) in base {
+        let (lt, lc) = live.get(k)?;
+        if !world_clock_meta_eq(bc, lc) {
+            return None;
+        }
+        let want = if ticking.iter().any(|tk| tk == k) {
+            bt.wrapping_add(delta)
+        } else {
+            *bt
+        };
+        if *lt != want {
+            return None;
+        }
+    }
+    Some(delta)
+}
+
+pub fn detect_command_clocks_ticking(
+    base: &BTreeMap<String, (i64, super::super::chat::WorldClock)>,
+    prev_delta: i64,
+    prev_ticking: &[String],
+    live: &BTreeMap<String, (i64, super::super::chat::WorldClock)>,
+) -> Option<(Vec<String>, i64)> {
+    if base.len() != live.len() || prev_delta != 0 {
+        return None;
+    }
+    let mut keys = Vec::new();
+    let mut common_step: Option<i64> = None;
+    for (k, (bt, bc)) in base {
+        let (lt, lc) = live.get(k)?;
+        if !world_clock_meta_eq(bc, lc) {
+            return None;
+        }
+        let prev_t = if prev_delta != 0 && prev_ticking.iter().any(|tk| tk == k) {
+            bt.wrapping_add(prev_delta)
+        } else {
+            *bt
+        };
+        let diff = lt.checked_sub(prev_t)?;
+        if diff != 0 {
+            if diff < 0 {
+                return None;
+            }
+            match common_step {
+                None => common_step = Some(diff),
+                Some(s) if s != diff => return None,
+                _ => {}
+            }
+            keys.push(k.clone());
+        }
+    }
+    let step = common_step?;
+    Some((keys, step))
+}
+
+pub fn cow_capture_command_clocks(
+    live: &BTreeMap<String, (i64, super::super::chat::WorldClock)>,
+    prev: &mut CowGlobalPrev,
+) -> (
+    Arc<BTreeMap<String, (i64, super::super::chat::WorldClock)>>,
+    Arc<Vec<String>>,
+    i64,
+) {
+    if live.is_empty() {
+        prev.command_clocks = None;
+        prev.command_clocks_ticking = None;
+        prev.command_clocks_last_delta = 0;
+        return (empty_command_clocks(), empty_command_clocks_ticking(), 0);
+    }
+    if let Some(p) = &prev.command_clocks {
+        let exact = p.len() == live.len()
+            && p.iter()
+                .zip(live.iter())
+                .all(|((ka, (ta, ca)), (kb, (tb, cb)))| {
+                    ka == kb && ta == tb && world_clock_meta_eq(ca, cb)
+                });
+        if exact {
+            prev.command_clocks_last_delta = 0;
+            return (
+                Arc::clone(p),
+                prev.command_clocks_ticking
+                    .as_ref()
+                    .map_or_else(empty_command_clocks_ticking, Arc::clone),
+                0,
+            );
+        }
+        if let Some(pt) = &prev.command_clocks_ticking
+            && let Some(delta) = command_clocks_match_with_ticking(p, live, pt)
+        {
+            prev.command_clocks_last_delta = delta;
+            return (Arc::clone(p), Arc::clone(pt), delta);
+        }
+        if let Some((keys, delta)) = detect_command_clocks_ticking(
+            p,
+            prev.command_clocks_last_delta,
+            prev.command_clocks_ticking
+                .as_deref()
+                .map_or(&[], Vec::as_slice),
+            live,
+        ) {
+            let t_arc = Arc::new(keys);
+            prev.command_clocks_ticking = Some(Arc::clone(&t_arc));
+            prev.command_clocks_last_delta = delta;
+            return (Arc::clone(p), t_arc, delta);
+        }
+    }
+    let arc = Arc::new(live.clone());
+    prev.command_clocks = Some(Arc::clone(&arc));
+    prev.command_clocks_ticking = None;
+    prev.command_clocks_last_delta = 0;
+    (arc, empty_command_clocks_ticking(), 0)
+}
+

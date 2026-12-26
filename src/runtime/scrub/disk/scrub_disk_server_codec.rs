@@ -454,10 +454,10 @@ pub fn server_tick_to_disk(
         time_rate: g.time_rate,
         time_partial: g.time_partial,
         time_paused: g.time_paused,
-        command_clocks: g
-            .command_clocks
-            .iter()
-            .map(|(k, (ticks, c))| (k.clone(), *ticks, c.partial, c.rate, c.paused))
+        command_clocks: t
+            .materialize_command_clocks()
+            .into_iter()
+            .map(|(k, (ticks, c))| (k, ticks, c.partial, c.rate, c.paused))
             .collect(),
         world_spawn: g.world_spawn,
         world_spawn_angle: g.world_spawn_angle,

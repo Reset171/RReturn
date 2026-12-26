@@ -146,6 +146,7 @@ pub fn disk_to_server_tick(
                 })
                 .collect(),
         ),
+        command_clocks_ticking: empty_command_clocks_ticking(),
         world_spawn: d.world_spawn,
         world_spawn_angle: d.world_spawn_angle,
         tnt_seq: Arc::new(d.tnt_seq.clone()),
@@ -319,6 +320,7 @@ pub fn disk_to_server_tick(
         patrol_next_tick: d.patrol_next_tick,
         trader_tick_delay: d.trader_tick_delay,
         trader_dirty: d.trader_dirty,
+        command_clocks_delta: 0,
         globals,
         guests: Arc::from(
             d.guests

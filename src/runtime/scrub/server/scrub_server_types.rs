@@ -34,6 +34,7 @@ pub const SERVER_SEGMENT_TICKS: usize = RRTL_SEGMENT_TICKS;
 pub const HOT_MOB_SEGMENTS: usize = 1;
 pub const HOT_FULL_MOB_SEGMENTS: usize = 4;
 pub const HEADER_KEYFRAME_STRIDE: usize = 24;
+pub const HEADER_KEYFRAME_STRIDE_RAM: usize = 48;
 
 #[derive(Clone)]
 pub struct CowGuestRare {
@@ -540,6 +541,7 @@ pub struct ServerTickGlobals {
     pub time_partial: f32,
     pub time_paused: bool,
     pub command_clocks: Arc<BTreeMap<String, (i64, super::super::chat::WorldClock)>>,
+    pub command_clocks_ticking: Arc<Vec<String>>,
     pub world_spawn: Option<[i32; 3]>,
     pub world_spawn_angle: [f32; 2],
     pub tnt_seq: Arc<Vec<(u64, [i32; 3], u32)>>,
@@ -584,9 +586,26 @@ pub struct ServerTickRecord {
     pub patrol_next_tick: i32,
     pub trader_tick_delay: i32,
     pub trader_dirty: bool,
+    pub command_clocks_delta: i64,
     pub globals: Arc<ServerTickGlobals>,
     pub guests: Arc<[CowGuestRecord]>,
     pub levels: TickLevels,
+}
+
+impl ServerTickRecord {
+    pub fn materialize_command_clocks(
+        &self,
+    ) -> BTreeMap<String, (i64, super::super::chat::WorldClock)> {
+        let mut out = (*self.globals.command_clocks).clone();
+        if self.command_clocks_delta != 0 && !self.globals.command_clocks_ticking.is_empty() {
+            for k in self.globals.command_clocks_ticking.iter() {
+                if let Some((ticks, _)) = out.get_mut(k) {
+                    *ticks = ticks.wrapping_add(self.command_clocks_delta);
+                }
+            }
+        }
+        out
+    }
 }
 
 pub struct ServerSegment {
@@ -599,6 +618,7 @@ pub struct ServerSegment {
     pub sealed_mob_patches: Option<RrtlBlob>,
     pub sealed_full_mobs: Option<RrtlBlob>,
     pub sealed_world_deltas: Option<RrtlBlob>,
+    pub sealed_header: Option<RrtlBlob>,
     pub sealed_world_counts: [u32; 5],
     pub dim_table: Vec<Dim>,
     pub header_chunks: HashMap<Dim, Arc<FxHashMap<(i32, i32), Arc<Chunk>>>>,
@@ -834,6 +854,8 @@ pub struct CowGlobalPrev {
     pub rules: Option<Arc<GameRules>>,
     pub ordered_state: Option<Arc<OrderedStateSnapshot>>,
     pub command_clocks: Option<Arc<BTreeMap<String, (i64, super::super::chat::WorldClock)>>>,
+    pub command_clocks_ticking: Option<Arc<Vec<String>>>,
+    pub command_clocks_last_delta: i64,
     pub fangs: Option<Arc<horizon_client::join_seq::ResidentList<super::super::fangs::Fangs>>>,
     pub ominous_spawners: Option<Arc<Vec<(u32, Tag)>>>,
     pub portals_entities: Option<Arc<HashMap<u32, horizon_client::nether_portal::PortalState>>>,

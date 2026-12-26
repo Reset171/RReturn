@@ -285,6 +285,7 @@ pub fn server_tick_globals_eq(a: &ServerTickGlobals, b: &ServerTickGlobals) -> b
         && a.time_partial.to_bits() == b.time_partial.to_bits()
         && a.time_paused == b.time_paused
         && Arc::ptr_eq(&a.command_clocks, &b.command_clocks)
+        && Arc::ptr_eq(&a.command_clocks_ticking, &b.command_clocks_ticking)
         && a.world_spawn == b.world_spawn
         && a.world_spawn_angle[0].to_bits() == b.world_spawn_angle[0].to_bits()
         && a.world_spawn_angle[1].to_bits() == b.world_spawn_angle[1].to_bits()
@@ -342,6 +343,11 @@ pub fn empty_world_attachments() -> Arc<Attachments> {
 
 pub fn empty_stats_ticking() -> Arc<Vec<(String, String)>> {
     static E: OnceLock<Arc<Vec<(String, String)>>> = OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
+}
+
+pub fn empty_command_clocks_ticking() -> Arc<Vec<String>> {
+    static E: OnceLock<Arc<Vec<String>>> = OnceLock::new();
     Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
 }
 

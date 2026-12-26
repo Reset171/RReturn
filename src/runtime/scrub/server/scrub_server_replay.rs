@@ -141,40 +141,13 @@ impl ServerScrubJournal {
             Err(i) => (i - 1).min(target_seg.ticks.len() - 1),
         };
 
-        let mut reconstructed_chunks: HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>> = kf_seg
-            .header_chunks
-            .iter()
-            .map(|(&d, m)| (d, (**m).clone()))
-            .collect();
-        let mut reconstructed_ticks: HashMap<
-            Dim,
-            HashMap<(i32, i32), Arc<(ChunkTicks, ChunkTicks)>>,
-        > = kf_seg
-            .header_chunk_ticks
-            .iter()
-            .map(|(&d, m)| (d, (**m).clone()))
-            .collect();
-        let mut reconstructed_bes: HashMap<Dim, HashMap<(i32, i32, i32), Arc<BlockEntity>>> =
-            kf_seg
-                .header_block_entities
-                .iter()
-                .map(|(&d, m)| (d, (**m).clone()))
-                .collect();
-        let mut reconstructed_raw: HashMap<Dim, HashMap<u32, Arc<Tag>>> = kf_seg
-            .header_persist_raw
-            .iter()
-            .map(|(&d, m)| (d, (**m).clone()))
-            .collect();
-        let mut reconstructed_uuids: HashMap<Dim, HashMap<u32, [i32; 4]>> = kf_seg
-            .header_persist_uuids
-            .iter()
-            .map(|(&d, m)| (d, (**m).clone()))
-            .collect();
-        let mut reconstructed_inhabited: HashMap<Dim, FxHashMap<(i32, i32), i64>> = kf_seg
-            .header_inhabited
-            .iter()
-            .map(|(&d, m)| (d, (**m).clone()))
-            .collect();
+        let decoded_hdr = decode_segment_header(kf_seg);
+        let mut reconstructed_chunks = decoded_hdr.chunks;
+        let mut reconstructed_ticks = decoded_hdr.chunk_ticks;
+        let mut reconstructed_bes = decoded_hdr.block_entities;
+        let mut reconstructed_raw = decoded_hdr.persist_raw;
+        let mut reconstructed_uuids = decoded_hdr.persist_uuids;
+        let mut reconstructed_inhabited = decoded_hdr.inhabited;
 
         let mut reconstructed_beehive_delta: HashMap<Dim, FxHashMap<(i32, i32, i32), i32>> =
             HashMap::new();
@@ -633,7 +606,7 @@ impl ServerScrubJournal {
             time_rate: g.time_rate,
             time_partial: g.time_partial,
             time_paused: g.time_paused,
-            command_clocks: (*g.command_clocks).clone(),
+            command_clocks: rec.materialize_command_clocks(),
             world_spawn: g.world_spawn,
             world_spawn_angle: g.world_spawn_angle,
             next_entity: rec.next_entity,

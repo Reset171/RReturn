@@ -211,6 +211,11 @@ impl ServerScrubJournal {
                 disk += blob.disk_bytes();
                 raw += blob.raw_bytes();
             }
+            if let Some(blob) = &seg.sealed_header {
+                ram += blob.ram_bytes();
+                disk += blob.disk_bytes();
+                raw += blob.raw_bytes();
+            }
         }
         if scrub_disk_is_open() && ram > MAX_RRTL_SERVER_RAM_BYTES {
             let keep_hot = self.segments.len().saturating_sub(HOT_MOB_SEGMENTS + 2);
@@ -274,6 +279,11 @@ impl ServerScrubJournal {
 
         let max_limit = scrub_max_history_ticks().min(self.max_ticks);
         let effective_seg_ticks = (max_limit / 2).clamp(100, SERVER_SEGMENT_TICKS);
+        let kf_stride_cap = if scrub_disk_is_open() {
+            HEADER_KEYFRAME_STRIDE
+        } else {
+            HEADER_KEYFRAME_STRIDE_RAM
+        };
         let effective_kf_stride = if scrub_disk_should_force_keyframe_per_seg()
             || max_limit <= 800
         {
@@ -281,7 +291,7 @@ impl ServerScrubJournal {
         } else {
             (max_limit / effective_seg_ticks)
                 .max(1)
-                .min(HEADER_KEYFRAME_STRIDE)
+                .min(kf_stride_cap)
         };
         let start_new_segment = self.force_new_keyframe_segment
             || self
@@ -628,22 +638,8 @@ impl ServerScrubJournal {
                     .collect(),
             )
         };
-        let command_clocks = if game.ui.command_clocks.is_empty() {
-            self.cow_prev.command_clocks = None;
-            empty_command_clocks()
-        } else if let Some(p) = &self.cow_prev.command_clocks
-            && p.len() == game.ui.command_clocks.len()
-            && p.iter().zip(game.ui.command_clocks.iter()).all(|((ka, (ta, ca)), (kb, (tb, cb)))| {
-                ka == kb && ta == tb && ca.partial.to_bits() == cb.partial.to_bits()
-                    && ca.rate.to_bits() == cb.rate.to_bits() && ca.paused == cb.paused
-            })
-        {
-            Arc::clone(p)
-        } else {
-            let arc = Arc::new(game.ui.command_clocks.clone());
-            self.cow_prev.command_clocks = Some(Arc::clone(&arc));
-            arc
-        };
+        let (command_clocks, command_clocks_ticking, command_clocks_delta) =
+            cow_capture_command_clocks(&game.ui.command_clocks, &mut self.cow_prev);
         let portals_entities = if game.portals.entities.is_empty() {
             self.cow_prev.portals_entities = None;
             empty_portals_entities()
@@ -745,6 +741,7 @@ impl ServerScrubJournal {
             time_partial: game.ui.clock.partial,
             time_paused: game.ui.clock.paused,
             command_clocks,
+            command_clocks_ticking,
             world_spawn: game.level.world_spawn,
             world_spawn_angle: game.level.world_spawn_angle,
             tnt_seq: capture_tnt_seq_snapshot(),
@@ -797,6 +794,7 @@ impl ServerScrubJournal {
             patrol_next_tick: game.rreturn_patrol_next_tick(),
             trader_tick_delay: current_trader_tick_delay(),
             trader_dirty: game.creatures.trader.to_save().is_some(),
+            command_clocks_delta,
             globals,
             guests: guests_cow,
             levels: TickLevels::from_vec(cow_levels),
@@ -824,6 +822,7 @@ impl ServerScrubJournal {
                 sealed_mob_patches: None,
                 sealed_full_mobs: None,
                 sealed_world_deltas: None,
+                sealed_header: None,
                 sealed_world_counts: [0; 5],
                 dim_table: Vec::new(),
                 header_chunks,
@@ -849,6 +848,7 @@ impl ServerScrubJournal {
                     let mut known_chunks = std::mem::take(&mut self.seal_world_chunks);
                     seal_segment_world_deltas(&mut self.segments[fidx], game, &mut known_chunks);
                     self.seal_world_chunks = known_chunks;
+                    seal_segment_header(&mut self.segments[fidx], game);
                 }
                 self.update_rrtl_stats_and_spill();
                 horizon_threads::release_free_memory();

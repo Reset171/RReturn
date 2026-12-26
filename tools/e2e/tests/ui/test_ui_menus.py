@@ -100,7 +100,7 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
             f"Expected colored block carried on cursor: {ui_cur}"
         )
 
-        h.raw_send("key f6 tap")
+        h.raw_send("key key.keyboard.f8 tap")
         h.wait(3)
 
         h.raw_send("key esc tap")
@@ -142,7 +142,7 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
             f"Chat pre-save mismatch: {ui_chat}"
         )
 
-        h.raw_send("key f6 tap")
+        h.raw_send("key key.keyboard.f8 tap")
         h.wait(3)
 
         h.raw_send("key esc tap")
@@ -178,7 +178,7 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.wait(2)
         assert _ui(h)["carried"] == "minecraft:diamond", f"Failed to pick diamond onto cursor: {_ui(h)}"
 
-        h.raw_send("key f6 tap")
+        h.raw_send("key key.keyboard.f8 tap")
         h.wait(3)
         h.raw_send("key esc tap")
         h.wait(2)

@@ -225,7 +225,7 @@ pub fn handle_screen_key_pressed_any(
     if repeat {
         return false;
     }
-    let (save_key, save_mods) = mod_key_binding(game, "save", "key.keyboard.f6");
+    let (save_key, save_mods) = mod_key_binding(game, "save", "key.keyboard.f8");
     let (load_key, load_mods) = mod_key_binding(game, "load", "key.keyboard.f7");
 
     if is_bound_key_match(key, cur_mods, &save_key, save_mods) {
@@ -432,9 +432,9 @@ pub fn handle_key(game: &mut Game<'_>, key: &str, action: mod_api::KeyAction) {
     if !pressed {
         return;
     }
-    let (save_key, save_mods) = mod_key_binding(game, "save", "key.keyboard.f6");
+    let (save_key, save_mods) = mod_key_binding(game, "save", "key.keyboard.f8");
     let (load_key, load_mods) = mod_key_binding(game, "load", "key.keyboard.f7");
-    let (settings_key, settings_mods) = mod_key_binding(game, "settings_menu", "key.keyboard.k");
+    let (settings_key, settings_mods) = mod_key_binding(game, "settings_menu", "key.keyboard.m");
 
     if is_bound_key_match(key, cur_mods, &settings_key, settings_mods) {
         if in_playing && !is_settings_ui_open(game) {

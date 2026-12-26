@@ -208,7 +208,7 @@ impl mod_api::Hooks for Mod {
                 .context(KeyConflictContext::InGame),
         );
         r.register_key_mapping(
-            KeyRegistration::new("save", "key.keyboard.f6")
+            KeyRegistration::new("save", "key.keyboard.f8")
                 .label("key.rreturn.save")
                 .category("key.category.rreturn")
                 .context(KeyConflictContext::InGame),
@@ -220,7 +220,7 @@ impl mod_api::Hooks for Mod {
                 .context(KeyConflictContext::InGame),
         );
         r.register_key_mapping(
-            KeyRegistration::new("settings_menu", "key.keyboard.k")
+            KeyRegistration::new("settings_menu", "key.keyboard.m")
                 .label("key.rreturn.settings_menu")
                 .category("key.category.rreturn")
                 .context(KeyConflictContext::InGame),

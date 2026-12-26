@@ -659,9 +659,9 @@ def test_157_slots_ui_management_and_screenshots(h):
 
     def open_slots_tab():
         if h.screen().get("screen") != "mod":
-            h.raw_send("key k tap")
+            h.raw_send("key m tap")
             time.sleep(0.2)
-        assert h.screen().get("screen") == "mod", f"Expected mod screen on K: {h.screen()}"
+        assert h.screen().get("screen") == "mod", f"Expected mod screen on M: {h.screen()}"
         if ui_bounds().get("active_tab") != "slots":
             sx, sy = ui_pt("tab.slots")
             h.raw_send(f"click-at {sx} {sy}")

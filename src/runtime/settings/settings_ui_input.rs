@@ -693,7 +693,7 @@ pub fn handle_screen_key_pressed(
     let (settings_key, settings_mods) = game
         .mod_key(MOD_ID, "settings_menu")
         .map(|(k, m)| (k, m.bits & 7))
-        .unwrap_or_else(|| ("key.keyboard.k".to_owned(), 0));
+        .unwrap_or_else(|| ("key.keyboard.m".to_owned(), 0));
     let is_global = game.screen == Screen::Options && is_global_modal_open();
     if handle_settings_key_core(key, modifiers, &settings_key, settings_mods, is_global) {
         *canceled = true;

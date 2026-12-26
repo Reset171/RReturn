@@ -97,9 +97,9 @@ def test_111_settings_ui_toggles_search_and_persistence(h):
     h.rreturn("anchor clear")
     h.wait(2)
 
-    h.raw_send("key k tap")
+    h.raw_send("key m tap")
     h.wait(2)
-    assert h.screen().get("screen") == "mod", f"Expected K keybind to open mod screen, got: {h.screen()}"
+    assert h.screen().get("screen") == "mod", f"Expected M keybind to open mod screen, got: {h.screen()}"
     h.raw_send("key esc tap")
     h.wait(2)
     assert h.screen().get("screen") == "playing", f"Expected Esc to close mod screen, got: {h.screen()}"
@@ -305,7 +305,7 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         hotkeys = b_sys.get("hotkeys", {})
         assert set(hotkeys.keys()) == {"scrub", "save", "load", "settings_menu"}, f"Unexpected hotkeys: {hotkeys}"
         assert "anchor_menu" not in hotkeys, hotkeys
-        assert hotkeys == {"scrub": "U", "save": "F6", "load": "F7", "settings_menu": "K"}, hotkeys
+        assert hotkeys == {"scrub": "U", "save": "F8", "load": "F7", "settings_menu": "M"}, hotkeys
 
         assert h.rreturn("policy get").get("reset_new_player_inventory") is True
         rb_x, rb_y = ui_pt("tab.rollback")
@@ -460,9 +460,9 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         assert cfg2.get("death_rollback") is True, cfg2
 
         mode_before = h.rreturn("json").get("anchor_mode")
-        h.raw_send("key f8 tap")
+        h.raw_send("key key.keyboard.f9 tap")
         h.wait(3)
-        assert h.rreturn("json").get("anchor_mode") == mode_before, "F8 unexpectedly changed anchor_mode!"
+        assert h.rreturn("json").get("anchor_mode") == mode_before, "F9 unexpectedly changed anchor_mode!"
     finally:
         if h.screen().get("screen") == "mod":
             h.raw_send("key esc tap")
@@ -549,9 +549,9 @@ def test_118_mods_global_vs_world_settings(h):
         assert opened, f"Could not open RReturn Global Config from Mods page: {h.screen().get('buttons', [])}"
 
     try:
-        h.raw_send("key k tap")
+        h.raw_send("key m tap")
         time.sleep(0.08)
-        assert h.screen().get("screen") == "mod", f"Expected mod screen after K, got: {h.screen()}"
+        assert h.screen().get("screen") == "mod", f"Expected mod screen after M, got: {h.screen()}"
         b_world = ui_bounds()
         assert b_world.get("mode") == "world", b_world
         assert "tab.slots" in b_world["controls"], f"Expected Slots tab in World menu: {b_world['controls'].keys()}"
@@ -788,7 +788,7 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
                 f"Expected concise ender chest desc without '27' in {lang_name}: {ec_desc}"
             )
 
-        h.raw_send("key k tap")
+        h.raw_send("key m tap")
         h.wait(1)
         px, py = ui_pt("tab.players")
         h.raw_send(f"click-at {px} {py}")

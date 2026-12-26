@@ -172,7 +172,7 @@ pub fn rreturn_intercept_loading_menu_event(
                 let def = mod_api::__private::key_mappings()
                     .iter()
                     .find(|(owner, mapping)| *owner == "rreturn" && mapping.id == "settings_menu")
-                    .map_or(("key.keyboard.k", 0u32), |(_, m)| {
+                    .map_or(("key.keyboard.m", 0u32), |(_, m)| {
                         (m.key.as_str(), m.modifiers.bits)
                     });
                 let (close_key, close_mods) =

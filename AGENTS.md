@@ -64,15 +64,15 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
     - Promote pending block entity tickers (`promote_world_block_entity_tickers`) before capture and scrub recording; restore `be_ticker_order` and `be_asleep`; NEVER call `game.world.block_entities.values_mut()` globally during rollback (it wakes every sleeping block entity — target exact coordinates with `get_mut(&pos)`).
     - Preserve `game.died`, `OrderedTicks`, `ChunkTicks` `pending`/`queued` split, and `RaidRuntimeSnapshot` (`loaded`, `omen_position`, `omen_loaded`, `unseeded`, `bar_hurts`, `homes`).
     - On guest rollback, clear `g.moves` and `g.move_packet_queue`, and send `C::SetEntityMotion` when restoring non-zero velocity.
-- **Rollback (`F6`/`F7`) vs Interactive Scrubbing (`U`) Isolation:**
+- **Rollback (`F8`/`F7`) vs Interactive Scrubbing (`U`) Isolation:**
   - Regular rollback works deterministically and must NOT be altered when fixing scrubbing; gate scrub-only logic behind `is_scrub` / `slot == "scrub"`.
   - Scrubbing is opt-in (`scrub_enabled = false` default) with zero background cost when off (`game.audio.capture = None`, `record_heard = false`).
   - Scrub sync: anchor `anchor_tick` to authoritative server `game_time` (prevents +1 client-ahead skew), gate `poll_remote` (`hook_poll_remote_pre`), drain loopback up to `CustomPayload("rreturn:fence")` on start/commit, clear server `block_log`/`bulk_log`/`light_log` on solo scrub commit, re-mark modified chunks on commit, and rewind `reference_chunks` on `SetTime` resync without `ROLLBACK_EPOCH` bump.
   - UI/container rollback: stash & clear `carried`/`craft_grid` before reopening server menus; use local-only container close (`rreturn_close_container_local`); mark machine-readable telemetry chat outputs via `mark_telemetry_chat_text` so they never enter `CHAT_JOURNAL`.
 - **Settings Scope & UI/UX Standards:**
   - **Mods → Config** (Title Screen & Pause Menu) opens custom dark UI in **Global (`NEW WORLDS`)** mode (`config/rreturn.json`, no `Players` tab, does NOT affect active/existing worlds).
-  - **`K` / `/rreturn settings`** opens full **world-scoped** UI (`<world>/rreturn/settings.json`, includes `Players` tab with 3-state `Global / Yes / No` overrides).
-  - Clean, neutral, ergonomic UI copy (no third-party brand names in code/docs, no gimmick preset cards, no redundant hotkey suffixes like `(U)`/`(F6/F7)` or tab prefixes in headers, dynamic key names via `keybinds::display_name`, `64x64` PNG icons in `assets/rreturn/textures/rreturn_icons/`, integer-aligned concentric soft shadows).
+  - **`M` / `/rreturn settings`** opens full **world-scoped** UI (`<world>/rreturn/settings.json`, includes `Players` tab with 3-state `Global / Yes / No` overrides).
+  - Clean, neutral, ergonomic UI copy (no third-party brand names in code/docs, no gimmick preset cards, no redundant hotkey suffixes like `(U)`/`(F8/F7)` or tab prefixes in headers, dynamic key names via `keybinds::display_name`, `64x64` PNG icons in `assets/rreturn/textures/rreturn_icons/`, integer-aligned concentric soft shadows).
 - **Permissions, Chat, Logs & Policy:** Respect server `allow_commands`; chat via `mod_chat` (`dev_mode == true` only); zero `eprintln!` spam; all logs strictly in `*/logs/rreturn/`; bilingual `en_us.json` & `ru_ru.json` (clean native Russian without English parentheticals); `MOD-POLICY.md` compliant (`license = "GPL-3.0-only"`, SemVer `X.Y.Z`, no Mojang assets, no hidden network activity).
 
 ## 4. Repository Layout

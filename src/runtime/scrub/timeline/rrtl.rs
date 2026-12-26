@@ -656,4 +656,3 @@ pub fn rrtl_clear_all() {
     }
 }
 
-#[derive(Clone, Copy, Debug)]

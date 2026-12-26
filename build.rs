@@ -63,6 +63,7 @@ const RUNTIME_FILES: &[&str] = &[
     "scrub/timeline/rrtl.rs",
     "scrub/timeline/rrtl_client.rs",
     "scrub/timeline/rrtl_mob_patches.rs",
+    "scrub/timeline/rrtl_legacy.rs",
     "scrub/preview/scrub_audio.rs",
     "scrub/preview/scrub_continuity.rs",
     "scrub/preview/scrub_continuity_apply.rs",

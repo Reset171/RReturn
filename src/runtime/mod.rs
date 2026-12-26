@@ -116,6 +116,8 @@ pub mod rrtl;
 pub mod rrtl_client;
 #[path = "scrub/timeline/rrtl_mob_patches.rs"]
 pub mod rrtl_mob_patches;
+#[path = "scrub/timeline/rrtl_legacy.rs"]
+pub mod rrtl_legacy;
 #[path = "scrub/preview/scrub_audio.rs"]
 pub mod scrub_audio;
 #[path = "scrub/preview/scrub_continuity.rs"]
@@ -299,6 +301,7 @@ pub use tracker::*;
 pub use rrtl::*;
 pub use rrtl_client::*;
 pub use rrtl_mob_patches::*;
+pub use rrtl_legacy::*;
 pub use scrub_audio::*;
 pub use scrub_continuity::*;
 pub use scrub_continuity_apply::*;

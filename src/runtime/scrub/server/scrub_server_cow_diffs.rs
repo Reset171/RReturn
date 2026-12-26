@@ -395,7 +395,7 @@ pub fn diff_inhabited_cow(
     live: &FxHashMap<(i32, i32), i64>,
     prev: &mut CowLevelPrev,
     force_full: bool,
-) -> Vec<((i32, i32), Option<i64>)> {
+) -> (Vec<((i32, i32), Option<i64>)>, Arc<Vec<(i32, i32)>>) {
     let mut changes = Vec::new();
     let mut removed = Vec::new();
     for &k in prev.inhabited.keys() {
@@ -403,23 +403,77 @@ pub fn diff_inhabited_cow(
             removed.push(k);
         }
     }
-    for k in removed {
-        prev.inhabited.remove(&k);
-        prev.inhabited_dirty_since_hdr = true;
-        if !force_full {
-            changes.push((k, None));
-        }
-    }
-    for (&k, &v) in live.iter() {
-        if prev.inhabited.get(&k).copied() != Some(v) {
-            prev.inhabited.insert(k, v);
+    if force_full {
+        for k in removed {
+            prev.inhabited.remove(&k);
             prev.inhabited_dirty_since_hdr = true;
-            if !force_full {
-                changes.push((k, Some(v)));
+        }
+        for (&k, &v) in live.iter() {
+            if prev.inhabited.get(&k).copied() != Some(v) {
+                prev.inhabited.insert(k, v);
+                prev.inhabited_dirty_since_hdr = true;
+            }
+        }
+        return (changes, empty_inhabited_ticking());
+    }
+
+    let mut plus_one_count = 0usize;
+    let mut explicit_updates: Vec<((i32, i32), i64)> = Vec::new();
+    for (&k, &v) in live.iter() {
+        match prev.inhabited.get(&k).copied() {
+            Some(old) if old == v => {}
+            Some(old) if v == old.wrapping_add(1) => {
+                plus_one_count += 1;
+            }
+            None if v == 1 => {
+                plus_one_count += 1;
+            }
+            _ => {
+                explicit_updates.push((k, v));
             }
         }
     }
-    changes
+
+    let ticking = if plus_one_count == 0 {
+        prev.inhabited_ticking = None;
+        empty_inhabited_ticking()
+    } else if let Some(cached) = prev.inhabited_ticking.as_ref()
+        && cached.len() == plus_one_count
+        && cached.iter().all(|&k| {
+            live.get(&k).copied() == Some(prev.inhabited.get(&k).copied().unwrap_or(0).wrapping_add(1))
+        })
+    {
+        Arc::clone(cached)
+    } else {
+        let mut keys = Vec::with_capacity(plus_one_count);
+        for (&k, &v) in live.iter() {
+            let expected = prev.inhabited.get(&k).copied().unwrap_or(0).wrapping_add(1);
+            if v == expected && prev.inhabited.get(&k).copied() != Some(v) {
+                keys.push(k);
+            }
+        }
+        keys.sort_unstable();
+        let arc = Arc::new(keys);
+        prev.inhabited_ticking = Some(Arc::clone(&arc));
+        arc
+    };
+
+    for k in removed {
+        prev.inhabited.remove(&k);
+        prev.inhabited_dirty_since_hdr = true;
+        changes.push((k, None));
+    }
+    for &k in ticking.iter() {
+        let next = prev.inhabited.get(&k).copied().unwrap_or(0).wrapping_add(1);
+        prev.inhabited.insert(k, next);
+        prev.inhabited_dirty_since_hdr = true;
+    }
+    for (k, v) in explicit_updates {
+        prev.inhabited.insert(k, v);
+        prev.inhabited_dirty_since_hdr = true;
+        changes.push((k, Some(v)));
+    }
+    (changes, ticking)
 }
 
 pub fn collect_dim_player_chunks(game: &Game<'_>, dim: Dim) -> Vec<(i32, i32)> {

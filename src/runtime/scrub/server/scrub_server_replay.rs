@@ -223,117 +223,151 @@ impl ServerScrubJournal {
                 }
             }
             for (ti, rec) in s.ticks[..=end_ti].iter().enumerate() {
-                for (dim, lrec) in &rec.levels {
-                    let c_map = reconstructed_chunks.entry(*dim).or_default();
-                    for (pos, opt_chunk) in &lrec.chunk_changes {
-                        match opt_chunk {
-                            Some(c) => {
-                                c_map.insert(*pos, Arc::clone(c));
-                            }
-                            None => {
-                                c_map.remove(pos);
-                            }
+                for (dim, lrec) in rec.levels.iter() {
+                    if !lrec.rare.inhabited_ticking.is_empty() {
+                        let inh_map = reconstructed_inhabited.entry(*dim).or_default();
+                        for &k in lrec.rare.inhabited_ticking.iter() {
+                            *inh_map.entry(k).or_insert(0) += 1;
                         }
                     }
-                    let t_map = reconstructed_ticks.entry(*dim).or_default();
-                    for (pos, opt_t) in &lrec.chunk_tick_changes {
-                        match opt_t {
-                            Some(t) => {
-                                t_map.insert(*pos, Arc::clone(t));
-                            }
-                            None => {
-                                t_map.remove(pos);
-                            }
-                        }
-                    }
-                    let be_map = reconstructed_bes.entry(*dim).or_default();
-                    for (pos, opt_be) in &lrec.be_changes {
-                        match opt_be {
-                            Some(be) => {
-                                be_map.insert(*pos, Arc::clone(be));
-                            }
-                            None => {
-                                be_map.remove(pos);
+                    if let Some(d) = lrec.deltas.as_deref() {
+                        if !d.chunk_changes.is_empty() {
+                            let c_map = reconstructed_chunks.entry(*dim).or_default();
+                            for (pos, opt_chunk) in d.chunk_changes.iter() {
+                                match opt_chunk {
+                                    Some(c) => {
+                                        c_map.insert(*pos, Arc::clone(c));
+                                    }
+                                    None => {
+                                        c_map.remove(pos);
+                                    }
+                                }
                             }
                         }
-                    }
-                    let raw_map = reconstructed_raw.entry(*dim).or_default();
-                    for (id, opt_tag) in &lrec.persist_raw_changes {
-                        match opt_tag {
-                            Some(t) => {
-                                raw_map.insert(*id, Arc::clone(t));
-                            }
-                            None => {
-                                raw_map.remove(id);
-                            }
-                        }
-                    }
-                    let uuid_map = reconstructed_uuids.entry(*dim).or_default();
-                    for &(id, opt_u) in &lrec.persist_uuid_changes {
-                        match opt_u {
-                            Some(u) => {
-                                uuid_map.insert(id, u);
-                            }
-                            None => {
-                                uuid_map.remove(&id);
+                        if !d.chunk_tick_changes.is_empty() {
+                            let t_map = reconstructed_ticks.entry(*dim).or_default();
+                            for (pos, opt_t) in d.chunk_tick_changes.iter() {
+                                match opt_t {
+                                    Some(t) => {
+                                        t_map.insert(*pos, Arc::clone(t));
+                                    }
+                                    None => {
+                                        t_map.remove(pos);
+                                    }
+                                }
                             }
                         }
-                    }
-                    let inh_map = reconstructed_inhabited.entry(*dim).or_default();
-                    for &(k, opt_v) in &lrec.inhabited_changes {
-                        match opt_v {
-                            Some(v) => {
-                                inh_map.insert(k, v);
-                            }
-                            None => {
-                                inh_map.remove(&k);
+                        if !d.be_changes.is_empty() {
+                            let be_map = reconstructed_bes.entry(*dim).or_default();
+                            for (pos, opt_be) in d.be_changes.iter() {
+                                match opt_be {
+                                    Some(be) => {
+                                        be_map.insert(*pos, Arc::clone(be));
+                                    }
+                                    None => {
+                                        be_map.remove(pos);
+                                    }
+                                }
                             }
                         }
-                    }
-                    let m_map = reconstructed_mobs.entry(*dim).or_default();
-                    for (id, opt_m) in &lrec.mob_changes {
-                        match opt_m {
-                            Some(m) => {
-                                m_map.insert(*id, Arc::clone(m));
+                        if !d.persist_raw_changes.is_empty() {
+                            let raw_map = reconstructed_raw.entry(*dim).or_default();
+                            for (id, opt_tag) in d.persist_raw_changes.iter() {
+                                match opt_tag {
+                                    Some(t) => {
+                                        raw_map.insert(*id, Arc::clone(t));
+                                    }
+                                    None => {
+                                        raw_map.remove(id);
+                                    }
+                                }
                             }
-                            None => {
-                                m_map.remove(id);
+                        }
+                        if !d.persist_uuid_changes.is_empty() {
+                            let uuid_map = reconstructed_uuids.entry(*dim).or_default();
+                            for &(id, opt_u) in d.persist_uuid_changes.iter() {
+                                match opt_u {
+                                    Some(u) => {
+                                        uuid_map.insert(id, u);
+                                    }
+                                    None => {
+                                        uuid_map.remove(&id);
+                                    }
+                                }
+                            }
+                        }
+                        if !d.inhabited_changes.is_empty() {
+                            let inh_map = reconstructed_inhabited.entry(*dim).or_default();
+                            for &(k, opt_v) in d.inhabited_changes.iter() {
+                                match opt_v {
+                                    Some(v) => {
+                                        inh_map.insert(k, v);
+                                    }
+                                    None => {
+                                        inh_map.remove(&k);
+                                    }
+                                }
+                            }
+                        }
+                        if !d.mob_changes.is_empty() {
+                            let m_map = reconstructed_mobs.entry(*dim).or_default();
+                            for (id, opt_m) in &d.mob_changes {
+                                match opt_m {
+                                    Some(m) => {
+                                        m_map.insert(*id, Arc::clone(m));
+                                    }
+                                    None => {
+                                        m_map.remove(id);
+                                    }
+                                }
                             }
                         }
                     }
                     if let Some(patches) = decoded_patches.get(&(ti, *dim)) {
+                        let m_map = reconstructed_mobs.entry(*dim).or_default();
                         for patch in patches {
                             if let Some(m_arc) = m_map.get_mut(&patch.id) {
                                 patch.apply_to(Arc::make_mut(m_arc));
                             }
                         }
                     }
-                    if let Some(ord) = &lrec.mob_order_changed {
+                    if let Some(ord) = lrec.mob_order_changed() {
                         reconstructed_mob_order.insert(*dim, (**ord).clone());
                     }
-                    let d_entry = reconstructed_dropped.entry(*dim).or_default();
-                    apply_dropped_delta(
-                        lrec.dropped_is_full,
-                        &lrec.dropped_changes,
-                        lrec.dropped_order_changed.as_deref(),
-                        &mut d_entry.0,
-                        &mut d_entry.1,
-                    );
-                    let c_entry = reconstructed_carts.entry(*dim).or_default();
-                    apply_carts_delta(
-                        lrec.carts_is_full,
-                        &lrec.carts_changes,
-                        lrec.carts_order_changed.as_deref(),
-                        &mut c_entry.0,
-                        &mut c_entry.1,
-                    );
+                    if lrec.dropped_is_full
+                        || !lrec.dropped_changes().is_empty()
+                        || lrec.dropped_order_changed().is_some()
+                    {
+                        let d_entry = reconstructed_dropped.entry(*dim).or_default();
+                        apply_dropped_delta(
+                            lrec.dropped_is_full,
+                            lrec.dropped_changes(),
+                            lrec.dropped_order_changed().map(|v| &**v),
+                            &mut d_entry.0,
+                            &mut d_entry.1,
+                        );
+                    }
+                    if lrec.carts_is_full
+                        || !lrec.carts_changes().is_empty()
+                        || lrec.carts_order_changed().is_some()
+                    {
+                        let c_entry = reconstructed_carts.entry(*dim).or_default();
+                        apply_carts_delta(
+                            lrec.carts_is_full,
+                            lrec.carts_changes(),
+                            lrec.carts_order_changed().map(|v| &**v),
+                            &mut c_entry.0,
+                            &mut c_entry.1,
+                        );
+                    }
                 }
             }
         }
 
         let rec = &target_seg.ticks[tick_idx];
         let mut levels = HashMap::with_capacity(rec.levels.len());
-        for (dim, lrec) in &rec.levels {
+        for (dim, lrec) in rec.levels.iter() {
+            let lr = &lrec.rare;
             let chunks = reconstructed_chunks.remove(dim).unwrap_or_default();
             let chunk_ticks: HashMap<(i32, i32), (ChunkTicks, ChunkTicks)> = reconstructed_ticks
                 .remove(dim)
@@ -378,32 +412,32 @@ impl ServerScrubJournal {
                     chunks: Arc::new(chunks),
                     chunks_touch_cursor: None,
                     block_entities: Arc::new(block_entities),
-                    block_entity_ticker_order: (*lrec.be_ticker_order).clone(),
-                    block_entity_asleep: (*lrec.be_asleep).clone(),
-                    block_names: Arc::clone(&lrec.block_names),
-                    be_attachments: (*lrec.be_attachments).clone(),
-                    world_attachments: (*lrec.world_attachments).clone(),
-                    chest_openers: (*lrec.chest_openers).clone(),
-                    border: (*lrec.border).clone(),
-                    shulker_anims: (*lrec.shulker_anims).clone(),
-                    gateway_anims: (*lrec.gateway_anims).clone(),
-                    fangs: Arc::clone(&lrec.fangs),
-                    ominous_spawners: (*lrec.ominous_spawners).clone(),
-                    portals_entities: (*lrec.portals_entities).clone(),
-                    lectern_pulses: (*lrec.lectern_pulses).clone(),
-                    lid_openers: (*lrec.lid_openers).clone(),
+                    block_entity_ticker_order: (*lr.be_ticker_order).clone(),
+                    block_entity_asleep: (*lr.be_asleep).clone(),
+                    block_names: Arc::clone(&lr.block_names),
+                    be_attachments: (*lr.be_attachments).clone(),
+                    world_attachments: (*lr.world_attachments).clone(),
+                    chest_openers: (*lr.chest_openers).clone(),
+                    border: (*lr.border).clone(),
+                    shulker_anims: (*lr.shulker_anims).clone(),
+                    gateway_anims: (*lr.gateway_anims).clone(),
+                    fangs: Arc::clone(&lr.fangs),
+                    ominous_spawners: (*lr.ominous_spawners).clone(),
+                    portals_entities: (*lr.portals_entities).clone(),
+                    lectern_pulses: (*lr.lectern_pulses).clone(),
+                    lid_openers: (*lr.lid_openers).clone(),
                     inhabited: Arc::new(inhabited),
                     end_clock: lrec.end_clock,
                     random: lrec.random.clone(),
-                    forced_chunks: (*lrec.forced_chunks).clone(),
+                    forced_chunks: (*lr.forced_chunks).clone(),
                     chunk_ticks: Arc::new(chunk_ticks),
                     random_tick_value: lrec.random_tick_value,
-                    comparator_outputs: (*lrec.comparator_outputs).clone(),
-                    torch_toggles: (*lrec.torch_toggles).clone(),
-                    moving_pistons: (*lrec.moving_pistons).clone(),
-                    piston_pushes: (*lrec.piston_pushes).clone(),
-                    block_events: (*lrec.block_events).clone(),
-                    hoppers: (*lrec.hoppers).clone(),
+                    comparator_outputs: (*lr.comparator_outputs).clone(),
+                    torch_toggles: (*lr.torch_toggles).clone(),
+                    moving_pistons: (*lr.moving_pistons).clone(),
+                    piston_pushes: (*lr.piston_pushes).clone(),
+                    block_events: (*lr.block_events).clone(),
+                    hoppers: (*lr.hoppers).clone(),
                     mobs: Arc::new(mobs),
                     dropped: {
                         if let Some((d_map, d_ord)) = reconstructed_dropped.remove(dim) {
@@ -412,9 +446,9 @@ impl ServerScrubJournal {
                             empty_dropped()
                         }
                     },
-                    orbs: materialize_orbs(&lrec.orbs, lrec.orbs_age_delta),
-                    projectiles: Arc::clone(&lrec.projectiles),
-                    boats: Arc::clone(&lrec.boats),
+                    orbs: materialize_orbs(&lr.orbs, lrec.orbs_age_delta),
+                    projectiles: Arc::clone(&lr.projectiles),
+                    boats: Arc::clone(&lr.boats),
                     carts: {
                         if let Some((c_map, c_ord)) = reconstructed_carts.remove(dim) {
                             materialize_carts_from_map(&c_map, &c_ord, target_tick)
@@ -422,31 +456,31 @@ impl ServerScrubJournal {
                             empty_carts()
                         }
                     },
-                    tnts: Arc::clone(&lrec.tnts),
-                    falling: Arc::clone(&lrec.falling),
-                    paintings: Arc::clone(&lrec.paintings),
-                    item_frames: Arc::clone(&lrec.item_frames),
-                    armor_stands: Arc::clone(&lrec.armor_stands),
-                    cushions: materialize_cushions(&lrec.cushions, lrec.cushions_check_delta),
-                    others: Arc::clone(&lrec.others),
-                    crystals: Arc::clone(&lrec.crystals),
+                    tnts: Arc::clone(&lr.tnts),
+                    falling: Arc::clone(&lr.falling),
+                    paintings: Arc::clone(&lr.paintings),
+                    item_frames: Arc::clone(&lr.item_frames),
+                    armor_stands: Arc::clone(&lr.armor_stands),
+                    cushions: materialize_cushions(&lr.cushions, lrec.cushions_check_delta),
+                    others: Arc::clone(&lr.others),
+                    crystals: Arc::clone(&lr.crystals),
                     join_stamps: [None; 13],
                     has_playing_jukebox,
-                    dragon: lrec.dragon.as_deref().cloned(),
-                    tridents: (*lrec.tridents).clone(),
-                    rockets: (*lrec.rockets).clone(),
-                    breath_clouds: (*lrec.breath_clouds).clone(),
-                    thrown_potions: (*lrec.thrown_potions).clone(),
-                    knot_ids: (*lrec.knot_ids).clone(),
+                    dragon: lr.dragon.as_deref().cloned(),
+                    tridents: (*lr.tridents).clone(),
+                    rockets: (*lr.rockets).clone(),
+                    breath_clouds: (*lr.breath_clouds).clone(),
+                    thrown_potions: (*lr.thrown_potions).clone(),
+                    knot_ids: (*lr.knot_ids).clone(),
                     persist_uuids,
                     persist_raw,
-                    persist_passenger_slots: (*lrec.persist_passenger_slots).clone(),
+                    persist_passenger_slots: (*lr.persist_passenger_slots).clone(),
                     raids_dat: None,
-                    raids_mem: lrec.raids_mem.as_deref().cloned(),
-                    raid_runtime: (*lrec.raid_runtime).clone(),
-                    last_hurt_by_player: (*lrec.last_hurt_by_player).clone(),
-                    love_cause: (*lrec.love_cause).clone(),
-                    died: (*lrec.died).clone(),
+                    raids_mem: lr.raids_mem.as_deref().cloned(),
+                    raid_runtime: (*lr.raid_runtime).clone(),
+                    last_hurt_by_player: (*lr.last_hurt_by_player).clone(),
+                    love_cause: (*lr.love_cause).clone(),
+                    died: (*lr.died).clone(),
                 },
             );
         }
@@ -457,35 +491,36 @@ impl ServerScrubJournal {
             .map(|g| (g.uuid, g.to_guest_snapshot(rec.game_time)))
             .collect();
 
+        let g = &rec.globals;
         let live_scrub_policy = with_state(|st| st.scrub_policy);
         Some(Arc::new(TimelineSnapshot {
-            anchor_ids: (*rec.anchor_ids).clone(),
+            anchor_ids: (*g.anchor_ids).clone(),
             policy: live_scrub_policy,
             game_time: rec.game_time,
             day_time: rec.day_time,
             weather: rec.weather,
-            health_rules: rec.health_rules,
-            rules: Arc::clone(&rec.rules),
-            border: (*rec.border).clone(),
-            bossbars: (*rec.bossbars).clone(),
-            sculk_tracker: rec.sculk_tracker,
-            sculk_darkness: rec.sculk_darkness,
+            health_rules: g.health_rules,
+            rules: Arc::clone(&g.rules),
+            border: (*g.border).clone(),
+            bossbars: (*g.bossbars).clone(),
+            sculk_tracker: g.sculk_tracker,
+            sculk_darkness: g.sculk_darkness,
             dragon_fight_dat: None,
-            fight_tag: (*rec.fight_tag).clone(),
+            fight_tag: (*g.fight_tag).clone(),
             trader_dat: None,
-            trader_tag: (*rec.trader_tag).clone(),
-            rand_sequences: Arc::clone(&rec.rand_sequences),
+            trader_tag: (*g.trader_tag).clone(),
+            rand_sequences: Arc::clone(&g.rand_sequences),
             region_files: HashSet::new(),
-            difficulty: rec.difficulty,
-            difficulty_locked: rec.difficulty_locked,
-            clock_rate: rec.clock_rate,
-            clock_frozen: rec.clock_frozen,
-            time_rate: rec.time_rate,
-            time_partial: rec.time_partial,
-            time_paused: rec.time_paused,
-            command_clocks: (*rec.command_clocks).clone(),
-            world_spawn: rec.world_spawn,
-            world_spawn_angle: rec.world_spawn_angle,
+            difficulty: g.difficulty,
+            difficulty_locked: g.difficulty_locked,
+            clock_rate: g.clock_rate,
+            clock_frozen: g.clock_frozen,
+            time_rate: g.time_rate,
+            time_partial: g.time_partial,
+            time_paused: g.time_paused,
+            command_clocks: (*g.command_clocks).clone(),
+            world_spawn: g.world_spawn,
+            world_spawn_angle: g.world_spawn_angle,
             next_entity: rec.next_entity,
             ticked_entities_through: rec.ticked_entities_through,
             ordered_state: (*rec.ordered_state).clone(),
@@ -494,40 +529,40 @@ impl ServerScrubJournal {
             patrol_next_tick: rec.patrol_next_tick,
             trader_tick_delay: rec.trader_tick_delay,
             trader_dirty: rec.trader_dirty,
-            village_siege: rec.village_siege,
-            player_extra: (*rec.player_extra).clone(),
-            shoulder_time: (*rec.shoulder_time).clone(),
-            fangs: Arc::clone(&rec.fangs),
-            ominous_spawners: (*rec.ominous_spawners).clone(),
-            portals_entities: (*rec.portals_entities).clone(),
-            end_gateway_cooldowns: (*rec.end_gateway_cooldowns).clone(),
-            lectern_pulses: (*rec.lectern_pulses).clone(),
-            player_beds: (*rec.player_beds).clone(),
-            sleep_seen: rec.sleep_seen,
-            lead_killers: (*rec.lead_killers).clone(),
-            lid_openers: (*rec.lid_openers).clone(),
-            entity_attachments: (*rec.entity_attachments).clone(),
-            player_attachments: (*rec.player_attachments).clone(),
-            guest_attachments: (*rec.guest_attachments).clone(),
-            scheduled_events: (*rec.scheduled_events).clone(),
-            scoreboard: Arc::clone(&rec.scoreboard),
-            command_storage: Some(Arc::clone(&rec.command_storage)),
-            stopwatches_elapsed: Some((*rec.stopwatches_elapsed).clone()),
+            village_siege: g.village_siege,
+            player_extra: (*g.player_extra).clone(),
+            shoulder_time: (*g.shoulder_time).clone(),
+            fangs: Arc::clone(&g.fangs),
+            ominous_spawners: (*g.ominous_spawners).clone(),
+            portals_entities: (*g.portals_entities).clone(),
+            end_gateway_cooldowns: (*g.end_gateway_cooldowns).clone(),
+            lectern_pulses: (*g.lectern_pulses).clone(),
+            player_beds: (*g.player_beds).clone(),
+            sleep_seen: g.sleep_seen,
+            lead_killers: (*g.lead_killers).clone(),
+            lid_openers: (*g.lid_openers).clone(),
+            entity_attachments: (*g.entity_attachments).clone(),
+            player_attachments: (*g.player_attachments).clone(),
+            guest_attachments: (*g.guest_attachments).clone(),
+            scheduled_events: (*g.scheduled_events).clone(),
+            scoreboard: Arc::clone(&g.scoreboard),
+            command_storage: Some(Arc::clone(&g.command_storage)),
+            stopwatches_elapsed: Some((*g.stopwatches_elapsed).clone()),
             sound_seed_state: None,
             det_rng_uniquifier: rec.det_rng_uniquifier,
-            tnt_seq: Arc::clone(&rec.tnt_seq),
-            cmd_post_effects: (*rec.cmd_post_effects).clone(),
+            tnt_seq: Arc::clone(&g.tnt_seq),
+            cmd_post_effects: (*g.cmd_post_effects).clone(),
             guests,
             offline_player_data: empty_offline_files_arc(),
             levels,
-            mob_players: (*rec.mob_players).clone(),
+            mob_players: (*g.mob_players).clone(),
             disk_restored: true,
             disk_unload_epoch: 0,
             disk_mutation_epoch: 0,
-            client_using: rec.client_using,
-            client_use_duration: rec.client_use_duration,
+            client_using: g.client_using,
+            client_use_duration: g.client_use_duration,
             client_use_ticks_set: false,
-            client_crossbow_sounds: rec.client_crossbow_sounds,
+            client_crossbow_sounds: g.client_crossbow_sounds,
             custom_states: api_get_scrub_custom_frame(rec.game_time),
         }))
     }

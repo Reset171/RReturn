@@ -84,11 +84,245 @@ pub fn chunk_ticks_eq(live: Option<&ChunkTicks>, cached: &ChunkTicks) -> bool {
     }
 }
 
+#[inline]
+fn srv_opt_arc_ptr_eq<T: ?Sized>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
+fn hook_snapshot_eq(a: &Option<HookSnapshot>, b: &Option<HookSnapshot>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x.id == y.id
+                && x.position[0].to_bits() == y.position[0].to_bits()
+                && x.position[1].to_bits() == y.position[1].to_bits()
+                && x.position[2].to_bits() == y.position[2].to_bits()
+                && x.previous[0].to_bits() == y.previous[0].to_bits()
+                && x.previous[1].to_bits() == y.previous[1].to_bits()
+                && x.previous[2].to_bits() == y.previous[2].to_bits()
+                && x.velocity[0].to_bits() == y.velocity[0].to_bits()
+                && x.velocity[1].to_bits() == y.velocity[1].to_bits()
+                && x.velocity[2].to_bits() == y.velocity[2].to_bits()
+                && x.rng_state == y.rng_state
+                && x.nibble == y.nibble
+                && x.time_until_lured == y.time_until_lured
+                && x.time_until_hooked == y.time_until_hooked
+                && x.fish_angle.to_bits() == y.fish_angle.to_bits()
+                && x.open_water == y.open_water
+                && x.state_bobbing == y.state_bobbing
+        }
+        _ => false,
+    }
+}
+
+fn opt_f64x3_eq(a: Option<[f64; 3]>, b: Option<[f64; 3]>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x[0].to_bits() == y[0].to_bits()
+                && x[1].to_bits() == y[1].to_bits()
+                && x[2].to_bits() == y[2].to_bits()
+        }
+        _ => false,
+    }
+}
+
+pub fn cow_guest_rare_eq(a: &CowGuestRare, b: &CowGuestRare) -> bool {
+    Arc::ptr_eq(&a.dimension, &b.dimension)
+        && a.game_mode == b.game_mode
+        && a.previous_game_mode == b.previous_game_mode
+        && a.flying_speed.to_bits() == b.flying_speed.to_bits()
+        && a.allow_flight == b.allow_flight
+        && a.shoulders == b.shoulders
+        && a.stuck == b.stuck
+        && a.bed == b.bed
+        && a.vehicle == b.vehicle
+        && a.vehicle_order == b.vehicle_order
+        && opt_f64x3_eq(a.vehicle_good, b.vehicle_good)
+        && opt_f64x3_eq(a.spawn, b.spawn)
+        && a.respawn_elsewhere == b.respawn_elsewhere
+        && a.last_death == b.last_death
+        && a.xp_level == b.xp_level
+        && a.xp_progress.to_bits() == b.xp_progress.to_bits()
+        && a.xp_total == b.xp_total
+        && a.xp_seed == b.xp_seed
+        && Arc::ptr_eq(&a.inventory, &b.inventory)
+        && Arc::ptr_eq(&a.armor, &b.armor)
+        && Arc::ptr_eq(&a.offhand, &b.offhand)
+        && Arc::ptr_eq(&a.carried, &b.carried)
+        && Arc::ptr_eq(&a.ender_items, &b.ender_items)
+        && Arc::ptr_eq(&a.craft_grid, &b.craft_grid)
+        && Arc::ptr_eq(&a.craft_result, &b.craft_result)
+        && Arc::ptr_eq(&a.effects, &b.effects)
+        && a.effects_changes == b.effects_changes
+        && Arc::ptr_eq(&a.cooldowns, &b.cooldowns)
+        && Arc::ptr_eq(&a.recipe_book, &b.recipe_book)
+        && Arc::ptr_eq(&a.advancements, &b.advancements)
+        && Arc::ptr_eq(&a.stats, &b.stats)
+        && a.seen_credits == b.seen_credits
+        && Arc::ptr_eq(&a.post_effects, &b.post_effects)
+        && Arc::ptr_eq(&a.attachments, &b.attachments)
+        && Arc::ptr_eq(&a.saved, &b.saved)
+        && hook_snapshot_eq(&a.hook, &b.hook)
+        && srv_opt_arc_ptr_eq(&a.motion, &b.motion)
+        && srv_opt_arc_ptr_eq(&a.play_continuity, &b.play_continuity)
+}
+
+pub fn cow_guest_record_eq(a: &CowGuestRecord, b: &CowGuestRecord) -> bool {
+    a.uuid == b.uuid
+        && a.position[0].to_bits() == b.position[0].to_bits()
+        && a.position[1].to_bits() == b.position[1].to_bits()
+        && a.position[2].to_bits() == b.position[2].to_bits()
+        && a.velocity.x.to_bits() == b.velocity.x.to_bits()
+        && a.velocity.y.to_bits() == b.velocity.y.to_bits()
+        && a.velocity.z.to_bits() == b.velocity.z.to_bits()
+        && a.yaw.to_bits() == b.yaw.to_bits()
+        && a.pitch.to_bits() == b.pitch.to_bits()
+        && a.head_yaw.to_bits() == b.head_yaw.to_bits()
+        && a.on_ground == b.on_ground
+        && a.ground == b.ground
+        && a.flying == b.flying
+        && a.sprinting == b.sprinting
+        && a.sneaking == b.sneaking
+        && a.fall_flying == b.fall_flying
+        && a.sleeping == b.sleeping
+        && a.living_flags == b.living_flags
+        && a.sleep_timer == b.sleep_timer
+        && a.health.to_bits() == b.health.to_bits()
+        && a.absorption.to_bits() == b.absorption.to_bits()
+        && a.food == b.food
+        && a.saturation.to_bits() == b.saturation.to_bits()
+        && a.exhaustion.to_bits() == b.exhaustion.to_bits()
+        && a.food_timer == b.food_timer
+        && a.fire_ticks == b.fire_ticks
+        && a.air == b.air
+        && a.ticks_frozen == b.ticks_frozen
+        && a.fall_distance.to_bits() == b.fall_distance.to_bits()
+        && a.selected == b.selected
+        && a.effects_tick_count == b.effects_tick_count
+        && a.shield_cooldown == b.shield_cooldown
+        && Arc::ptr_eq(&a.rare, &b.rare)
+}
+
+pub fn cow_level_rare_ptr_eq(a: &CowLevelRare, b: &CowLevelRare) -> bool {
+    Arc::ptr_eq(&a.be_ticker_order, &b.be_ticker_order)
+        && Arc::ptr_eq(&a.be_asleep, &b.be_asleep)
+        && Arc::ptr_eq(&a.block_names, &b.block_names)
+        && Arc::ptr_eq(&a.be_attachments, &b.be_attachments)
+        && Arc::ptr_eq(&a.world_attachments, &b.world_attachments)
+        && Arc::ptr_eq(&a.chest_openers, &b.chest_openers)
+        && Arc::ptr_eq(&a.border, &b.border)
+        && Arc::ptr_eq(&a.shulker_anims, &b.shulker_anims)
+        && Arc::ptr_eq(&a.gateway_anims, &b.gateway_anims)
+        && Arc::ptr_eq(&a.fangs, &b.fangs)
+        && Arc::ptr_eq(&a.ominous_spawners, &b.ominous_spawners)
+        && Arc::ptr_eq(&a.portals_entities, &b.portals_entities)
+        && Arc::ptr_eq(&a.lectern_pulses, &b.lectern_pulses)
+        && Arc::ptr_eq(&a.lid_openers, &b.lid_openers)
+        && Arc::ptr_eq(&a.inhabited_ticking, &b.inhabited_ticking)
+        && Arc::ptr_eq(&a.forced_chunks, &b.forced_chunks)
+        && Arc::ptr_eq(&a.comparator_outputs, &b.comparator_outputs)
+        && Arc::ptr_eq(&a.torch_toggles, &b.torch_toggles)
+        && Arc::ptr_eq(&a.moving_pistons, &b.moving_pistons)
+        && Arc::ptr_eq(&a.piston_pushes, &b.piston_pushes)
+        && Arc::ptr_eq(&a.block_events, &b.block_events)
+        && Arc::ptr_eq(&a.hoppers, &b.hoppers)
+        && Arc::ptr_eq(&a.orbs, &b.orbs)
+        && Arc::ptr_eq(&a.projectiles, &b.projectiles)
+        && Arc::ptr_eq(&a.boats, &b.boats)
+        && Arc::ptr_eq(&a.tnts, &b.tnts)
+        && Arc::ptr_eq(&a.falling, &b.falling)
+        && Arc::ptr_eq(&a.paintings, &b.paintings)
+        && Arc::ptr_eq(&a.item_frames, &b.item_frames)
+        && Arc::ptr_eq(&a.armor_stands, &b.armor_stands)
+        && Arc::ptr_eq(&a.cushions, &b.cushions)
+        && Arc::ptr_eq(&a.others, &b.others)
+        && Arc::ptr_eq(&a.crystals, &b.crystals)
+        && srv_opt_arc_ptr_eq(&a.dragon, &b.dragon)
+        && Arc::ptr_eq(&a.tridents, &b.tridents)
+        && Arc::ptr_eq(&a.rockets, &b.rockets)
+        && Arc::ptr_eq(&a.breath_clouds, &b.breath_clouds)
+        && Arc::ptr_eq(&a.thrown_potions, &b.thrown_potions)
+        && Arc::ptr_eq(&a.knot_ids, &b.knot_ids)
+        && Arc::ptr_eq(&a.persist_passenger_slots, &b.persist_passenger_slots)
+        && srv_opt_arc_ptr_eq(&a.raids_mem, &b.raids_mem)
+        && Arc::ptr_eq(&a.raid_runtime, &b.raid_runtime)
+        && Arc::ptr_eq(&a.last_hurt_by_player, &b.last_hurt_by_player)
+        && Arc::ptr_eq(&a.love_cause, &b.love_cause)
+        && Arc::ptr_eq(&a.died, &b.died)
+}
+
+pub fn server_tick_globals_eq(a: &ServerTickGlobals, b: &ServerTickGlobals) -> bool {
+    Arc::ptr_eq(&a.anchor_ids, &b.anchor_ids)
+        && a.policy == b.policy
+        && a.health_rules.difficulty == b.health_rules.difficulty
+        && a.health_rules.natural_regeneration == b.health_rules.natural_regeneration
+        && a.health_rules.drowning_damage == b.health_rules.drowning_damage
+        && a.health_rules.fall_damage == b.health_rules.fall_damage
+        && a.health_rules.fire_damage == b.health_rules.fire_damage
+        && a.health_rules.freeze_damage == b.health_rules.freeze_damage
+        && Arc::ptr_eq(&a.rules, &b.rules)
+        && Arc::ptr_eq(&a.border, &b.border)
+        && Arc::ptr_eq(&a.bossbars, &b.bossbars)
+        && a.sculk_tracker == b.sculk_tracker
+        && a.sculk_darkness.0.to_bits() == b.sculk_darkness.0.to_bits()
+        && a.sculk_darkness.1.to_bits() == b.sculk_darkness.1.to_bits()
+        && Arc::ptr_eq(&a.fight_tag, &b.fight_tag)
+        && Arc::ptr_eq(&a.trader_tag, &b.trader_tag)
+        && Arc::ptr_eq(&a.rand_sequences, &b.rand_sequences)
+        && a.difficulty == b.difficulty
+        && a.difficulty_locked == b.difficulty_locked
+        && a.clock_rate.to_bits() == b.clock_rate.to_bits()
+        && a.clock_frozen == b.clock_frozen
+        && a.time_rate.to_bits() == b.time_rate.to_bits()
+        && a.time_partial.to_bits() == b.time_partial.to_bits()
+        && a.time_paused == b.time_paused
+        && Arc::ptr_eq(&a.command_clocks, &b.command_clocks)
+        && a.world_spawn == b.world_spawn
+        && a.world_spawn_angle[0].to_bits() == b.world_spawn_angle[0].to_bits()
+        && a.world_spawn_angle[1].to_bits() == b.world_spawn_angle[1].to_bits()
+        && Arc::ptr_eq(&a.tnt_seq, &b.tnt_seq)
+        && a.village_siege == b.village_siege
+        && Arc::ptr_eq(&a.player_extra, &b.player_extra)
+        && Arc::ptr_eq(&a.shoulder_time, &b.shoulder_time)
+        && Arc::ptr_eq(&a.fangs, &b.fangs)
+        && Arc::ptr_eq(&a.ominous_spawners, &b.ominous_spawners)
+        && Arc::ptr_eq(&a.portals_entities, &b.portals_entities)
+        && Arc::ptr_eq(&a.end_gateway_cooldowns, &b.end_gateway_cooldowns)
+        && Arc::ptr_eq(&a.lectern_pulses, &b.lectern_pulses)
+        && Arc::ptr_eq(&a.player_beds, &b.player_beds)
+        && a.sleep_seen == b.sleep_seen
+        && Arc::ptr_eq(&a.lead_killers, &b.lead_killers)
+        && Arc::ptr_eq(&a.lid_openers, &b.lid_openers)
+        && Arc::ptr_eq(&a.entity_attachments, &b.entity_attachments)
+        && Arc::ptr_eq(&a.player_attachments, &b.player_attachments)
+        && Arc::ptr_eq(&a.guest_attachments, &b.guest_attachments)
+        && Arc::ptr_eq(&a.scheduled_events, &b.scheduled_events)
+        && Arc::ptr_eq(&a.scoreboard, &b.scoreboard)
+        && Arc::ptr_eq(&a.command_storage, &b.command_storage)
+        && Arc::ptr_eq(&a.stopwatches_elapsed, &b.stopwatches_elapsed)
+        && Arc::ptr_eq(&a.cmd_post_effects, &b.cmd_post_effects)
+        && Arc::ptr_eq(&a.mob_players, &b.mob_players)
+        && a.client_using == b.client_using
+        && a.client_use_duration == b.client_use_duration
+        && a.client_crossbow_sounds == b.client_crossbow_sounds
+}
+
+pub fn empty_inhabited_ticking() -> Arc<Vec<(i32, i32)>> {
+    static E: OnceLock<Arc<Vec<(i32, i32)>>> = OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
+}
+
 pub fn cow_capture_guests(
     game: &Game<'_>,
     prev_map: &mut HashMap<u128, CowGuestPrev>,
+    prev_slice: &mut Option<Arc<[CowGuestRecord]>>,
     force_full: bool,
-) -> (Vec<CowGuestRecord>, Vec<u128>) {
+) -> (Arc<[CowGuestRecord]>, Vec<u128>) {
     let (raw_guests, online) = capture_guests_snapshot(game);
     let mut out = Vec::with_capacity(raw_guests.len());
     for (uuid, g) in raw_guests {
@@ -308,46 +542,21 @@ pub fn cow_capture_guests(
                 }
             }
         };
-        out.push(CowGuestRecord {
-            uuid: g.uuid,
+        let rare_cand = CowGuestRare {
             dimension,
-            position: g.position,
-            velocity: g.velocity,
-            yaw: g.yaw,
-            pitch: g.pitch,
-            head_yaw: g.head_yaw,
-            on_ground: g.on_ground,
-            ground: g.ground,
             game_mode: g.game_mode,
             previous_game_mode: g.previous_game_mode,
-            flying: g.flying,
             flying_speed: g.flying_speed,
             allow_flight: g.allow_flight,
-            sprinting: g.sprinting,
-            sneaking: g.sneaking,
-            fall_flying: g.fall_flying,
-            sleeping: g.sleeping,
             shoulders: g.shoulders,
-            living_flags: g.living_flags,
             stuck: g.stuck,
             bed: g.bed,
-            sleep_timer: g.sleep_timer,
             vehicle: g.vehicle,
             vehicle_order: g.vehicle_order,
             vehicle_good: g.vehicle_good,
             spawn: g.spawn,
             respawn_elsewhere: g.respawn_elsewhere,
             last_death: g.last_death,
-            health: g.health,
-            absorption: g.absorption,
-            food: g.food,
-            saturation: g.saturation,
-            exhaustion: g.exhaustion,
-            food_timer: g.food_timer,
-            fire_ticks: g.fire_ticks,
-            air: g.air,
-            ticks_frozen: g.ticks_frozen,
-            fall_distance: g.fall_distance,
             xp_level: g.xp_level,
             xp_progress: g.xp_progress,
             xp_total: g.xp_total,
@@ -357,13 +566,10 @@ pub fn cow_capture_guests(
             offhand,
             carried,
             ender_items,
-            selected: g.selected,
             craft_grid,
             craft_result,
             effects,
-            effects_tick_count: g.effects_tick_count,
             effects_changes: g.effects_changes,
-            shield_cooldown: g.shield_cooldown,
             cooldowns,
             recipe_book,
             advancements,
@@ -375,9 +581,62 @@ pub fn cow_capture_guests(
             hook: g.hook,
             motion,
             play_continuity,
+        };
+        let rare = if let Some(prev_r) = &p.rare
+            && cow_guest_rare_eq(prev_r, &rare_cand)
+        {
+            Arc::clone(prev_r)
+        } else {
+            let arc = Arc::new(rare_cand);
+            p.rare = Some(Arc::clone(&arc));
+            arc
+        };
+        out.push(CowGuestRecord {
+            uuid: g.uuid,
+            position: g.position,
+            velocity: g.velocity,
+            yaw: g.yaw,
+            pitch: g.pitch,
+            head_yaw: g.head_yaw,
+            on_ground: g.on_ground,
+            ground: g.ground,
+            flying: g.flying,
+            sprinting: g.sprinting,
+            sneaking: g.sneaking,
+            fall_flying: g.fall_flying,
+            sleeping: g.sleeping,
+            living_flags: g.living_flags,
+            sleep_timer: g.sleep_timer,
+            health: g.health,
+            absorption: g.absorption,
+            food: g.food,
+            saturation: g.saturation,
+            exhaustion: g.exhaustion,
+            food_timer: g.food_timer,
+            fire_ticks: g.fire_ticks,
+            air: g.air,
+            ticks_frozen: g.ticks_frozen,
+            fall_distance: g.fall_distance,
+            selected: g.selected,
+            effects_tick_count: g.effects_tick_count,
+            shield_cooldown: g.shield_cooldown,
+            rare,
         });
     }
-    (out, online)
+    let slice = if let Some(prev_s) = prev_slice.as_ref()
+        && prev_s.len() == out.len()
+        && prev_s
+            .iter()
+            .zip(out.iter())
+            .all(|(a, b)| cow_guest_record_eq(a, b))
+    {
+        Arc::clone(prev_s)
+    } else {
+        let arc: Arc<[CowGuestRecord]> = Arc::from(out.into_boxed_slice());
+        *prev_slice = Some(Arc::clone(&arc));
+        arc
+    };
+    (slice, online)
 }
 
 pub fn empty_proj(

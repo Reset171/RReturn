@@ -35,46 +35,21 @@ pub const HOT_MOB_SEGMENTS: usize = 1;
 pub const HEADER_KEYFRAME_STRIDE: usize = 24;
 
 #[derive(Clone)]
-pub struct CowGuestRecord {
-    pub uuid: u128,
+pub struct CowGuestRare {
     pub dimension: Arc<str>,
-    pub position: [f64; 3],
-    pub velocity: Vec3,
-    pub yaw: f32,
-    pub pitch: f32,
-    pub head_yaw: f32,
-    pub on_ground: bool,
-    pub ground: horizon_world::ground_support::GroundState,
     pub game_mode: i32,
     pub previous_game_mode: Option<i32>,
-    pub flying: bool,
     pub flying_speed: f32,
     pub allow_flight: bool,
-    pub sprinting: bool,
-    pub sneaking: bool,
-    pub fall_flying: bool,
-    pub sleeping: bool,
     pub shoulders: [Option<i32>; 2],
-    pub living_flags: i8,
     pub stuck: (i32, i32),
     pub bed: Option<[i32; 3]>,
-    pub sleep_timer: u32,
     pub vehicle: Option<u32>,
     pub vehicle_order: i64,
     pub vehicle_good: Option<[f64; 3]>,
     pub spawn: Option<[f64; 3]>,
     pub respawn_elsewhere: Option<(String, [i32; 3], f32, f32, bool)>,
     pub last_death: Option<(String, [i32; 3])>,
-    pub health: f32,
-    pub absorption: f32,
-    pub food: i32,
-    pub saturation: f32,
-    pub exhaustion: f32,
-    pub food_timer: i32,
-    pub fire_ticks: i32,
-    pub air: i32,
-    pub ticks_frozen: i32,
-    pub fall_distance: f64,
     pub xp_level: i32,
     pub xp_progress: f32,
     pub xp_total: i32,
@@ -84,13 +59,10 @@ pub struct CowGuestRecord {
     pub offhand: Arc<Option<ItemStack>>,
     pub carried: Arc<Option<ItemStack>>,
     pub ender_items: Arc<Vec<Option<ItemStack>>>,
-    pub selected: usize,
     pub craft_grid: Arc<[Option<ItemStack>; 4]>,
     pub craft_result: Arc<Option<ItemStack>>,
     pub effects: Arc<Vec<horizon_client::effects::EffectInstance>>,
-    pub effects_tick_count: i32,
     pub effects_changes: u32,
-    pub shield_cooldown: u32,
     pub cooldowns: Arc<horizon_client::cooldowns::Cooldowns>,
     pub recipe_book: Arc<horizon_client::recipe_book::Settings>,
     pub advancements: Arc<horizon_client::advancements::Progress>,
@@ -104,9 +76,43 @@ pub struct CowGuestRecord {
     pub play_continuity: Option<Arc<GuestPlayContinuitySnapshot>>,
 }
 
+#[derive(Clone)]
+pub struct CowGuestRecord {
+    pub uuid: u128,
+    pub position: [f64; 3],
+    pub velocity: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub head_yaw: f32,
+    pub on_ground: bool,
+    pub ground: horizon_world::ground_support::GroundState,
+    pub flying: bool,
+    pub sprinting: bool,
+    pub sneaking: bool,
+    pub fall_flying: bool,
+    pub sleeping: bool,
+    pub living_flags: i8,
+    pub sleep_timer: u32,
+    pub health: f32,
+    pub absorption: f32,
+    pub food: i32,
+    pub saturation: f32,
+    pub exhaustion: f32,
+    pub food_timer: i32,
+    pub fire_ticks: i32,
+    pub air: i32,
+    pub ticks_frozen: i32,
+    pub fall_distance: f64,
+    pub selected: usize,
+    pub effects_tick_count: i32,
+    pub shield_cooldown: u32,
+    pub rare: Arc<CowGuestRare>,
+}
+
 impl CowGuestRecord {
     pub fn to_guest_snapshot(&self, game_time: i64) -> GuestSnapshot {
-        let motion = self.motion.as_ref().map(|m_arc| {
+        let r = &self.rare;
+        let motion = r.motion.as_ref().map(|m_arc| {
             let mut m = (**m_arc).clone();
             let pos = Vec3::new(self.position[0], self.position[1], self.position[2]);
             m.position = pos;
@@ -132,16 +138,16 @@ impl CowGuestRecord {
             m.health.food.exhaustion = self.exhaustion;
             m.health.food.timer = self.food_timer;
             m.health.game_time = game_time;
-            m.invulnerable = self.game_mode == 1 || self.game_mode == 3;
-            m.may_fly = m.invulnerable || self.allow_flight;
-            m.spectator = self.game_mode == 3;
+            m.invulnerable = r.game_mode == 1 || r.game_mode == 3;
+            m.may_fly = m.invulnerable || r.allow_flight;
+            m.spectator = r.game_mode == 3;
             m.flying = self.flying;
-            m.flying_speed = self.flying_speed;
+            m.flying_speed = r.flying_speed;
             m
         });
         GuestSnapshot {
             uuid: self.uuid,
-            dimension: self.dimension.to_string(),
+            dimension: r.dimension.to_string(),
             position: self.position,
             velocity: self.velocity,
             yaw: self.yaw,
@@ -149,26 +155,26 @@ impl CowGuestRecord {
             head_yaw: self.head_yaw,
             on_ground: self.on_ground,
             ground: self.ground,
-            game_mode: self.game_mode,
-            previous_game_mode: self.previous_game_mode,
+            game_mode: r.game_mode,
+            previous_game_mode: r.previous_game_mode,
             flying: self.flying,
-            flying_speed: self.flying_speed,
-            allow_flight: self.allow_flight,
+            flying_speed: r.flying_speed,
+            allow_flight: r.allow_flight,
             sprinting: self.sprinting,
             sneaking: self.sneaking,
             fall_flying: self.fall_flying,
             sleeping: self.sleeping,
-            shoulders: self.shoulders,
+            shoulders: r.shoulders,
             living_flags: self.living_flags,
-            stuck: self.stuck,
-            bed: self.bed,
+            stuck: r.stuck,
+            bed: r.bed,
             sleep_timer: self.sleep_timer,
-            vehicle: self.vehicle,
-            vehicle_order: self.vehicle_order,
-            vehicle_good: self.vehicle_good,
-            spawn: self.spawn,
-            respawn_elsewhere: self.respawn_elsewhere.clone(),
-            last_death: self.last_death.clone(),
+            vehicle: r.vehicle,
+            vehicle_order: r.vehicle_order,
+            vehicle_good: r.vehicle_good,
+            spawn: r.spawn,
+            respawn_elsewhere: r.respawn_elsewhere.clone(),
+            last_death: r.last_death.clone(),
             health: self.health,
             absorption: self.absorption,
             food: self.food,
@@ -179,33 +185,33 @@ impl CowGuestRecord {
             air: self.air,
             ticks_frozen: self.ticks_frozen,
             fall_distance: self.fall_distance,
-            xp_level: self.xp_level,
-            xp_progress: self.xp_progress,
-            xp_total: self.xp_total,
-            xp_seed: self.xp_seed,
-            inventory: (*self.inventory).clone(),
-            armor: (*self.armor).clone(),
-            offhand: (*self.offhand).clone(),
-            carried: (*self.carried).clone(),
-            ender_items: (*self.ender_items).clone(),
+            xp_level: r.xp_level,
+            xp_progress: r.xp_progress,
+            xp_total: r.xp_total,
+            xp_seed: r.xp_seed,
+            inventory: (*r.inventory).clone(),
+            armor: (*r.armor).clone(),
+            offhand: (*r.offhand).clone(),
+            carried: (*r.carried).clone(),
+            ender_items: (*r.ender_items).clone(),
             selected: self.selected,
-            craft_grid: (*self.craft_grid).clone(),
-            craft_result: (*self.craft_result).clone(),
-            effects: (*self.effects).clone(),
+            craft_grid: (*r.craft_grid).clone(),
+            craft_result: (*r.craft_result).clone(),
+            effects: (*r.effects).clone(),
             effects_tick_count: self.effects_tick_count,
-            effects_changes: self.effects_changes,
+            effects_changes: r.effects_changes,
             shield_cooldown: self.shield_cooldown,
-            cooldowns: (*self.cooldowns).clone(),
-            recipe_book: (*self.recipe_book).clone(),
-            advancements: (*self.advancements).clone(),
-            stats: (*self.stats).clone(),
-            seen_credits: self.seen_credits,
-            post_effects: (*self.post_effects).clone(),
-            attachments: (*self.attachments).clone(),
-            saved: (*self.saved).clone(),
-            hook: self.hook.clone(),
+            cooldowns: (*r.cooldowns).clone(),
+            recipe_book: (*r.recipe_book).clone(),
+            advancements: (*r.advancements).clone(),
+            stats: (*r.stats).clone(),
+            seen_credits: r.seen_credits,
+            post_effects: (*r.post_effects).clone(),
+            attachments: (*r.attachments).clone(),
+            saved: (*r.saved).clone(),
+            hook: r.hook.clone(),
             motion,
-            play_continuity: self.play_continuity.clone(),
+            play_continuity: r.play_continuity.clone(),
         }
     }
 }
@@ -230,12 +236,11 @@ pub struct CowGuestPrev {
     pub cooldowns: Option<Arc<horizon_client::cooldowns::Cooldowns>>,
     pub motion: Option<Arc<horizon_client::motion::PlayerMotion>>,
     pub play_continuity: Option<Arc<GuestPlayContinuitySnapshot>>,
+    pub rare: Option<Arc<CowGuestRare>>,
 }
 
 #[derive(Clone)]
-pub struct CowLevelRecord {
-    pub chunk_changes: Vec<((i32, i32), Option<Arc<Chunk>>)>,
-    pub be_changes: Vec<((i32, i32, i32), Option<Arc<BlockEntity>>)>,
+pub struct CowLevelRare {
     pub be_ticker_order: Arc<Vec<(i32, i32, i32)>>,
     pub be_asleep: Arc<Vec<(i32, i32, i32)>>,
     pub block_names: Arc<FxHashMap<(i32, i32, i32), Tag>>,
@@ -250,39 +255,24 @@ pub struct CowLevelRecord {
     pub portals_entities: Arc<HashMap<u32, horizon_client::nether_portal::PortalState>>,
     pub lectern_pulses: Arc<Vec<((i32, i32, i32), i32)>>,
     pub lid_openers: Arc<HashMap<(i32, i32, i32), i32>>,
-    pub inhabited_changes: Vec<((i32, i32), Option<i64>)>,
-    pub end_clock: i64,
-    pub random: LevelRandom,
+    pub inhabited_ticking: Arc<Vec<(i32, i32)>>,
     pub forced_chunks: Arc<HashSet<(i32, i32)>>,
-    pub chunk_tick_changes: Vec<((i32, i32), Option<Arc<(ChunkTicks, ChunkTicks)>>)>,
-    pub random_tick_value: i32,
     pub comparator_outputs: Arc<FxHashMap<BlockPos, i32>>,
     pub torch_toggles: Arc<Vec<(BlockPos, i64)>>,
     pub moving_pistons: Arc<Vec<(BlockPos, MovingPiston)>>,
     pub piston_pushes: Arc<Vec<(BlockPos, MovingPiston, f32)>>,
     pub block_events: Arc<VecDeque<BlockEventData>>,
     pub hoppers: Arc<FxHashMap<(i32, i32, i32), super::super::machines::HopperState>>,
-    pub mob_changes: Vec<(u32, Option<Arc<super::super::Mob>>)>,
-    pub mob_order_changed: Option<Arc<Vec<u32>>>,
-    pub dropped_changes: Vec<(u32, Option<(Arc<super::super::ItemEntity>, i64, bool)>)>,
-    pub dropped_order_changed: Option<Arc<Vec<u32>>>,
-    pub dropped_is_full: bool,
     pub orbs: Arc<horizon_client::join_seq::JoinList<super::super::ExperienceOrb>>,
-    pub orbs_age_delta: u32,
     pub projectiles:
         Arc<horizon_client::join_seq::JoinList<horizon_client::projectiles::Projectile, false>>,
     pub boats: Arc<horizon_client::join_seq::JoinList<horizon_gameplay::boats::Boat, false>>,
-    pub carts_changes:
-        Vec<(u32, Option<(Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>)>,
-    pub carts_order_changed: Option<Arc<Vec<u32>>>,
-    pub carts_is_full: bool,
     pub tnts: Arc<horizon_client::join_seq::JoinList<horizon_gameplay::tnt::PrimedTnt>>,
     pub falling: Arc<horizon_client::join_seq::JoinList<Box<super::super::FallingBlock>, false>>,
     pub paintings: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Painting>>,
     pub item_frames: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>>,
     pub armor_stands: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>>,
     pub cushions: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Cushion>>,
-    pub cushions_check_delta: u32,
     pub others: Arc<horizon_client::join_seq::ResidentList<super::super::commands::OtherEntity>>,
     pub crystals: Arc<horizon_client::join_seq::JoinList<super::super::dragon::Crystal>>,
     pub dragon: Option<Arc<DragonSnapshot>>,
@@ -291,8 +281,6 @@ pub struct CowLevelRecord {
     pub breath_clouds: Arc<Vec<BreathSnapshot>>,
     pub thrown_potions: Arc<ThrownPotionsSnapshot>,
     pub knot_ids: Arc<HashMap<[i32; 3], u32>>,
-    pub persist_uuid_changes: Vec<(u32, Option<[i32; 4]>)>,
-    pub persist_raw_changes: Vec<(u32, Option<Arc<Tag>>)>,
     pub persist_passenger_slots: Arc<HashMap<u32, Vec<super::super::persist::PassengerSlot>>>,
     pub raids_mem: Option<Arc<Raids>>,
     pub raid_runtime: Arc<RaidRuntimeSnapshot>,
@@ -302,12 +290,211 @@ pub struct CowLevelRecord {
 }
 
 #[derive(Clone)]
-pub struct ServerTickRecord {
+pub struct CowLevelDeltas {
+    pub chunk_changes: Box<[((i32, i32), Option<Arc<Chunk>>)]>,
+    pub be_changes: Box<[((i32, i32, i32), Option<Arc<BlockEntity>>)]>,
+    pub inhabited_changes: Box<[((i32, i32), Option<i64>)]>,
+    pub chunk_tick_changes: Box<[((i32, i32), Option<Arc<(ChunkTicks, ChunkTicks)>>)]>,
+    pub mob_changes: Vec<(u32, Option<Arc<super::super::Mob>>)>,
+    pub mob_order_changed: Option<Arc<Vec<u32>>>,
+    pub dropped_changes: Box<[(u32, Option<(Arc<super::super::ItemEntity>, i64, bool)>)]>,
+    pub dropped_order_changed: Option<Arc<Vec<u32>>>,
+    pub carts_changes:
+        Box<[(u32, Option<(Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>)]>,
+    pub carts_order_changed: Option<Arc<Vec<u32>>>,
+    pub persist_uuid_changes: Box<[(u32, Option<[i32; 4]>)]>,
+    pub persist_raw_changes: Box<[(u32, Option<Arc<Tag>>)]>,
+}
+
+impl CowLevelDeltas {
+    pub fn is_empty(&self) -> bool {
+        self.chunk_changes.is_empty()
+            && self.be_changes.is_empty()
+            && self.inhabited_changes.is_empty()
+            && self.chunk_tick_changes.is_empty()
+            && self.mob_changes.is_empty()
+            && self.mob_order_changed.is_none()
+            && self.dropped_changes.is_empty()
+            && self.dropped_order_changed.is_none()
+            && self.carts_changes.is_empty()
+            && self.carts_order_changed.is_none()
+            && self.persist_uuid_changes.is_empty()
+            && self.persist_raw_changes.is_empty()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_vecs(
+        chunk_changes: Vec<((i32, i32), Option<Arc<Chunk>>)>,
+        be_changes: Vec<((i32, i32, i32), Option<Arc<BlockEntity>>)>,
+        inhabited_changes: Vec<((i32, i32), Option<i64>)>,
+        chunk_tick_changes: Vec<((i32, i32), Option<Arc<(ChunkTicks, ChunkTicks)>>)>,
+        mut mob_changes: Vec<(u32, Option<Arc<super::super::Mob>>)>,
+        mob_order_changed: Option<Arc<Vec<u32>>>,
+        dropped_changes: Vec<(u32, Option<(Arc<super::super::ItemEntity>, i64, bool)>)>,
+        dropped_order_changed: Option<Arc<Vec<u32>>>,
+        carts_changes: Vec<(u32, Option<(Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>)>,
+        carts_order_changed: Option<Arc<Vec<u32>>>,
+        persist_uuid_changes: Vec<(u32, Option<[i32; 4]>)>,
+        persist_raw_changes: Vec<(u32, Option<Arc<Tag>>)>,
+    ) -> Option<Box<Self>> {
+        if chunk_changes.is_empty()
+            && be_changes.is_empty()
+            && inhabited_changes.is_empty()
+            && chunk_tick_changes.is_empty()
+            && mob_changes.is_empty()
+            && mob_order_changed.is_none()
+            && dropped_changes.is_empty()
+            && dropped_order_changed.is_none()
+            && carts_changes.is_empty()
+            && carts_order_changed.is_none()
+            && persist_uuid_changes.is_empty()
+            && persist_raw_changes.is_empty()
+        {
+            return None;
+        }
+        mob_changes.shrink_to_fit();
+        Some(Box::new(Self {
+            chunk_changes: chunk_changes.into_boxed_slice(),
+            be_changes: be_changes.into_boxed_slice(),
+            inhabited_changes: inhabited_changes.into_boxed_slice(),
+            chunk_tick_changes: chunk_tick_changes.into_boxed_slice(),
+            mob_changes,
+            mob_order_changed,
+            dropped_changes: dropped_changes.into_boxed_slice(),
+            dropped_order_changed,
+            carts_changes: carts_changes.into_boxed_slice(),
+            carts_order_changed,
+            persist_uuid_changes: persist_uuid_changes.into_boxed_slice(),
+            persist_raw_changes: persist_raw_changes.into_boxed_slice(),
+        }))
+    }
+}
+
+#[derive(Clone)]
+pub struct CowLevelRecord {
+    pub end_clock: i64,
+    pub random: LevelRandom,
+    pub random_tick_value: i32,
+    pub orbs_age_delta: u32,
+    pub cushions_check_delta: u32,
+    pub dropped_is_full: bool,
+    pub carts_is_full: bool,
+    pub rare: Arc<CowLevelRare>,
+    pub deltas: Option<Box<CowLevelDeltas>>,
+}
+
+impl CowLevelRecord {
+    #[inline]
+    pub fn chunk_changes(&self) -> &[((i32, i32), Option<Arc<Chunk>>)] {
+        self.deltas.as_deref().map_or(&[], |d| &d.chunk_changes)
+    }
+    #[inline]
+    pub fn be_changes(&self) -> &[((i32, i32, i32), Option<Arc<BlockEntity>>)] {
+        self.deltas.as_deref().map_or(&[], |d| &d.be_changes)
+    }
+    #[inline]
+    pub fn inhabited_changes(&self) -> &[((i32, i32), Option<i64>)] {
+        self.deltas.as_deref().map_or(&[], |d| &d.inhabited_changes)
+    }
+    #[inline]
+    pub fn chunk_tick_changes(&self) -> &[((i32, i32), Option<Arc<(ChunkTicks, ChunkTicks)>>)] {
+        self.deltas.as_deref().map_or(&[], |d| &d.chunk_tick_changes)
+    }
+    #[inline]
+    pub fn mob_changes(&self) -> &[(u32, Option<Arc<super::super::Mob>>)] {
+        self.deltas.as_deref().map_or(&[], |d| &d.mob_changes)
+    }
+    #[inline]
+    pub fn mob_order_changed(&self) -> Option<&Arc<Vec<u32>>> {
+        self.deltas.as_deref().and_then(|d| d.mob_order_changed.as_ref())
+    }
+    #[inline]
+    pub fn dropped_changes(&self) -> &[(u32, Option<(Arc<super::super::ItemEntity>, i64, bool)>)] {
+        self.deltas.as_deref().map_or(&[], |d| &d.dropped_changes)
+    }
+    #[inline]
+    pub fn dropped_order_changed(&self) -> Option<&Arc<Vec<u32>>> {
+        self.deltas
+            .as_deref()
+            .and_then(|d| d.dropped_order_changed.as_ref())
+    }
+    #[inline]
+    pub fn carts_changes(
+        &self,
+    ) -> &[(u32, Option<(Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>)] {
+        self.deltas.as_deref().map_or(&[], |d| &d.carts_changes)
+    }
+    #[inline]
+    pub fn carts_order_changed(&self) -> Option<&Arc<Vec<u32>>> {
+        self.deltas
+            .as_deref()
+            .and_then(|d| d.carts_order_changed.as_ref())
+    }
+    #[inline]
+    pub fn persist_uuid_changes(&self) -> &[(u32, Option<[i32; 4]>)] {
+        self.deltas
+            .as_deref()
+            .map_or(&[], |d| &d.persist_uuid_changes)
+    }
+    #[inline]
+    pub fn persist_raw_changes(&self) -> &[(u32, Option<Arc<Tag>>)] {
+        self.deltas
+            .as_deref()
+            .map_or(&[], |d| &d.persist_raw_changes)
+    }
+}
+
+#[derive(Clone)]
+pub enum TickLevels {
+    Single((Dim, CowLevelRecord)),
+    Multi(Box<[(Dim, CowLevelRecord)]>),
+}
+
+impl TickLevels {
+    pub fn from_vec(mut v: Vec<(Dim, CowLevelRecord)>) -> Self {
+        if v.len() == 1 {
+            Self::Single(v.pop().unwrap())
+        } else {
+            Self::Multi(v.into_boxed_slice())
+        }
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[(Dim, CowLevelRecord)] {
+        match self {
+            Self::Single(pair) => std::slice::from_ref(pair),
+            Self::Multi(b) => b,
+        }
+    }
+
+    #[inline]
+    pub fn as_mut_slice(&mut self) -> &mut [(Dim, CowLevelRecord)] {
+        match self {
+            Self::Single(pair) => std::slice::from_mut(pair),
+            Self::Multi(b) => b,
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    #[inline]
+    pub fn iter(&self) -> std::slice::Iter<'_, (Dim, CowLevelRecord)> {
+        self.as_slice().iter()
+    }
+
+    #[inline]
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, (Dim, CowLevelRecord)> {
+        self.as_mut_slice().iter_mut()
+    }
+}
+
+#[derive(Clone)]
+pub struct ServerTickGlobals {
     pub anchor_ids: Arc<HashSet<u128>>,
     pub policy: RollbackPolicy,
-    pub game_time: i64,
-    pub day_time: i64,
-    pub weather: Weather,
     pub health_rules: HealthRules,
     pub rules: Arc<GameRules>,
     pub border: Arc<WorldBorder>,
@@ -327,16 +514,7 @@ pub struct ServerTickRecord {
     pub command_clocks: Arc<BTreeMap<String, (i64, super::super::chat::WorldClock)>>,
     pub world_spawn: Option<[i32; 3]>,
     pub world_spawn_angle: [f32; 2],
-    pub next_entity: u32,
-    pub ticked_entities_through: u32,
-    pub det_rng_uniquifier: i64,
     pub tnt_seq: Arc<Vec<(u64, [i32; 3], u32)>>,
-    pub ordered_state: Arc<OrderedStateSnapshot>,
-    pub cat_tick: i32,
-    pub phantom_tick: i32,
-    pub patrol_next_tick: i32,
-    pub trader_tick_delay: i32,
-    pub trader_dirty: bool,
     pub village_siege: VillageSiegeSnapshot,
     pub player_extra: Arc<Option<Tag>>,
     pub shoulder_time: Arc<HashMap<[i32; 4], i64>>,
@@ -357,12 +535,29 @@ pub struct ServerTickRecord {
     pub command_storage: Arc<CommandStorage>,
     pub stopwatches_elapsed: Arc<BTreeMap<String, i64>>,
     pub cmd_post_effects: Arc<Vec<String>>,
-    pub guests: Vec<CowGuestRecord>,
-    pub levels: Vec<(Dim, CowLevelRecord)>,
     pub mob_players: Arc<FxHashMap<u32, u32>>,
     pub client_using: Option<(usize, u32)>,
     pub client_use_duration: i32,
     pub client_crossbow_sounds: [bool; 2],
+}
+
+#[derive(Clone)]
+pub struct ServerTickRecord {
+    pub game_time: i64,
+    pub day_time: i64,
+    pub weather: Weather,
+    pub next_entity: u32,
+    pub ticked_entities_through: u32,
+    pub det_rng_uniquifier: i64,
+    pub ordered_state: Arc<OrderedStateSnapshot>,
+    pub cat_tick: i32,
+    pub phantom_tick: i32,
+    pub patrol_next_tick: i32,
+    pub trader_tick_delay: i32,
+    pub trader_dirty: bool,
+    pub globals: Arc<ServerTickGlobals>,
+    pub guests: Arc<[CowGuestRecord]>,
+    pub levels: TickLevels,
 }
 
 pub struct ServerSegment {
@@ -399,7 +594,7 @@ impl ServerSegment {
         let mut dim_table: Vec<Dim> = Vec::new();
         let mut batches: Vec<(u16, u16, Vec<MobCompactPatch>)> = Vec::new();
         for (t_idx, rec) in self.ticks.iter_mut().enumerate() {
-            for (dim, lrec) in &mut rec.levels {
+            for (dim, lrec) in rec.levels.iter_mut() {
                 let d_idx = match dim_table.iter().position(|d| d == dim) {
                     Some(i) => i as u16,
                     None => {
@@ -409,9 +604,15 @@ impl ServerSegment {
                     }
                 };
                 let known = known_by_dim.entry(*dim).or_default();
+                let Some(d) = lrec.deltas.as_mut() else {
+                    continue;
+                };
+                if d.mob_changes.is_empty() {
+                    continue;
+                }
                 let mut kept_changes = Vec::new();
                 let mut tick_patches = Vec::new();
-                for (id, opt) in std::mem::take(&mut lrec.mob_changes) {
+                for (id, opt) in std::mem::take(&mut d.mob_changes) {
                     match opt {
                         None => {
                             known.remove(&id);
@@ -426,7 +627,11 @@ impl ServerSegment {
                         }
                     }
                 }
-                lrec.mob_changes = kept_changes;
+                kept_changes.shrink_to_fit();
+                d.mob_changes = kept_changes;
+                if d.is_empty() {
+                    lrec.deltas = None;
+                }
                 if !tick_patches.is_empty() {
                     batches.push((t_idx as u16, d_idx, tick_patches));
                 }
@@ -456,7 +661,7 @@ impl ServerSegment {
         let mut omitted_by_tick: Vec<HashMap<Dim, HashSet<u32>>> =
             vec![HashMap::new(); self.ticks.len()];
         for (t_idx, rec) in self.ticks.iter().enumerate() {
-            for (dim, lrec) in &rec.levels {
+            for (dim, lrec) in rec.levels.iter() {
                 let d_idx = match dim_table.iter().position(|d| d == dim) {
                     Some(i) => i as u16,
                     None => {
@@ -467,7 +672,7 @@ impl ServerSegment {
                 };
                 let known = known_by_dim.entry(*dim).or_default();
                 let mut tick_patches = Vec::new();
-                for &(id, ref opt) in &lrec.mob_changes {
+                for &(id, ref opt) in lrec.mob_changes() {
                     match opt {
                         None => {
                             known.remove(&id);
@@ -518,6 +723,7 @@ pub struct CowLevelPrev {
     pub border_tag: Option<Tag>,
     pub border: Option<Arc<WorldBorder>>,
     pub inhabited: FxHashMap<(i32, i32), i64>,
+    pub inhabited_ticking: Option<Arc<Vec<(i32, i32)>>>,
     pub inhabited_dirty_since_hdr: bool,
     pub inhabited_hdr_arc: Option<Arc<FxHashMap<(i32, i32), i64>>>,
     pub forced_chunks: Option<Arc<HashSet<(i32, i32)>>>,
@@ -531,23 +737,31 @@ pub struct CowLevelPrev {
     pub tnts_stamp: Option<horizon_client::join_seq::ListStamp>,
     pub tnts: Option<Arc<horizon_client::join_seq::JoinList<horizon_gameplay::tnt::PrimedTnt>>>,
     pub proj_stamp: Option<horizon_client::join_seq::ListStamp>,
-    pub projectiles:
-        Option<Arc<horizon_client::join_seq::JoinList<horizon_client::projectiles::Projectile, false>>>,
+    pub projectiles: Option<
+        Arc<horizon_client::join_seq::JoinList<horizon_client::projectiles::Projectile, false>>,
+    >,
     pub boats_stamp: Option<horizon_client::join_seq::ListStamp>,
-    pub boats: Option<Arc<horizon_client::join_seq::JoinList<horizon_gameplay::boats::Boat, false>>>,
+    pub boats:
+        Option<Arc<horizon_client::join_seq::JoinList<horizon_gameplay::boats::Boat, false>>>,
     pub carts_stamp: Option<horizon_client::join_seq::ListStamp>,
     pub carts_map: FxHashMap<u32, (Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>,
     pub carts_order: Vec<u32>,
     pub falling_stamp: Option<horizon_client::join_seq::ListStamp>,
-    pub falling: Option<Arc<horizon_client::join_seq::JoinList<Box<super::super::FallingBlock>, false>>>,
+    pub falling: Option<
+        Arc<horizon_client::join_seq::JoinList<Box<super::super::FallingBlock>, false>>,
+    >,
     pub paintings_stamp: Option<horizon_client::join_seq::ListStamp>,
-    pub paintings: Option<Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Painting>>>,
+    pub paintings:
+        Option<Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Painting>>>,
     pub frames_stamp: Option<horizon_client::join_seq::ListStamp>,
-    pub item_frames: Option<Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>>>,
+    pub item_frames:
+        Option<Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>>>,
     pub stands_stamp: Option<horizon_client::join_seq::ListStamp>,
-    pub armor_stands: Option<Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>>>,
+    pub armor_stands:
+        Option<Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>>>,
     pub cushions_stamp: Option<horizon_client::join_seq::ListStamp>,
-    pub cushions: Option<Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Cushion>>>,
+    pub cushions:
+        Option<Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Cushion>>>,
     pub crystals_stamp: Option<horizon_client::join_seq::ListStamp>,
     pub crystals: Option<Arc<horizon_client::join_seq::JoinList<super::super::dragon::Crystal>>>,
     pub knot_ids: Option<Arc<HashMap<[i32; 3], u32>>>,
@@ -566,11 +780,9 @@ pub struct CowLevelPrev {
         Option<Arc<HashMap<u32, Vec<super::super::persist::PassengerSlot>>>>,
     pub lid_openers: Option<Arc<HashMap<(i32, i32, i32), i32>>>,
     pub lectern_pulses: Option<Arc<Vec<((i32, i32, i32), i32)>>>,
-    pub portals_entities:
-        Option<Arc<HashMap<u32, horizon_client::nether_portal::PortalState>>>,
+    pub portals_entities: Option<Arc<HashMap<u32, horizon_client::nether_portal::PortalState>>>,
     pub chest_openers: Option<Arc<Vec<((i32, i32, i32), (i32, f64))>>>,
-    pub shulker_anims:
-        Option<Arc<Vec<([i32; 3], horizon_client::block_entity_anim::Shulker)>>>,
+    pub shulker_anims: Option<Arc<Vec<([i32; 3], horizon_client::block_entity_anim::Shulker)>>>,
     pub gateway_anims:
         Option<Arc<Vec<([i32; 3], horizon_client::block_entity_anim::EndGateway)>>>,
     pub hoppers: Option<Arc<FxHashMap<(i32, i32, i32), super::super::machines::HopperState>>>,
@@ -579,6 +791,7 @@ pub struct CowLevelPrev {
     pub moving_pistons: Option<Arc<Vec<(BlockPos, MovingPiston)>>>,
     pub piston_pushes: Option<Arc<Vec<(BlockPos, MovingPiston, f32)>>>,
     pub block_events: Option<Arc<VecDeque<BlockEventData>>>,
+    pub rare: Option<Arc<CowLevelRare>>,
 }
 
 #[derive(Default)]
@@ -589,8 +802,7 @@ pub struct CowGlobalPrev {
     pub command_clocks: Option<Arc<BTreeMap<String, (i64, super::super::chat::WorldClock)>>>,
     pub fangs: Option<Arc<horizon_client::join_seq::ResidentList<super::super::fangs::Fangs>>>,
     pub ominous_spawners: Option<Arc<Vec<(u32, Tag)>>>,
-    pub portals_entities:
-        Option<Arc<HashMap<u32, horizon_client::nether_portal::PortalState>>>,
+    pub portals_entities: Option<Arc<HashMap<u32, horizon_client::nether_portal::PortalState>>>,
     pub lectern_pulses: Option<Arc<Vec<((i32, i32, i32), i32)>>>,
     pub lid_openers: Option<Arc<HashMap<(i32, i32, i32), i32>>>,
     pub entity_attachments: Option<Arc<FxHashMap<u32, Attachments>>>,
@@ -616,6 +828,8 @@ pub struct CowGlobalPrev {
     pub cmd_post_effects: Option<Arc<Vec<String>>>,
     pub mob_players: Option<Arc<FxHashMap<u32, u32>>>,
     pub player_attachments: Option<Arc<horizon_mod_runtime::attachments::ResidentAttachments>>,
+    pub globals: Option<Arc<ServerTickGlobals>>,
+    pub guests_slice: Option<Arc<[CowGuestRecord]>>,
     pub guests: HashMap<u128, CowGuestPrev>,
     pub levels: HashMap<Dim, CowLevelPrev>,
 }

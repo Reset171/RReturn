@@ -106,8 +106,9 @@ pub fn disk_to_guest_play_cont(d: &DiskGuestPlayCont) -> GuestPlayContinuitySnap
 }
 
 pub fn cow_guest_to_disk(g: &CowGuestRecord) -> DiskCowGuest {
+    let r = &g.rare;
     let fx_holder = PlayerEffects {
-        list: (*g.effects).clone(),
+        list: (*r.effects).clone(),
         ..Default::default()
     };
     let effects = fx_holder
@@ -115,13 +116,13 @@ pub fn cow_guest_to_disk(g: &CowGuestRecord) -> DiskCowGuest {
         .iter()
         .map(DiskSavedEffect::from_live)
         .collect();
-    let cooldowns = extract_active_cooldowns(&g.cooldowns)
+    let cooldowns = extract_active_cooldowns(&r.cooldowns)
         .into_iter()
         .map(|(grp, ticks)| (grp.to_string(), ticks))
         .collect();
     let meta = DiskGuestMeta {
         uuid: g.uuid,
-        dimension: g.dimension.as_ref().to_owned(),
+        dimension: r.dimension.as_ref().to_owned(),
         position: g.position,
         velocity: [g.velocity.x, g.velocity.y, g.velocity.z],
         yaw: g.yaw,
@@ -131,23 +132,23 @@ pub fn cow_guest_to_disk(g: &CowGuestRecord) -> DiskCowGuest {
         ground_horizontal_collision: g.ground.horizontal_collision,
         ground_no_blocks: g.ground.on_ground_no_blocks,
         supporting_block: g.ground.supporting_block.map(|p| [p.x, p.y, p.z]),
-        game_mode: g.game_mode,
-        previous_game_mode: g.previous_game_mode,
+        game_mode: r.game_mode,
+        previous_game_mode: r.previous_game_mode,
         flying: g.flying,
-        flying_speed: g.flying_speed,
-        allow_flight: g.allow_flight,
+        flying_speed: r.flying_speed,
+        allow_flight: r.allow_flight,
         sprinting: g.sprinting,
         sneaking: g.sneaking,
         fall_flying: g.fall_flying,
         sleeping: g.sleeping,
-        shoulders: g.shoulders,
+        shoulders: r.shoulders,
         living_flags: g.living_flags,
-        stuck: g.stuck,
-        bed: g.bed,
+        stuck: r.stuck,
+        bed: r.bed,
         sleep_timer: g.sleep_timer,
-        vehicle: g.vehicle,
-        vehicle_order: g.vehicle_order,
-        vehicle_good: g.vehicle_good,
+        vehicle: r.vehicle,
+        vehicle_order: r.vehicle_order,
+        vehicle_good: r.vehicle_good,
         health: g.health,
         absorption: g.absorption,
         food: g.food,
@@ -158,68 +159,68 @@ pub fn cow_guest_to_disk(g: &CowGuestRecord) -> DiskCowGuest {
         air: g.air,
         ticks_frozen: g.ticks_frozen,
         fall_distance: g.fall_distance,
-        xp_level: g.xp_level,
-        xp_progress: g.xp_progress,
-        xp_total: g.xp_total,
-        xp_seed: g.xp_seed,
+        xp_level: r.xp_level,
+        xp_progress: r.xp_progress,
+        xp_total: r.xp_total,
+        xp_seed: r.xp_seed,
         selected: g.selected as u32,
-        inventory: items_to_raw_nbt(&g.inventory),
+        inventory: items_to_raw_nbt(&r.inventory),
         armor: [
-            pack_opt_item(&g.armor[0]),
-            pack_opt_item(&g.armor[1]),
-            pack_opt_item(&g.armor[2]),
-            pack_opt_item(&g.armor[3]),
+            pack_opt_item(&r.armor[0]),
+            pack_opt_item(&r.armor[1]),
+            pack_opt_item(&r.armor[2]),
+            pack_opt_item(&r.armor[3]),
         ],
-        offhand: pack_opt_item(&g.offhand),
-        carried: pack_opt_item(&g.carried),
+        offhand: pack_opt_item(&r.offhand),
+        carried: pack_opt_item(&r.carried),
         craft_grid: [
-            pack_opt_item(&g.craft_grid[0]),
-            pack_opt_item(&g.craft_grid[1]),
-            pack_opt_item(&g.craft_grid[2]),
-            pack_opt_item(&g.craft_grid[3]),
+            pack_opt_item(&r.craft_grid[0]),
+            pack_opt_item(&r.craft_grid[1]),
+            pack_opt_item(&r.craft_grid[2]),
+            pack_opt_item(&r.craft_grid[3]),
         ],
-        craft_result: pack_opt_item(&g.craft_result),
-        ender_items: items_to_raw_nbt(&g.ender_items),
+        craft_result: pack_opt_item(&r.craft_result),
+        ender_items: items_to_raw_nbt(&r.ender_items),
         shield_cooldown: g.shield_cooldown,
         cooldowns,
-        seen_credits: g.seen_credits,
-        post_effects: (*g.post_effects).clone(),
+        seen_credits: r.seen_credits,
+        post_effects: (*r.post_effects).clone(),
         effects,
         effects_tick_count: g.effects_tick_count,
-        effects_changes: g.effects_changes,
-        advancements: g.advancements.criteria.clone(),
-        stats: (*g.stats).clone(),
-        hook: g.hook.as_ref().map(DiskHookMeta::from),
+        effects_changes: r.effects_changes,
+        advancements: r.advancements.criteria.clone(),
+        stats: (*r.stats).clone(),
+        hook: r.hook.as_ref().map(DiskHookMeta::from),
     };
-    let rb = &g.recipe_book;
+    let rb = &r.recipe_book;
     DiskCowGuest {
         meta,
-        dimension: g.dimension.as_ref().to_owned(),
+        dimension: r.dimension.as_ref().to_owned(),
         velocity: [g.velocity.x, g.velocity.y, g.velocity.z],
-        shoulders: g.shoulders,
+        shoulders: r.shoulders,
         living_flags: g.living_flags,
-        stuck: g.stuck,
-        bed: g.bed,
+        stuck: r.stuck,
+        bed: r.bed,
         sleep_timer: g.sleep_timer,
-        vehicle: g.vehicle,
-        vehicle_order: g.vehicle_order,
-        vehicle_good: g.vehicle_good,
-        spawn: g.spawn,
-        respawn_elsewhere: g.respawn_elsewhere.clone(),
-        last_death: g.last_death.clone(),
-        craft_grid: items_to_raw_nbt(&g.craft_grid[..]),
-        craft_result: pack_opt_item(&g.craft_result),
+        vehicle: r.vehicle,
+        vehicle_order: r.vehicle_order,
+        vehicle_good: r.vehicle_good,
+        spawn: r.spawn,
+        respawn_elsewhere: r.respawn_elsewhere.clone(),
+        last_death: r.last_death.clone(),
+        craft_grid: items_to_raw_nbt(&r.craft_grid[..]),
+        craft_result: pack_opt_item(&r.craft_result),
         effects_tick_count: g.effects_tick_count,
-        effects_changes: g.effects_changes,
-        inventory: items_to_raw_nbt(&g.inventory),
-        armor: items_to_raw_nbt(&g.armor[..]),
-        offhand: pack_opt_item(&g.offhand),
-        carried: pack_opt_item(&g.carried),
-        ender_items: items_to_raw_nbt(&g.ender_items),
+        effects_changes: r.effects_changes,
+        inventory: items_to_raw_nbt(&r.inventory),
+        armor: items_to_raw_nbt(&r.armor[..]),
+        offhand: pack_opt_item(&r.offhand),
+        carried: pack_opt_item(&r.carried),
+        ender_items: items_to_raw_nbt(&r.ender_items),
         selected: g.selected,
-        attachments_nbt: pack_tag_bytes(&Tag::Compound(g.attachments.to_nbt())),
-        saved_nbt: g.saved.as_ref().as_ref().map(pack_tag_bytes),
-        stats: (*g.stats).clone(),
+        attachments_nbt: pack_tag_bytes(&Tag::Compound(r.attachments.to_nbt())),
+        saved_nbt: r.saved.as_ref().as_ref().map(pack_tag_bytes),
+        stats: (*r.stats).clone(),
         recipe_book: (
             rb.open[0],
             rb.open[1],
@@ -232,7 +233,7 @@ pub fn cow_guest_to_disk(g: &CowGuestRecord) -> DiskCowGuest {
             rb.recipes.iter().cloned().collect(),
             rb.to_be_displayed.iter().cloned().collect(),
         ),
-        play_continuity: g.play_continuity.as_deref().map(guest_play_cont_to_disk),
+        play_continuity: r.play_continuity.as_deref().map(guest_play_cont_to_disk),
     }
 }
 
@@ -272,51 +273,21 @@ pub fn disk_to_cow_guest(d: &DiskCowGuest) -> CowGuestRecord {
         to_be_displayed: rb.9.iter().cloned().collect::<BTreeSet<_>>(),
         ..RecipeBookSettings::default()
     };
-    CowGuestRecord {
-        uuid: m.uuid,
+    let rare = Arc::new(CowGuestRare {
         dimension: Arc::from(d.dimension.as_str()),
-        position: m.position,
-        velocity: Vec3::new(d.velocity[0], d.velocity[1], d.velocity[2]),
-        yaw: m.yaw,
-        pitch: m.pitch,
-        head_yaw: m.head_yaw,
-        on_ground: m.on_ground,
-        ground: GroundState {
-            on_ground: m.on_ground,
-            horizontal_collision: m.ground_horizontal_collision,
-            on_ground_no_blocks: m.ground_no_blocks,
-            supporting_block: m.supporting_block.map(|p| BlockPos::new(p[0], p[1], p[2])),
-        },
         game_mode: m.game_mode,
         previous_game_mode: m.previous_game_mode,
-        flying: m.flying,
         flying_speed: m.flying_speed,
         allow_flight: m.allow_flight,
-        sprinting: m.sprinting,
-        sneaking: m.sneaking,
-        fall_flying: m.fall_flying,
-        sleeping: m.sleeping,
         shoulders: d.shoulders,
-        living_flags: d.living_flags,
         stuck: d.stuck,
         bed: d.bed,
-        sleep_timer: d.sleep_timer,
         vehicle: d.vehicle,
         vehicle_order: d.vehicle_order,
         vehicle_good: d.vehicle_good,
         spawn: d.spawn,
         respawn_elsewhere: d.respawn_elsewhere.clone(),
         last_death: d.last_death.clone(),
-        health: m.health,
-        absorption: m.absorption,
-        food: m.food,
-        saturation: m.saturation,
-        exhaustion: m.exhaustion,
-        food_timer: m.food_timer,
-        fire_ticks: m.fire_ticks,
-        air: m.air,
-        ticks_frozen: m.ticks_frozen,
-        fall_distance: m.fall_distance,
         xp_level: m.xp_level,
         xp_progress: m.xp_progress,
         xp_total: m.xp_total,
@@ -326,13 +297,10 @@ pub fn disk_to_cow_guest(d: &DiskCowGuest) -> CowGuestRecord {
         offhand: Arc::new(unpack_opt_item(&d.offhand)),
         carried: Arc::new(unpack_opt_item(&d.carried)),
         ender_items: Arc::new(items_from_raw_nbt(&d.ender_items)),
-        selected: d.selected,
         craft_grid: Arc::new(craft_grid),
         craft_result: Arc::new(unpack_opt_item(&d.craft_result)),
         effects: Arc::new(fx.list),
-        effects_tick_count: d.effects_tick_count,
         effects_changes: d.effects_changes,
-        shield_cooldown: m.shield_cooldown,
         cooldowns: Arc::new(cds),
         recipe_book: Arc::new(recipe_book),
         advancements: Arc::new(Progress {
@@ -350,6 +318,42 @@ pub fn disk_to_cow_guest(d: &DiskCowGuest) -> CowGuestRecord {
             .play_continuity
             .as_ref()
             .map(|c| Arc::new(disk_to_guest_play_cont(c))),
+    });
+    CowGuestRecord {
+        uuid: m.uuid,
+        position: m.position,
+        velocity: Vec3::new(d.velocity[0], d.velocity[1], d.velocity[2]),
+        yaw: m.yaw,
+        pitch: m.pitch,
+        head_yaw: m.head_yaw,
+        on_ground: m.on_ground,
+        ground: GroundState {
+            on_ground: m.on_ground,
+            horizontal_collision: m.ground_horizontal_collision,
+            on_ground_no_blocks: m.ground_no_blocks,
+            supporting_block: m.supporting_block.map(|p| BlockPos::new(p[0], p[1], p[2])),
+        },
+        flying: m.flying,
+        sprinting: m.sprinting,
+        sneaking: m.sneaking,
+        fall_flying: m.fall_flying,
+        sleeping: m.sleeping,
+        living_flags: d.living_flags,
+        sleep_timer: d.sleep_timer,
+        health: m.health,
+        absorption: m.absorption,
+        food: m.food,
+        saturation: m.saturation,
+        exhaustion: m.exhaustion,
+        food_timer: m.food_timer,
+        fire_ticks: m.fire_ticks,
+        air: m.air,
+        ticks_frozen: m.ticks_frozen,
+        fall_distance: m.fall_distance,
+        selected: d.selected,
+        effects_tick_count: d.effects_tick_count,
+        shield_cooldown: m.shield_cooldown,
+        rare,
     }
 }
 
@@ -375,9 +379,11 @@ pub fn server_tick_to_disk(
     sec_pool: &mut DiskSectionPoolEncoder,
     omit_mobs: Option<&HashMap<Dim, HashSet<u32>>>,
 ) -> DiskServerTick {
+    let g = &t.globals;
+    let pg = prev.map(|p| &p.globals);
     let command_storage = cow_field_if_changed(
-        prev.map(|p| &p.command_storage),
-        &t.command_storage,
+        pg.map(|p| &p.command_storage),
+        &g.command_storage,
         |s| {
             s.keys()
                 .into_iter()
@@ -414,61 +420,61 @@ pub fn server_tick_to_disk(
         })
         .collect();
     DiskServerTick {
-        anchor_ids: t.anchor_ids.iter().copied().collect(),
-        policy: DiskPolicy::from(t.policy),
+        anchor_ids: g.anchor_ids.iter().copied().collect(),
+        policy: DiskPolicy::from(g.policy),
         game_time: t.game_time,
         day_time: t.day_time,
         weather: weather_to_disk(t.weather),
-        health_rules: DiskHealthRules::from_live(t.health_rules),
-        rules_nbt: cow_field_if_changed(prev.map(|p| &p.rules), &t.rules, |r| {
+        health_rules: DiskHealthRules::from_live(g.health_rules),
+        rules_nbt: cow_field_if_changed(pg.map(|p| &p.rules), &g.rules, |r| {
             pack_tag_bytes(&r.to_nbt().tag)
         }),
-        border_nbt: cow_field_if_changed(prev.map(|p| &p.border), &t.border, |b| {
+        border_nbt: cow_field_if_changed(pg.map(|p| &p.border), &g.border, |b| {
             pack_tag_bytes(&b.pack())
         }),
-        bossbars_nbt: cow_field_if_changed(prev.map(|p| &p.bossbars), &t.bossbars, pack_tag_bytes),
-        sculk_tracker_nbt: pack_tag_bytes(&t.sculk_tracker.to_nbt()),
-        sculk_darkness: t.sculk_darkness,
-        fight_tag: t.fight_tag.as_ref().as_ref().map(pack_tag_bytes),
-        trader_tag: t.trader_tag.as_ref().as_ref().map(pack_tag_bytes),
+        bossbars_nbt: cow_field_if_changed(pg.map(|p| &p.bossbars), &g.bossbars, pack_tag_bytes),
+        sculk_tracker_nbt: pack_tag_bytes(&g.sculk_tracker.to_nbt()),
+        sculk_darkness: g.sculk_darkness,
+        fight_tag: g.fight_tag.as_ref().as_ref().map(pack_tag_bytes),
+        trader_tag: g.trader_tag.as_ref().as_ref().map(pack_tag_bytes),
         rand_sequences_nbt: cow_field_if_changed(
-            prev.map(|p| &p.rand_sequences),
-            &t.rand_sequences,
+            pg.map(|p| &p.rand_sequences),
+            &g.rand_sequences,
             |rs| pack_tag_bytes(&rs.to_nbt()),
         ),
-        difficulty: t.difficulty,
-        difficulty_locked: t.difficulty_locked,
-        clock_rate: t.clock_rate,
-        clock_frozen: t.clock_frozen,
-        time_rate: t.time_rate,
-        time_partial: t.time_partial,
-        time_paused: t.time_paused,
-        command_clocks: t
+        difficulty: g.difficulty,
+        difficulty_locked: g.difficulty_locked,
+        clock_rate: g.clock_rate,
+        clock_frozen: g.clock_frozen,
+        time_rate: g.time_rate,
+        time_partial: g.time_partial,
+        time_paused: g.time_paused,
+        command_clocks: g
             .command_clocks
             .iter()
             .map(|(k, (ticks, c))| (k.clone(), *ticks, c.partial, c.rate, c.paused))
             .collect(),
-        world_spawn: t.world_spawn,
-        world_spawn_angle: t.world_spawn_angle,
+        world_spawn: g.world_spawn,
+        world_spawn_angle: g.world_spawn_angle,
         next_entity: t.next_entity,
         ticked_entities_through: t.ticked_entities_through,
         det_rng_uniquifier: t.det_rng_uniquifier,
-        tnt_seq: (*t.tnt_seq).clone(),
+        tnt_seq: (*g.tnt_seq).clone(),
         cat_tick: t.cat_tick,
         phantom_tick: t.phantom_tick,
         patrol_next_tick: t.patrol_next_tick,
         trader_tick_delay: t.trader_tick_delay,
         trader_dirty: t.trader_dirty,
         village_siege: DiskVillageSiege {
-            tonight: t.village_siege.tonight,
-            set_up: t.village_siege.set_up,
-            zombies_to_spawn: t.village_siege.zombies_to_spawn,
-            next_spawn_time: t.village_siege.next_spawn_time,
-            spot: t.village_siege.spot,
+            tonight: g.village_siege.tonight,
+            set_up: g.village_siege.set_up,
+            zombies_to_spawn: g.village_siege.zombies_to_spawn,
+            next_spawn_time: g.village_siege.next_spawn_time,
+            spot: g.village_siege.spot,
         },
-        player_extra: t.player_extra.as_ref().as_ref().map(pack_tag_bytes),
-        shoulder_time: t.shoulder_time.iter().map(|(&k, &v)| (k, v)).collect(),
-        fangs: cow_field_if_changed(prev.map(|p| &p.fangs), &t.fangs, |v| {
+        player_extra: g.player_extra.as_ref().as_ref().map(pack_tag_bytes),
+        shoulder_time: g.shoulder_time.iter().map(|(&k, &v)| (k, v)).collect(),
+        fangs: cow_field_if_changed(pg.map(|p| &p.fangs), &g.fangs, |v| {
             v.iter()
                 .map(|fg| DiskFangsEntry {
                     id: fg.id,
@@ -484,13 +490,13 @@ pub fn server_tick_to_disk(
                 .collect()
         }),
         ominous_spawners: cow_field_if_changed(
-            prev.map(|p| &p.ominous_spawners),
-            &t.ominous_spawners,
+            pg.map(|p| &p.ominous_spawners),
+            &g.ominous_spawners,
             |v| v.iter().map(|(id, tg)| (*id, pack_tag_bytes(tg))).collect(),
         ),
         portals_entities: cow_field_if_changed(
-            prev.map(|p| &p.portals_entities),
-            &t.portals_entities,
+            pg.map(|p| &p.portals_entities),
+            &g.portals_entities,
             |m| {
                 m.iter()
                     .map(|(&id, &st)| {
@@ -501,36 +507,36 @@ pub fn server_tick_to_disk(
             },
         ),
         end_gateway_cooldowns: cow_field_if_changed(
-            prev.map(|p| &p.end_gateway_cooldowns),
-            &t.end_gateway_cooldowns,
+            pg.map(|p| &p.end_gateway_cooldowns),
+            &g.end_gateway_cooldowns,
             |m| m.iter().map(|(&id, &cd)| (id, cd)).collect(),
         ),
         lectern_pulses: cow_field_if_changed(
-            prev.map(|p| &p.lectern_pulses),
-            &t.lectern_pulses,
+            pg.map(|p| &p.lectern_pulses),
+            &g.lectern_pulses,
             |m| m.iter().map(|&((x, y, z), v)| ([x, y, z], v)).collect(),
         ),
-        player_beds: t
+        player_beds: g
             .player_beds
             .iter()
             .map(|&(d, p)| (d.id().to_owned(), p))
             .collect(),
-        sleep_seen: t.sleep_seen,
+        sleep_seen: g.sleep_seen,
         lead_killers: cow_field_if_changed(
-            prev.map(|p| &p.lead_killers),
-            &t.lead_killers,
+            pg.map(|p| &p.lead_killers),
+            &g.lead_killers,
             |m| {
                 m.iter()
                     .map(|(&id, &(u, d))| (id, u, d.id().to_owned()))
                     .collect()
             },
         ),
-        lid_openers: cow_field_if_changed(prev.map(|p| &p.lid_openers), &t.lid_openers, |m| {
+        lid_openers: cow_field_if_changed(pg.map(|p| &p.lid_openers), &g.lid_openers, |m| {
             m.iter().map(|(&(x, y, z), &c)| ([x, y, z], c)).collect()
         }),
         entity_attachments: cow_field_if_changed(
-            prev.map(|p| &p.entity_attachments),
-            &t.entity_attachments,
+            pg.map(|p| &p.entity_attachments),
+            &g.entity_attachments,
             |m| {
                 m.iter()
                     .map(|(&id, att)| (id, pack_tag_bytes(&Tag::Compound(att.to_nbt()))))
@@ -538,13 +544,13 @@ pub fn server_tick_to_disk(
             },
         ),
         player_attachments: cow_field_if_changed(
-            prev.map(|p| &p.player_attachments),
-            &t.player_attachments,
+            pg.map(|p| &p.player_attachments),
+            &g.player_attachments,
             |pa| pack_tag_bytes(&Tag::Compound(pa.to_nbt())),
         ),
         guest_attachments: cow_field_if_changed(
-            prev.map(|p| &p.guest_attachments),
-            &t.guest_attachments,
+            pg.map(|p| &p.guest_attachments),
+            &g.guest_attachments,
             |m| {
                 m.iter()
                     .map(|(&u, att)| (u, pack_tag_bytes(&Tag::Compound(att.to_nbt()))))
@@ -552,32 +558,32 @@ pub fn server_tick_to_disk(
             },
         ),
         scheduled_events: cow_field_if_changed(
-            prev.map(|p| &p.scheduled_events),
-            &t.scheduled_events,
+            pg.map(|p| &p.scheduled_events),
+            &g.scheduled_events,
             |v| v.iter().map(|s| (s.id.clone(), s.time, s.seq)).collect(),
         ),
-        scoreboard_nbt: cow_field_if_changed(prev.map(|p| &p.scoreboard), &t.scoreboard, |sb| {
+        scoreboard_nbt: cow_field_if_changed(pg.map(|p| &p.scoreboard), &g.scoreboard, |sb| {
             pack_tag_bytes(&sb.pack())
         }),
         command_storage,
         stopwatches_elapsed: cow_field_if_changed(
-            prev.map(|p| &p.stopwatches_elapsed),
-            &t.stopwatches_elapsed,
+            pg.map(|p| &p.stopwatches_elapsed),
+            &g.stopwatches_elapsed,
             |s| s.clone(),
         ),
         cmd_post_effects: cow_field_if_changed(
-            prev.map(|p| &p.cmd_post_effects),
-            &t.cmd_post_effects,
+            pg.map(|p| &p.cmd_post_effects),
+            &g.cmd_post_effects,
             |v| v.clone(),
         ),
         guests: t.guests.iter().map(cow_guest_to_disk).collect(),
         levels,
-        mob_players: cow_field_if_changed(prev.map(|p| &p.mob_players), &t.mob_players, |m| {
+        mob_players: cow_field_if_changed(pg.map(|p| &p.mob_players), &g.mob_players, |m| {
             m.iter().map(|(&k, &v)| (k, v)).collect()
         }),
-        client_using: t.client_using,
-        client_use_duration: t.client_use_duration,
-        client_crossbow_sounds: t.client_crossbow_sounds,
+        client_using: g.client_using,
+        client_use_duration: g.client_use_duration,
+        client_crossbow_sounds: g.client_crossbow_sounds,
     }
 }
 

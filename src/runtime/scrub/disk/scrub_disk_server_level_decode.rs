@@ -37,6 +37,7 @@ pub fn disk_to_cow_level(
     sec_pool: &[Arc<Section>],
     world_seed: i64,
 ) -> CowLevelRecord {
+    let pr = prev.map(|p| &p.rare);
     let mut chunk_tick_changes = Vec::with_capacity(d.chunk_tick_changes.len());
     for &(pos, ref opt) in &d.chunk_tick_changes {
         let pair = opt.as_ref().map(|(bt_vec, ft_vec)| {
@@ -46,51 +47,107 @@ pub fn disk_to_cow_level(
         });
         chunk_tick_changes.push((pos, pair));
     }
-    CowLevelRecord {
-        chunk_changes: d
-            .chunk_changes
+    let chunk_changes: Vec<((i32, i32), Option<Arc<Chunk>>)> = d
+        .chunk_changes
+        .iter()
+        .map(|(p, opt)| {
+            (
+                *p,
+                opt.as_ref()
+                    .and_then(|pc| disk_to_pooled_chunk(pc, sec_pool))
+                    .map(Arc::new),
+            )
+        })
+        .collect();
+    let be_changes: Vec<((i32, i32, i32), Option<Arc<BlockEntity>>)> = d
+        .be_changes
+        .iter()
+        .map(|&(pos, ref enc)| {
+            let be = enc
+                .as_ref()
+                .and_then(|(bn, bytes)| decode_be_from_disk(bn, bytes))
+                .map(|(_, be)| Arc::new(be));
+            ((pos[0], pos[1], pos[2]), be)
+        })
+        .collect();
+    let mob_changes: Vec<(u32, Option<Arc<super::super::Mob>>)> = d
+        .mob_changes
+        .iter()
+        .map(|(id, opt)| {
+            (
+                *id,
+                opt.as_ref()
+                    .and_then(|m| disk_full_to_mob(m, game, false))
+                    .map(Arc::new),
+            )
+        })
+        .collect();
+    let mob_order_changed = d.mob_order_changed.clone().map(Arc::new);
+    let dropped_changes = match d.dropped_nbt.as_ref() {
+        Some(v) => v
             .iter()
-            .map(|(p, opt)| {
-                (
-                    *p,
-                    opt.as_ref()
-                        .and_then(|pc| disk_to_pooled_chunk(pc, sec_pool))
-                        .map(Arc::new),
-                )
+            .filter_map(|(id, nbt, rt)| {
+                disk_server_to_item_entity(*id, nbt, rt)
+                    .map(|it| (it.id, Some((Arc::new(it), game_time, true))))
             })
             .collect(),
-        be_changes: d
-            .be_changes
+        None => Vec::new(),
+    };
+    let dropped_order_changed = d.dropped_nbt.as_ref().map(|v| {
+        Arc::new(
+            v.iter()
+                .filter_map(|(id, nbt, rt)| {
+                    disk_server_to_item_entity(*id, nbt, rt).map(|it| it.id)
+                })
+                .collect(),
+        )
+    });
+    let carts_changes = match d.carts_nbt.as_ref() {
+        Some(v) => v
             .iter()
-            .map(|&(pos, ref enc)| {
-                let be = enc
-                    .as_ref()
-                    .and_then(|(bn, bytes)| decode_be_from_disk(bn, bytes))
-                    .map(|(_, be)| Arc::new(be));
-                ((pos[0], pos[1], pos[2]), be)
+            .filter_map(|raw| {
+                disk_server_to_cart(raw).map(|c| (c.id, Some((Arc::new(c), game_time, false))))
             })
             .collect(),
+        None => Vec::new(),
+    };
+    let carts_order_changed = d.carts_nbt.as_ref().map(|v| {
+        Arc::new(
+            v.iter()
+                .filter_map(|raw| disk_server_to_cart(raw).map(|c| c.id))
+                .collect(),
+        )
+    });
+    let persist_raw_changes: Vec<(u32, Option<Arc<Tag>>)> = d
+        .persist_raw_changes
+        .iter()
+        .map(|(id, opt)| (*id, opt.as_deref().and_then(unpack_tag_bytes).map(Arc::new)))
+        .collect();
+
+    let rare_cand = CowLevelRare {
         be_ticker_order: cow_decode_or_prev(
-            prev.map(|p| &p.be_ticker_order),
+            pr.map(|p| &p.be_ticker_order),
             d.be_ticker_order.as_ref(),
             |v| v.iter().map(|p| (p[0], p[1], p[2])).collect(),
         ),
         be_asleep: cow_decode_or_prev(
-            prev.map(|p| &p.be_asleep),
+            pr.map(|p| &p.be_asleep),
             d.be_asleep.as_ref(),
             |v| v.iter().map(|p| (p[0], p[1], p[2])).collect(),
         ),
         block_names: cow_decode_or_prev(
-            prev.map(|p| &p.block_names),
+            pr.map(|p| &p.block_names),
             d.block_names.as_ref(),
             |v| {
                 v.iter()
-                    .filter_map(|(p, bytes)| unpack_tag_bytes(bytes).map(|t| ((p[0], p[1], p[2]), t)))
+                    .filter_map(|(p, bytes)| {
+                        unpack_tag_bytes(bytes).map(|t| ((p[0], p[1], p[2]), t))
+                    })
                     .collect()
             },
         ),
         be_attachments: cow_decode_or_prev(
-            prev.map(|p| &p.be_attachments),
+            pr.map(|p| &p.be_attachments),
             d.be_attachments.as_ref(),
             |v| {
                 v.iter()
@@ -105,7 +162,7 @@ pub fn disk_to_cow_level(
             },
         ),
         world_attachments: cow_decode_or_prev(
-            prev.map(|p| &p.world_attachments),
+            pr.map(|p| &p.world_attachments),
             d.world_attachments_nbt.as_ref(),
             |bytes| match unpack_tag_bytes(bytes) {
                 Some(Tag::Compound(c)) => Attachments::from_nbt(c),
@@ -113,7 +170,7 @@ pub fn disk_to_cow_level(
             },
         ),
         chest_openers: cow_decode_or_prev(
-            prev.map(|p| &p.chest_openers),
+            pr.map(|p| &p.chest_openers),
             d.chest_openers.as_ref(),
             |v| {
                 v.iter()
@@ -121,34 +178,42 @@ pub fn disk_to_cow_level(
                     .collect()
             },
         ),
-        border: cow_decode_or_prev(prev.map(|p| &p.border), d.border_nbt.as_ref(), |bytes| {
+        border: cow_decode_or_prev(pr.map(|p| &p.border), d.border_nbt.as_ref(), |bytes| {
             unpack_tag_bytes(bytes)
                 .map(|t| WorldBorder::unpack(&t))
                 .unwrap_or_default()
         }),
-        shulker_anims: Arc::new(
-            d.shulker_anims
-                .iter()
-                .map(|&(pos, oc, st, pr, po)| {
-                    (
-                        pos,
-                        horizon_client::block_entity_anim::Shulker {
-                            open_count: oc,
-                            status: u8_to_shulker_status(st),
-                            progress: pr,
-                            progress_old: po,
-                        },
-                    )
-                })
-                .collect(),
-        ),
-        gateway_anims: Arc::new(
-            d.gateway_anims
-                .iter()
-                .map(|&(pos, age, cd)| (pos, EndGateway { age, teleport_cooldown: cd }))
-                .collect(),
-        ),
-        fangs: cow_decode_or_prev(prev.map(|p| &p.fangs), d.fangs.as_ref(), |v| {
+        shulker_anims: if d.shulker_anims.is_empty() {
+            empty_shulker_anims()
+        } else {
+            Arc::new(
+                d.shulker_anims
+                    .iter()
+                    .map(|&(pos, oc, st, pr_v, po)| {
+                        (
+                            pos,
+                            horizon_client::block_entity_anim::Shulker {
+                                open_count: oc,
+                                status: u8_to_shulker_status(st),
+                                progress: pr_v,
+                                progress_old: po,
+                            },
+                        )
+                    })
+                    .collect(),
+            )
+        },
+        gateway_anims: if d.gateway_anims.is_empty() {
+            empty_gateway_anims()
+        } else {
+            Arc::new(
+                d.gateway_anims
+                    .iter()
+                    .map(|&(pos, age, cd)| (pos, EndGateway { age, teleport_cooldown: cd }))
+                    .collect(),
+            )
+        },
+        fangs: cow_decode_or_prev(pr.map(|p| &p.fangs), d.fangs.as_ref(), |v| {
             v.iter()
                 .map(|fg| {
                     rreturn_build_fangs(
@@ -166,7 +231,7 @@ pub fn disk_to_cow_level(
                 .collect()
         }),
         ominous_spawners: cow_decode_or_prev(
-            prev.map(|p| &p.ominous_spawners),
+            pr.map(|p| &p.ominous_spawners),
             d.ominous_spawners.as_ref(),
             |v| {
                 v.iter()
@@ -175,7 +240,7 @@ pub fn disk_to_cow_level(
             },
         ),
         portals_entities: cow_decode_or_prev(
-            prev.map(|p| &p.portals_entities),
+            pr.map(|p| &p.portals_entities),
             d.portals_entities.as_ref(),
             |v| {
                 v.iter()
@@ -184,30 +249,27 @@ pub fn disk_to_cow_level(
             },
         ),
         lectern_pulses: cow_decode_or_prev(
-            prev.map(|p| &p.lectern_pulses),
+            pr.map(|p| &p.lectern_pulses),
             d.lectern_pulses.as_ref(),
             |v| v.iter().map(|&(p, t)| ((p[0], p[1], p[2]), t)).collect(),
         ),
         lid_openers: cow_decode_or_prev(
-            prev.map(|p| &p.lid_openers),
+            pr.map(|p| &p.lid_openers),
             d.lid_openers.as_ref(),
             |v| v.iter().map(|&(p, c)| ((p[0], p[1], p[2]), c)).collect(),
         ),
-        inhabited_changes: d.inhabited_changes.clone(),
-        end_clock: d.end_clock,
-        random: LevelRandom::for_level(LegacyRandom::from((
-            d.random_state,
-            d.random_gauss.map(f64::from_bits),
-        ))),
+        inhabited_ticking: cow_decode_or_prev(
+            pr.map(|p| &p.inhabited_ticking),
+            d.inhabited_ticking.as_ref(),
+            |v| v.clone(),
+        ),
         forced_chunks: cow_decode_or_prev(
-            prev.map(|p| &p.forced_chunks),
+            pr.map(|p| &p.forced_chunks),
             d.forced_chunks.as_ref(),
             |v| v.iter().copied().collect(),
         ),
-        chunk_tick_changes,
-        random_tick_value: d.random_tick_value,
         comparator_outputs: cow_decode_or_prev(
-            prev.map(|p| &p.comparator_outputs),
+            pr.map(|p| &p.comparator_outputs),
             d.comparator_outputs.as_ref(),
             |v| {
                 v.iter()
@@ -216,7 +278,7 @@ pub fn disk_to_cow_level(
             },
         ),
         torch_toggles: cow_decode_or_prev(
-            prev.map(|p| &p.torch_toggles),
+            pr.map(|p| &p.torch_toggles),
             d.torch_toggles.as_ref(),
             |v| {
                 v.iter()
@@ -225,7 +287,7 @@ pub fn disk_to_cow_level(
             },
         ),
         moving_pistons: cow_decode_or_prev(
-            prev.map(|p| &p.moving_pistons),
+            pr.map(|p| &p.moving_pistons),
             d.moving_pistons.as_ref(),
             |v| {
                 v.iter()
@@ -234,7 +296,7 @@ pub fn disk_to_cow_level(
             },
         ),
         piston_pushes: cow_decode_or_prev(
-            prev.map(|p| &p.piston_pushes),
+            pr.map(|p| &p.piston_pushes),
             d.piston_pushes.as_ref(),
             |v| {
                 v.iter()
@@ -243,7 +305,7 @@ pub fn disk_to_cow_level(
             },
         ),
         block_events: cow_decode_or_prev(
-            prev.map(|p| &p.block_events),
+            pr.map(|p| &p.block_events),
             d.block_events.as_ref(),
             |v| {
                 v.iter()
@@ -257,7 +319,7 @@ pub fn disk_to_cow_level(
                     .collect::<VecDeque<_>>()
             },
         ),
-        hoppers: cow_decode_or_prev(prev.map(|p| &p.hoppers), d.hoppers.as_ref(), |v| {
+        hoppers: cow_decode_or_prev(pr.map(|p| &p.hoppers), d.hoppers.as_ref(), |v| {
             v.iter()
                 .map(|&(p, cd)| {
                     (
@@ -267,69 +329,28 @@ pub fn disk_to_cow_level(
                 })
                 .collect()
         }),
-        mob_changes: d
-            .mob_changes
-            .iter()
-            .map(|(id, opt)| (*id, opt.as_ref().and_then(|m| disk_full_to_mob(m, game, false)).map(Arc::new)))
-            .collect(),
-        mob_order_changed: d.mob_order_changed.clone().map(Arc::new),
-        dropped_changes: match d.dropped_nbt.as_ref() {
-            Some(v) => v
-                .iter()
-                .filter_map(|(id, nbt, rt)| {
-                    disk_server_to_item_entity(*id, nbt, rt)
-                        .map(|it| (it.id, Some((Arc::new(it), game_time, true))))
-                })
-                .collect(),
-            None => Vec::new(),
-        },
-        dropped_order_changed: d.dropped_nbt.as_ref().map(|v| {
-            Arc::new(
-                v.iter()
-                    .filter_map(|(id, nbt, rt)| disk_server_to_item_entity(*id, nbt, rt).map(|it| it.id))
-                    .collect(),
-            )
-        }),
-        dropped_is_full: d.dropped_nbt.is_some(),
-        orbs: cow_decode_or_prev(prev.map(|p| &p.orbs), d.orbs_nbt.as_ref(), |v| {
+        orbs: cow_decode_or_prev(pr.map(|p| &p.orbs), d.orbs_nbt.as_ref(), |v| {
             v.iter()
                 .filter_map(|(id, nbt, ticks)| disk_server_to_orb(*id, nbt, *ticks))
                 .collect()
         }),
-        orbs_age_delta: 0,
         projectiles: cow_decode_or_prev(
-            prev.map(|p| &p.projectiles),
+            pr.map(|p| &p.projectiles),
             d.projectiles_nbt.as_ref(),
             |v| v.iter().filter_map(disk_server_to_projectile).collect(),
         ),
-        boats: cow_decode_or_prev(prev.map(|p| &p.boats), d.boats_nbt.as_ref(), |v| {
+        boats: cow_decode_or_prev(pr.map(|p| &p.boats), d.boats_nbt.as_ref(), |v| {
             v.iter().map(disk_server_to_boat).collect()
         }),
-        carts_changes: match d.carts_nbt.as_ref() {
-            Some(v) => v
-                .iter()
-                .filter_map(|raw| {
-                    disk_server_to_cart(raw)
-                        .map(|c| (c.id, Some((Arc::new(c), game_time, false))))
-                })
-                .collect(),
-            None => Vec::new(),
-        },
-        carts_order_changed: d.carts_nbt.as_ref().map(|v| {
-            Arc::new(
-                v.iter()
-                    .filter_map(|raw| disk_server_to_cart(raw).map(|c| c.id))
-                    .collect(),
-            )
-        }),
-        carts_is_full: d.carts_nbt.is_some(),
-        tnts: cow_decode_or_prev(prev.map(|p| &p.tnts), d.tnts_nbt.as_ref(), |v| {
+        tnts: cow_decode_or_prev(pr.map(|p| &p.tnts), d.tnts_nbt.as_ref(), |v| {
             v.iter().map(disk_server_to_tnt).collect()
         }),
-        falling: cow_decode_or_prev(prev.map(|p| &p.falling), d.falling_nbt.as_ref(), |v| {
-            v.iter().map(|df| Box::new(disk_server_to_falling(df))).collect()
+        falling: cow_decode_or_prev(pr.map(|p| &p.falling), d.falling_nbt.as_ref(), |v| {
+            v.iter()
+                .map(|df| Box::new(disk_server_to_falling(df)))
+                .collect()
         }),
-        paintings: cow_decode_or_prev(prev.map(|p| &p.paintings), d.paintings_nbt.as_ref(), |v| {
+        paintings: cow_decode_or_prev(pr.map(|p| &p.paintings), d.paintings_nbt.as_ref(), |v| {
             v.iter()
                 .map(|(id, _, pos, facing, var, w, h, ci)| horizon_client::entities::Painting {
                     attachment_lifetime: Default::default(),
@@ -346,7 +367,7 @@ pub fn disk_to_cow_level(
                 .collect()
         }),
         item_frames: cow_decode_or_prev(
-            prev.map(|p| &p.item_frames),
+            pr.map(|p| &p.item_frames),
             d.item_frames_nbt.as_ref(),
             |v| {
                 v.iter()
@@ -375,7 +396,7 @@ pub fn disk_to_cow_level(
             },
         ),
         armor_stands: cow_decode_or_prev(
-            prev.map(|p| &p.armor_stands),
+            pr.map(|p| &p.armor_stands),
             d.armor_stands_nbt.as_ref(),
             |v| {
                 v.iter()
@@ -386,7 +407,7 @@ pub fn disk_to_cow_level(
                     .collect()
             },
         ),
-        cushions: cow_decode_or_prev(prev.map(|p| &p.cushions), d.cushions_nbt.as_ref(), |v| {
+        cushions: cow_decode_or_prev(pr.map(|p| &p.cushions), d.cushions_nbt.as_ref(), |v| {
             v.iter()
                 .map(|&(id, pv, bp, yaw, col)| horizon_client::entities::Cushion {
                     attachment_lifetime: Default::default(),
@@ -402,8 +423,7 @@ pub fn disk_to_cow_level(
                 })
                 .collect()
         }),
-        cushions_check_delta: 0,
-        others: cow_decode_or_prev(prev.map(|p| &p.others), d.others.as_ref(), |v| {
+        others: cow_decode_or_prev(pr.map(|p| &p.others), d.others.as_ref(), |v| {
             v.iter()
                 .filter_map(|o| {
                     let mut tag = o.raw_nbt.as_deref().and_then(unpack_tag_bytes)?;
@@ -411,7 +431,7 @@ pub fn disk_to_cow_level(
                 })
                 .collect()
         }),
-        crystals: cow_decode_or_prev(prev.map(|p| &p.crystals), d.crystals.as_ref(), |v| {
+        crystals: cow_decode_or_prev(pr.map(|p| &p.crystals), d.crystals.as_ref(), |v| {
             v.iter()
                 .map(|c| super::super::dragon::Crystal {
                     attachment_lifetime: Default::default(),
@@ -436,7 +456,7 @@ pub fn disk_to_cow_level(
                 nearest_crystal: None,
             }))
         }),
-        tridents: cow_decode_or_prev(prev.map(|p| &p.tridents), d.tridents.as_ref(), |v| {
+        tridents: cow_decode_or_prev(pr.map(|p| &p.tridents), d.tridents.as_ref(), |v| {
             v.iter()
                 .filter_map(|(id, nbt, prev, ig, np, ow, gu)| {
                     Some(TridentSnapshot {
@@ -452,7 +472,7 @@ pub fn disk_to_cow_level(
                 })
                 .collect()
         }),
-        rockets: cow_decode_or_prev(prev.map(|p| &p.rockets), d.rockets.as_ref(), |v| {
+        rockets: cow_decode_or_prev(pr.map(|p| &p.rockets), d.rockets.as_ref(), |v| {
             v.iter()
                 .filter_map(|(id, nbt, att, gu, ow, at)| {
                     Some(RocketSnapshot {
@@ -467,7 +487,7 @@ pub fn disk_to_cow_level(
                 .collect()
         }),
         breath_clouds: cow_decode_or_prev(
-            prev.map(|p| &p.breath_clouds),
+            pr.map(|p| &p.breath_clouds),
             d.breath_clouds.as_ref(),
             |v| {
                 v.iter()
@@ -489,21 +509,15 @@ pub fn disk_to_cow_level(
             },
         ),
         thrown_potions: cow_decode_or_prev(
-            prev.map(|p| &p.thrown_potions),
+            pr.map(|p| &p.thrown_potions),
             d.thrown_potions.as_ref(),
             |v| ThrownPotionsSnapshot::from_disk(v),
         ),
-        knot_ids: cow_decode_or_prev(prev.map(|p| &p.knot_ids), d.knot_ids.as_ref(), |v| {
+        knot_ids: cow_decode_or_prev(pr.map(|p| &p.knot_ids), d.knot_ids.as_ref(), |v| {
             v.iter().copied().collect()
         }),
-        persist_uuid_changes: d.persist_uuid_changes.clone(),
-        persist_raw_changes: d
-            .persist_raw_changes
-            .iter()
-            .map(|(id, opt)| (*id, opt.as_deref().and_then(unpack_tag_bytes).map(Arc::new)))
-            .collect(),
         persist_passenger_slots: cow_decode_or_prev(
-            prev.map(|p| &p.persist_passenger_slots),
+            pr.map(|p| &p.persist_passenger_slots),
             d.persist_passenger_slots.as_ref(),
             |v| decode_passenger_slots(v),
         ),
@@ -513,7 +527,7 @@ pub fn disk_to_cow_level(
             .and_then(unpack_tag_bytes)
             .map(|t| Arc::new(Raids::from_nbt(&t, world_seed))),
         raid_runtime: cow_decode_or_prev(
-            prev.map(|p| &p.raid_runtime),
+            pr.map(|p| &p.raid_runtime),
             d.raid_runtime.as_ref(),
             |rr| RaidRuntimeSnapshot {
                 present: rr.present,
@@ -531,17 +545,51 @@ pub fn disk_to_cow_level(
             },
         ),
         last_hurt_by_player: cow_decode_or_prev(
-            prev.map(|p| &p.last_hurt_by_player),
+            pr.map(|p| &p.last_hurt_by_player),
             d.last_hurt_by_player.as_ref(),
             |v| v.iter().map(|&(k, val)| (k, PlayerCredit(val))).collect(),
         ),
         love_cause: cow_decode_or_prev(
-            prev.map(|p| &p.love_cause),
+            pr.map(|p| &p.love_cause),
             d.love_cause.as_ref(),
             |v| v.iter().copied().collect(),
         ),
-        died: cow_decode_or_prev(prev.map(|p| &p.died), d.died.as_ref(), |v| {
+        died: cow_decode_or_prev(pr.map(|p| &p.died), d.died.as_ref(), |v| {
             v.iter().copied().collect()
         }),
+    };
+    let rare = if let Some(prev_r) = pr
+        && cow_level_rare_ptr_eq(prev_r, &rare_cand)
+    {
+        Arc::clone(prev_r)
+    } else {
+        Arc::new(rare_cand)
+    };
+    CowLevelRecord {
+        end_clock: d.end_clock,
+        random: LevelRandom::for_level(LegacyRandom::from((
+            d.random_state,
+            d.random_gauss.map(f64::from_bits),
+        ))),
+        random_tick_value: d.random_tick_value,
+        orbs_age_delta: 0,
+        cushions_check_delta: 0,
+        dropped_is_full: d.dropped_nbt.is_some(),
+        carts_is_full: d.carts_nbt.is_some(),
+        rare,
+        deltas: CowLevelDeltas::from_vecs(
+            chunk_changes,
+            be_changes,
+            d.inhabited_changes.clone(),
+            chunk_tick_changes,
+            mob_changes,
+            mob_order_changed,
+            dropped_changes,
+            dropped_order_changed,
+            carts_changes,
+            carts_order_changed,
+            d.persist_uuid_changes.clone(),
+            persist_raw_changes,
+        ),
     }
 }

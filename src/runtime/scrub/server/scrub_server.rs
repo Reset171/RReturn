@@ -282,8 +282,12 @@ impl ServerScrubJournal {
 
         let t_globals_start = std::time::Instant::now();
         let m_glob_0 = StatmMem::current();
-        let (guests_cow, online) =
-            cow_capture_guests(game, &mut self.cow_prev.guests, false);
+        let (guests_cow, online) = cow_capture_guests(
+            game,
+            &mut self.cow_prev.guests,
+            &mut self.cow_prev.guests_slice,
+            false,
+        );
         let (anchor_set, policy) = with_state(|st| {
             let anchors: HashSet<u128> =
                 resolve_anchors(&st.anchor, &online, now, None).into_iter().collect();
@@ -668,12 +672,9 @@ impl ServerScrubJournal {
             Arc::new(capture_timer_queue(&game.fns.schedule))
         };
 
-        let record = ServerTickRecord {
+        let globals_cand = ServerTickGlobals {
             anchor_ids,
             policy,
-            game_time: now,
-            day_time: game.world.day_time,
-            weather: game.world.weather,
             health_rules: game.world.health_rules,
             rules,
             border,
@@ -693,16 +694,7 @@ impl ServerScrubJournal {
             command_clocks,
             world_spawn: game.level.world_spawn,
             world_spawn_angle: game.level.world_spawn_angle,
-            next_entity: game.next_entity,
-            ticked_entities_through: game.ticked_entities_through,
-            det_rng_uniquifier: current_det_rng_uniquifier(),
             tnt_seq: capture_tnt_seq_snapshot(),
-            ordered_state,
-            cat_tick: game.creatures.cat.next_tick,
-            phantom_tick: game.stats.rreturn_phantom_tick(),
-            patrol_next_tick: game.rreturn_patrol_next_tick(),
-            trader_tick_delay: current_trader_tick_delay(),
-            trader_dirty: game.creatures.trader.to_save().is_some(),
             village_siege: current_village_siege(),
             player_extra,
             shoulder_time,
@@ -723,12 +715,37 @@ impl ServerScrubJournal {
             command_storage,
             stopwatches_elapsed,
             cmd_post_effects,
-            guests: guests_cow,
-            levels: cow_levels,
             mob_players,
             client_using: game.using,
             client_use_duration: game.use_duration,
             client_crossbow_sounds: game.crossbow_sounds,
+        };
+        let globals = if let Some(prev_g) = &self.cow_prev.globals
+            && server_tick_globals_eq(prev_g, &globals_cand)
+        {
+            Arc::clone(prev_g)
+        } else {
+            let arc = Arc::new(globals_cand);
+            self.cow_prev.globals = Some(Arc::clone(&arc));
+            arc
+        };
+
+        let record = ServerTickRecord {
+            game_time: now,
+            day_time: game.world.day_time,
+            weather: game.world.weather,
+            next_entity: game.next_entity,
+            ticked_entities_through: game.ticked_entities_through,
+            det_rng_uniquifier: current_det_rng_uniquifier(),
+            ordered_state,
+            cat_tick: game.creatures.cat.next_tick,
+            phantom_tick: game.stats.rreturn_phantom_tick(),
+            patrol_next_tick: game.rreturn_patrol_next_tick(),
+            trader_tick_delay: current_trader_tick_delay(),
+            trader_dirty: game.creatures.trader.to_save().is_some(),
+            globals,
+            guests: guests_cow,
+            levels: TickLevels::from_vec(cow_levels),
         };
 
         if start_new_segment {

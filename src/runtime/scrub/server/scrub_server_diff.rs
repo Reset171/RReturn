@@ -132,7 +132,8 @@ pub fn capture_cow_level_direct(
         arc
     };
 
-    let inhabited_changes = diff_inhabited_cow(&world.inhabited, prev, force_full);
+    let (inhabited_changes, inhabited_ticking) =
+        diff_inhabited_cow(&world.inhabited, prev, force_full);
 
     let forced_chunks = if let Some(p) = &prev.forced_chunks
         && **p == game.streaming.forced
@@ -511,9 +512,7 @@ pub fn capture_cow_level_direct(
         arc
     };
 
-    CowLevelRecord {
-        chunk_changes,
-        be_changes,
+    let rare_cand = CowLevelRare {
         be_ticker_order,
         be_asleep,
         block_names,
@@ -528,37 +527,23 @@ pub fn capture_cow_level_direct(
         portals_entities,
         lectern_pulses,
         lid_openers,
-        inhabited_changes,
-        end_clock: world.end_clock,
-        random: world.random.clone(),
+        inhabited_ticking,
         forced_chunks,
-        chunk_tick_changes,
-        random_tick_value: game.block_ticks.random_tick_value,
         comparator_outputs,
         torch_toggles,
         moving_pistons,
         piston_pushes,
         block_events,
         hoppers,
-        mob_changes,
-        mob_order_changed,
-        dropped_changes,
-        dropped_order_changed,
-        dropped_is_full,
         orbs,
-        orbs_age_delta,
         projectiles,
         boats,
-        carts_changes,
-        carts_order_changed,
-        carts_is_full,
         tnts,
         falling,
         paintings,
         item_frames,
         armor_stands,
         cushions,
-        cushions_check_delta,
         others,
         crystals,
         dragon: game
@@ -571,14 +556,46 @@ pub fn capture_cow_level_direct(
         breath_clouds,
         thrown_potions,
         knot_ids,
-        persist_uuid_changes,
-        persist_raw_changes,
         persist_passenger_slots,
         raids_mem,
         raid_runtime,
         last_hurt_by_player,
         love_cause,
         died,
+    };
+    let rare = if let Some(prev_r) = &prev.rare
+        && cow_level_rare_ptr_eq(prev_r, &rare_cand)
+    {
+        Arc::clone(prev_r)
+    } else {
+        let arc = Arc::new(rare_cand);
+        prev.rare = Some(Arc::clone(&arc));
+        arc
+    };
+
+    CowLevelRecord {
+        end_clock: world.end_clock,
+        random: world.random.clone(),
+        random_tick_value: game.block_ticks.random_tick_value,
+        orbs_age_delta,
+        cushions_check_delta,
+        dropped_is_full,
+        carts_is_full,
+        rare,
+        deltas: CowLevelDeltas::from_vecs(
+            chunk_changes,
+            be_changes,
+            inhabited_changes,
+            chunk_tick_changes,
+            mob_changes,
+            mob_order_changed,
+            dropped_changes,
+            dropped_order_changed,
+            carts_changes,
+            carts_order_changed,
+            persist_uuid_changes,
+            persist_raw_changes,
+        ),
     }
 }
 

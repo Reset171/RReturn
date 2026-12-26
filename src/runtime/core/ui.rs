@@ -18,6 +18,7 @@ use super::ui_snapshot::{is_scrub_recordable_client, resolve_ui_world_root};
 use std::{collections::BTreeMap, fs, path::Path};
 
 pub fn sync_scrub_runtime(game: &mut Game<'_>, enabled: bool) {
+    let disk_on = with_state(|st| st.scrub_disk_enabled);
     if !enabled {
         if is_scrubbing() {
             cancel_scrub(game);
@@ -37,11 +38,15 @@ pub fn sync_scrub_runtime(game: &mut Game<'_>, enabled: bool) {
     }
     if let Some(server) = &game.integrated {
         let _ = server.call(move |srv| {
-            with_state_mut(|st| st.scrub_enabled = enabled);
+            with_state_mut(|st| {
+                st.scrub_enabled = enabled;
+                st.scrub_disk_enabled = disk_on;
+                sync_scrub_atomics_from_state(st);
+            });
             if !enabled {
                 clear_server_scrub();
             } else {
-                if !scrub_disk_is_open() {
+                if disk_on && !scrub_disk_is_open() {
                     scrub_disk_open_world(&srv.world_root, srv.level.seed, srv.world.game_time);
                     init_server_scrub_from_disk(srv);
                 }
@@ -51,7 +56,7 @@ pub fn sync_scrub_runtime(game: &mut Game<'_>, enabled: bool) {
             }
         });
     }
-    if !enabled {
+    if !enabled || !disk_on {
         scrub_disk_close_world();
     } else if !game.world.chunks.is_empty()
         && game.native_window()
@@ -70,6 +75,42 @@ pub fn sync_scrub_runtime(game: &mut Game<'_>, enabled: bool) {
         with_scrub_ring_mut(|r| {
             r.sync_disk_client_world(game);
             r.record_initial_tick(game);
+        });
+    }
+}
+
+pub fn sync_scrub_disk_runtime(game: &mut Game<'_>, disk_enabled: bool) {
+    with_state_mut(|st| {
+        st.scrub_disk_enabled = disk_enabled;
+        sync_scrub_atomics_from_state(st);
+    });
+    let scrub_en = with_state(|st| st.scrub_enabled);
+    if !disk_enabled || !scrub_en {
+        scrub_disk_close_world();
+    }
+    if let Some(server) = &game.integrated {
+        let _ = server.call(move |srv| {
+            with_state_mut(|st| {
+                st.scrub_disk_enabled = disk_enabled;
+                sync_scrub_atomics_from_state(st);
+            });
+            if disk_enabled && scrub_en && !scrub_disk_is_open() {
+                scrub_disk_open_world(&srv.world_root, srv.level.seed, srv.world.game_time);
+            }
+            init_server_scrub_from_disk(srv);
+        });
+    } else {
+        if disk_enabled && scrub_en && !scrub_disk_is_open() {
+            scrub_disk_open_world(&game.world_root, game.level.seed, game.world.game_time);
+        }
+        init_server_scrub_from_disk(game);
+    }
+    if game.native_window() && is_scrub_recordable_client(game) {
+        with_scrub_ring_mut(|r| {
+            r.sync_disk_client_world(game);
+            if disk_enabled && scrub_en {
+                r.hydrate_pending_particles_if_needed(game);
+            }
         });
     }
 }
@@ -384,6 +425,7 @@ impl Default for AnchorSchema {
 #[serde(default)]
 struct ScrubSchema {
     enabled: bool,
+    disk_enabled: bool,
     history_seconds: i32,
     disk_limit_mb: i32,
     wheel_sensitivity: i32,
@@ -396,6 +438,7 @@ impl Default for ScrubSchema {
     fn default() -> Self {
         Self {
             enabled: false,
+            disk_enabled: false,
             history_seconds: 1200,
             disk_limit_mb: DEFAULT_SCRUB_DISK_LIMIT_MB,
             wheel_sensitivity: 15,
@@ -566,6 +609,7 @@ impl SettingsFileSchema {
             },
             scrub: ScrubSchema {
                 enabled: st.scrub_enabled,
+                disk_enabled: st.scrub_disk_enabled,
                 history_seconds: st.scrub_history_seconds,
                 disk_limit_mb: st.scrub_disk_limit_mb,
                 wheel_sensitivity: st.scrub_wheel_sensitivity,
@@ -612,6 +656,7 @@ impl SettingsFileSchema {
                 .collect();
         }
         st.scrub_enabled = self.scrub_enabled.unwrap_or(self.scrub.enabled);
+        st.scrub_disk_enabled = self.scrub.disk_enabled;
         st.scrub_history_seconds = self.scrub.history_seconds.clamp(30, 1200);
         st.scrub_disk_limit_mb = self.scrub.disk_limit_mb.clamp(256, 32768);
         st.scrub_wheel_sensitivity = self.scrub.wheel_sensitivity.clamp(5, 40);
@@ -682,6 +727,7 @@ pub fn copy_configurable_settings(
     dst.f3_loop_hitboxes = src.f3_loop_hitboxes;
     dst.dev_mode = src.dev_mode;
     dst.scrub_enabled = src.scrub_enabled;
+    dst.scrub_disk_enabled = src.scrub_disk_enabled;
     dst.scrub_history_seconds = src.scrub_history_seconds;
     dst.scrub_disk_limit_mb = src.scrub_disk_limit_mb;
     dst.scrub_wheel_sensitivity = src.scrub_wheel_sensitivity;

@@ -399,6 +399,7 @@ pub struct RReturnState {
     pub logs: bool,
     pub policy: RollbackPolicy,
     pub scrub_policy: RollbackPolicy,
+    pub scrub_disk_enabled: bool,
     pub scrub_history_seconds: i32,
     pub scrub_disk_limit_mb: i32,
     pub scrub_wheel_sensitivity: i32,
@@ -455,6 +456,7 @@ impl Default for RReturnState {
             scrub_enabled: false,
             policy: RollbackPolicy::default(),
             scrub_policy: RollbackPolicy::default(),
+            scrub_disk_enabled: false,
             scrub_history_seconds: 1200,
             scrub_disk_limit_mb: DEFAULT_SCRUB_DISK_LIMIT_MB,
             scrub_wheel_sensitivity: 15,
@@ -487,6 +489,7 @@ impl Default for RReturnState {
     }
 }
 
+static SCRUB_DISK_ENABLED_ATOMIC: AtomicBool = AtomicBool::new(false);
 static SCRUB_MAX_TICKS_ATOMIC: AtomicUsize = AtomicUsize::new(24_000);
 static SCRUB_WHEEL_SENS_ATOMIC: AtomicI32 = AtomicI32::new(15);
 static SCRUB_REVERSE_AUDIO_ATOMIC: AtomicBool = AtomicBool::new(true);
@@ -505,6 +508,7 @@ pub fn clear_scrub_disk_limit_kb_override() {
 }
 
 pub fn sync_scrub_atomics_from_state(st: &RReturnState) {
+    SCRUB_DISK_ENABLED_ATOMIC.store(st.scrub_disk_enabled, Ordering::Relaxed);
     let ticks = (st.scrub_history_seconds.clamp(30, 1200) as usize) * 20;
     SCRUB_MAX_TICKS_ATOMIC.store(ticks, Ordering::Relaxed);
     SCRUB_WHEEL_SENS_ATOMIC.store(st.scrub_wheel_sensitivity.clamp(5, 40), Ordering::Relaxed);
@@ -520,6 +524,10 @@ pub fn sync_scrub_atomics_from_state(st: &RReturnState) {
 
 pub fn det_tnt_impulse_enabled() -> bool {
     DET_TNT_IMPULSE_ATOMIC.load(Ordering::Relaxed)
+}
+
+pub fn scrub_disk_enabled() -> bool {
+    SCRUB_DISK_ENABLED_ATOMIC.load(Ordering::Relaxed)
 }
 
 pub fn scrub_max_history_ticks() -> usize {

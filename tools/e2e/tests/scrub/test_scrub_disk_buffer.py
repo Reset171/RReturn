@@ -113,10 +113,21 @@ def test_152_scrub_ram_to_disk_spill_and_hud_tint(h):
     _setup_scrub(h)
     try:
         st_def = _parse_res(h.rreturn("scrub status"))
+        assert st_def.get("scrub_disk_enabled") is False, (
+            f"Expected scrub_disk_enabled=False by default: {st_def}"
+        )
+        assert st_def.get("disk_bytes", 0) == 0, (
+            f"Expected zero scrub disk usage with disk spillover off by default: {st_def}"
+        )
         assert st_def.get("scrub_disk_limit_mb") == 4096, f"Expected 4096 MB default: {st_def}"
         assert st_def.get("disk_limit_bytes") == 4096 * 1024 * 1024, (
             f"Expected 4 GiB limit bytes: {st_def}"
         )
+
+        res_disk_on = h.rreturn("scrub disk on")
+        assert "on" in str(res_disk_on).lower(), f"Failed to enable scrub disk: {res_disk_on}"
+        st_on = _parse_res(h.rreturn("scrub status"))
+        assert st_on.get("scrub_disk_enabled") is True, f"scrub_disk_enabled did not turn on: {st_on}"
 
         h.rreturn("scrub clear")
         h.rreturn("scrub history_seconds 30")
@@ -212,6 +223,7 @@ def test_152_scrub_ram_to_disk_spill_and_hud_tint(h):
         h.rreturn("scrub history_seconds 1200")
         h.command("setblock 0 65 2 minecraft:air")
         h.rreturn("scrub clear")
+        h.rreturn("scrub disk off")
         h.rreturn("scrub off")
         h.wait(2)
 
@@ -223,6 +235,7 @@ def test_153_scrub_disk_cross_restart_persistence_and_commit(h):
     try:
         h.open_world(test_world, seed=54321)
         _setup_scrub(h)
+        h.rreturn("scrub disk on")
         h.command("gamemode creative @s")
         h.tp(0.5, 65.0, 0.5)
         h.command("fill 2 64 2 6 64 6 minecraft:stone")
@@ -252,6 +265,7 @@ def test_153_scrub_disk_cross_restart_persistence_and_commit(h):
 
         st_s2 = _parse_res(h.rreturn("scrub status"))
         assert st_s2.get("enabled") is True, f"Scrub setting lost on reopen: {st_s2}"
+        assert st_s2.get("scrub_disk_enabled") is True, f"Scrub disk setting lost on reopen: {st_s2}"
         assert st_s2.get("disk_client_segments", 0) >= 1, f"Client disk segments lost: {st_s2}"
         assert st_s2.get("disk_server_segments", 0) >= 1, f"Server disk segments lost: {st_s2}"
         assert st_s2.get("disk_min_tick", 10**9) <= t_s1_keep <= st_s2.get("disk_max_tick", -1), (
@@ -319,6 +333,7 @@ def test_153_scrub_disk_cross_restart_persistence_and_commit(h):
         try:
             h.exit_to_title(timeout=45)
             h.open_world(orig_world, seed=12345)
+            h.rreturn("scrub disk off")
             h.rreturn("scrub off")
         except Exception:
             pass
@@ -329,6 +344,7 @@ def test_154_scrub_disk_circular_budget_eviction(h):
     """Enforcing disk budget evicts oldest segment groups FIFO while preserving newer rewindable timeline."""
     _setup_scrub(h)
     try:
+        h.rreturn("scrub disk on")
         h.rreturn("scrub clear")
         h.rreturn("scrub disk_limit_kb clear")
         h.rreturn("scrub history_seconds 30")
@@ -393,6 +409,7 @@ def test_154_scrub_disk_circular_budget_eviction(h):
         h.rreturn("scrub history_seconds 1200")
         h.command("setblock 0 65 4 minecraft:air")
         h.rreturn("scrub clear")
+        h.rreturn("scrub disk off")
         h.rreturn("scrub off")
         h.wait(2)
 
@@ -403,6 +420,7 @@ def test_158_scrub_instant_open_lazy_pools_and_rebase(h):
     try:
         h.open_world(w_test, seed=54321, mode="creative")
         h.rreturn("dev on")
+        h.rreturn("scrub disk on")
         h.rreturn("scrub on")
         h.command("gamerule send_command_feedback true")
 
@@ -488,6 +506,7 @@ def test_158_scrub_instant_open_lazy_pools_and_rebase(h):
         )
     finally:
         try:
+            h.rreturn("scrub disk off")
             h.rreturn("scrub off")
         except Exception:
             pass
@@ -526,6 +545,7 @@ def test_159_scrub_compact_tail_and_realtime_spillover(h):
         # Keep RAM history at default 1200s (24000 ticks) — real-time disk spill must start long before 20 min!
         h.rreturn("set history_seconds 1200")
         h.rreturn("scrub clear")
+        h.rreturn("scrub disk on")
         h.rreturn("scrub on")
         h.wait(10)
 
@@ -621,6 +641,7 @@ def test_159_scrub_compact_tail_and_realtime_spillover(h):
         )
     finally:
         try:
+            h.rreturn("scrub disk off")
             h.rreturn("scrub off")
         except Exception:
             pass

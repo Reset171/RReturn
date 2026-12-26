@@ -22,7 +22,7 @@ use super::snapshots::*;
 use super::storage::*;
 use super::telemetry::*;
 use super::types::*;
-use super::ui::{save_current_settings, sync_scrub_runtime};
+use super::ui::{save_current_settings, sync_scrub_disk_runtime, sync_scrub_runtime};
 use super::ui_snapshot::*;
 use horizon_protocol::{
     packets::play::{self, Clientbound as C},
@@ -135,6 +135,36 @@ pub fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Op
             scrub_disk_clear_world(&world_root);
             clear_reverse_audio_cache();
             "[RReturn] Cleared scrub memory and disk archive.".to_owned()
+        }
+        "disk" => {
+            match args.get(1).copied().unwrap_or("status") {
+                "on" | "enable" | "1" | "true" => {
+                    sync_scrub_disk_runtime(game, true);
+                    save_current_settings(game);
+                    "[RReturn] Scrub disk spillover: on.".to_owned()
+                }
+                "off" | "disable" | "0" | "false" => {
+                    sync_scrub_disk_runtime(game, false);
+                    save_current_settings(game);
+                    "[RReturn] Scrub disk spillover: off.".to_owned()
+                }
+                "toggle" => {
+                    let next = with_state(|st| !st.scrub_disk_enabled);
+                    sync_scrub_disk_runtime(game, next);
+                    save_current_settings(game);
+                    format!(
+                        "[RReturn] Scrub disk spillover: {}.",
+                        if next { "on" } else { "off" }
+                    )
+                }
+                _ => {
+                    let cur = with_state(|st| st.scrub_disk_enabled);
+                    format!(
+                        "[RReturn] Scrub disk spillover: {}.",
+                        if cur { "on" } else { "off" }
+                    )
+                }
+            }
         }
         "disk_limit" => {
             match args.get(1).copied() {
@@ -263,10 +293,12 @@ pub fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Op
             };
             let srv_range = srv_range.unwrap_or((0, 0));
             let disk_st = scrub_disk_stats();
+            let disk_enabled = with_state(|st| st.scrub_disk_enabled);
             let disk_limit_mb = with_state(|st| st.scrub_disk_limit_mb);
             let ram_c_range = with_scrub_ring(|r| r.ram_time_range());
             let disk_fields = format_scrub_status_disk_fields(
                 &disk_st,
+                disk_enabled,
                 disk_limit_mb,
                 ram_c_range,
                 ram_srv_range,
@@ -407,18 +439,20 @@ pub fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Op
                 format!("[RReturn] Scrub wheel sensitivity: {} (range: 5..40).", cur)
             }
         }
-        _ => "[RReturn] Usage: /rreturn scrub [on|off|toggle|start|step <N>|commit|cancel|clear|status|rewind <sec>|sensitivity <5..40>|disk_limit <MB|default>|policy ...]".to_owned(),
+        _ => "[RReturn] Usage: /rreturn scrub [on|off|toggle|start|step <N>|commit|cancel|clear|status|rewind <sec>|sensitivity <5..40>|disk <on|off|toggle|status>|disk_limit <MB|default>|policy ...]".to_owned(),
     }
 }
 
 fn format_scrub_status_disk_fields(
     disk: &ScrubDiskStats,
+    disk_enabled: bool,
     limit_mb: i32,
     ram_c: Option<(i64, i64)>,
     ram_s: Option<(i64, i64)>,
 ) -> String {
     format!(
-        r#""scrub_disk_limit_mb":{},"disk_limit_bytes":{},"disk_bytes":{},"disk_raw_bytes":{},"disk_segments":{},"disk_client_segments":{},"disk_server_segments":{},"disk_min_tick":{},"disk_max_tick":{},"disk_server_min_tick":{},"disk_server_max_tick":{},"ram_min_tick":{},"ram_max_tick":{},"ram_server_min_tick":{},"ram_server_max_tick":{}"#,
+        r#""scrub_disk_enabled":{},"scrub_disk_limit_mb":{},"disk_limit_bytes":{},"disk_bytes":{},"disk_raw_bytes":{},"disk_segments":{},"disk_client_segments":{},"disk_server_segments":{},"disk_min_tick":{},"disk_max_tick":{},"disk_server_min_tick":{},"disk_server_max_tick":{},"ram_min_tick":{},"ram_max_tick":{},"ram_server_min_tick":{},"ram_server_max_tick":{}"#,
+        disk_enabled,
         limit_mb,
         disk.limit_bytes,
         disk.used_bytes,

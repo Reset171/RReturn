@@ -62,7 +62,7 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
     let Some(action) = action_opt else {
         return;
     };
-    let mark_dirty = |scrub_sync: Option<bool>| {
+    let mark_dirty = |scrub_sync: Option<bool>, scrub_disk_sync: Option<bool>| {
         if mode == SettingsUiMode::Global {
             save_global_settings();
         } else {
@@ -71,6 +71,9 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                 ui.pending_save = true;
                 if let Some(sc) = scrub_sync {
                     ui.pending_scrub_sync = Some(sc);
+                }
+                if let Some(sd) = scrub_disk_sync {
+                    ui.pending_scrub_disk_sync = Some(sd);
                 }
             });
         }
@@ -267,7 +270,7 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                     }
                 }
             });
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::ToggleBool(id) => {
             let next_val = with_mode_state_mut(mode, |st| {
@@ -275,14 +278,17 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                 write_bool_setting(st, id, next);
                 next
             });
-            mark_dirty((id == "scrub_enabled").then_some(next_val));
+            mark_dirty(
+                (id == "scrub_enabled").then_some(next_val),
+                (id == "scrub_disk_enabled").then_some(next_val),
+            );
         }
         HitAction::SliderStep(id, delta) => {
             with_mode_state_mut(mode, |st| {
                 let cur = read_slider_setting(st, id);
                 write_slider_setting(st, id, cur + delta);
             });
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::SliderDrag { id, track_x, track_w, min, max, step } => {
             let val = slider_snap(mx, track_x, track_w, min, max, step);
@@ -290,11 +296,11 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
             with_ui_state_cell(|cell| {
                 cell.borrow_mut().dragging_slider = Some(SliderDragState { id, track_x, track_w, min, max, step });
             });
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::SetAnchorMode(amode) => {
             with_mode_state_mut(mode, |st| st.anchor.mode = amode);
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::SelectPlayer(uuid, _) => {
             with_ui_state_cell(|cell| cell.borrow_mut().selected_player = Some(uuid));
@@ -323,7 +329,7 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                     st.player_overrides.remove(&uuid);
                 }
             });
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::BatchPlayerOverrides(uuid, name, scrub_scope, val) => {
             with_mode_state_mut(mode, |st| {
@@ -346,7 +352,7 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                     st.player_overrides.remove(&uuid);
                 }
             });
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::ResetPlayerOverrides(uuid, scrub_scope) => {
             with_mode_state_mut(mode, |st| {
@@ -361,7 +367,7 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                     }
                 }
             });
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::TogglePinPlayer(uuid) => {
             with_mode_state_mut(mode, |st| {
@@ -374,11 +380,11 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                     }
                 }
             });
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::ClearPins => {
             with_mode_state_mut(mode, |st| st.anchor.pinned.clear());
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::BatchGroup(group, val) => {
             with_mode_state_mut(mode, |st| {
@@ -388,7 +394,7 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                     }
                 }
             });
-            mark_dirty(None);
+            mark_dirty(None, None);
         }
         HitAction::ResetDefaults => {
             with_mode_state_mut(mode, |st| {
@@ -406,7 +412,7 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                     sync_scrub_atomics_from_state(st);
                 }
             });
-            mark_dirty(Some(false));
+            mark_dirty(Some(false), Some(false));
         }
         HitAction::ScrollTrack { track_y, track_h, max_scroll } => {
             let frac = ((my - track_y) / track_h.max(1.0)).clamp(0.0, 1.0);

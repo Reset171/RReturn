@@ -15,7 +15,10 @@ use super::settings_ui_players::{collect_listed_uuids, draw_players_tab};
 use super::settings_ui_branch_ops::{flush_slot_ui_ops, refresh_slots_from_server};
 use super::settings_ui_tabs::{draw_grouped_tab, draw_search_tab, draw_system_tab};
 use super::types::*;
-use super::ui::{load_global_settings, save_current_settings, save_global_settings, sync_scrub_runtime};
+use super::ui::{
+    load_global_settings, save_current_settings, save_global_settings, sync_scrub_disk_runtime,
+    sync_scrub_runtime,
+};
 use horizon_client::hud::{HudAtlas, HudBatch};
 use horizon_client::mod_list::ModList;
 use std::cell::RefCell;
@@ -76,6 +79,7 @@ pub fn open_global_settings_modal() {
         ui.pending_close = false;
         ui.pending_save = false;
         ui.pending_scrub_sync = None;
+        ui.pending_scrub_disk_sync = None;
     });
 }
 
@@ -97,6 +101,7 @@ pub fn close_global_settings_modal() {
         ui.pending_close = false;
         ui.pending_save = false;
         ui.pending_scrub_sync = None;
+        ui.pending_scrub_disk_sync = None;
     });
 }
 
@@ -295,13 +300,14 @@ pub fn flush_settings_ui_actions(game: &mut Game<'_>) {
     if is_global_modal_open() && game.screen != Screen::Options {
         close_global_settings_modal();
     }
-    let (mode, open_req, close_req, save_req, scrub_sync) = UI_STATE.with(|cell| {
+    let (mode, open_req, close_req, save_req, scrub_sync, scrub_disk_sync) = UI_STATE.with(|cell| {
         let mut ui = cell.borrow_mut();
         if ui.mode == SettingsUiMode::Global {
             let s = ui.pending_save;
             ui.pending_save = false;
             ui.pending_scrub_sync = None;
-            return (SettingsUiMode::Global, false, false, s, None);
+            ui.pending_scrub_disk_sync = None;
+            return (SettingsUiMode::Global, false, false, s, None, None);
         }
         let o = ui.pending_open;
         let c = ui.pending_close;
@@ -309,7 +315,8 @@ pub fn flush_settings_ui_actions(game: &mut Game<'_>) {
         let s = ui.pending_save;
         ui.pending_save = false;
         let sc = ui.pending_scrub_sync.take();
-        (SettingsUiMode::World, o, c, s, sc)
+        let sd = ui.pending_scrub_disk_sync.take();
+        (SettingsUiMode::World, o, c, s, sc, sd)
     });
 
     if mode == SettingsUiMode::Global {
@@ -329,6 +336,9 @@ pub fn flush_settings_ui_actions(game: &mut Game<'_>) {
     }
     if let Some(en) = scrub_sync {
         sync_scrub_runtime(game, en);
+    }
+    if let Some(disk_en) = scrub_disk_sync {
+        sync_scrub_disk_runtime(game, disk_en);
     }
     if save_req {
         save_current_settings(game);

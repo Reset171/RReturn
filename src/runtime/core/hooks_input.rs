@@ -225,8 +225,8 @@ pub fn handle_screen_key_pressed_any(
     if repeat {
         return false;
     }
-    let (save_key, save_mods) = mod_key_binding(game, "save", "key.keyboard.f8");
-    let (load_key, load_mods) = mod_key_binding(game, "load", "key.keyboard.f7");
+    let (save_key, save_mods) = mod_key_binding(game, "save", "key.keyboard.f7");
+    let (load_key, load_mods) = mod_key_binding(game, "load", "key.keyboard.f8");
 
     if is_bound_key_match(key, cur_mods, &save_key, save_mods) {
         PENDING_SCREEN_HOTKEY.with(|c| {
@@ -432,8 +432,8 @@ pub fn handle_key(game: &mut Game<'_>, key: &str, action: mod_api::KeyAction) {
     if !pressed {
         return;
     }
-    let (save_key, save_mods) = mod_key_binding(game, "save", "key.keyboard.f8");
-    let (load_key, load_mods) = mod_key_binding(game, "load", "key.keyboard.f7");
+    let (save_key, save_mods) = mod_key_binding(game, "save", "key.keyboard.f7");
+    let (load_key, load_mods) = mod_key_binding(game, "load", "key.keyboard.f8");
     let (settings_key, settings_mods) = mod_key_binding(game, "settings_menu", "key.keyboard.m");
 
     if is_bound_key_match(key, cur_mods, &settings_key, settings_mods) {

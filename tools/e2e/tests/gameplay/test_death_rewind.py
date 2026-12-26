@@ -27,14 +27,14 @@ def test_9_return_by_death_fatal_fall(h):
     assert st_final["player"]["health"] >= 19.0, f"Health not restored to 20: {st_final['player']['health']}"
     assert st_final.get("screen") == "playing", f"Death screen was not suppressed: {st_final.get('screen')}"
 
-    # Death rollback must be as snappy as F7 (no 250ms missed-fence stall, no disk-worker block right after F8).
+    # Death rollback must be as snappy as F8 (no 250ms missed-fence stall, no disk-worker block right after F7).
     st_bench = h.rreturn("status --json")
     cli_bench = st_bench.get("last_client_rollback_benchmark") or {}
     assert cli_bench.get("poll_remote_ns", 999_999_999) < 50_000_000, (
         f"Death rollback stalled waiting on missed fence: {cli_bench}"
     )
 
-    h.raw_send("key key.keyboard.f8 tap")
+    h.raw_send("key key.keyboard.f7 tap")
     h.wait(2)
     h.command(f"tp @s {base_pos[0] + 10.0} {base_pos[1]} {base_pos[2] + 10.0}")
     h.wait(2)
@@ -46,15 +46,15 @@ def test_9_return_by_death_fatal_fall(h):
         if abs(p.get("position", [0, 0, 0])[0] - base_pos[0]) < 2.0:
             rewound_fast = True
             break
-    assert rewound_fast, "Immediate death after F8 save did not rewind"
+    assert rewound_fast, "Immediate death after F7 save did not rewind"
     st_fast = h.rreturn("status --json")
     cli_fast = st_fast.get("last_client_rollback_benchmark") or {}
     srv_fast = st_fast.get("last_benchmark") or {}
     assert cli_fast.get("poll_remote_ns", 999_999_999) < 50_000_000, (
-        f"Death rollback after F8 stalled on fence: {cli_fast}"
+        f"Death rollback after F7 stalled on fence: {cli_fast}"
     )
     assert cli_fast.get("total_ms", 9999.0) < 120.0, (
-        f"Death rollback client sync stalled right after F8 save: {cli_fast}"
+        f"Death rollback client sync stalled right after F7 save: {cli_fast}"
     )
     assert srv_fast.get("flush_save_ns", 999_999_999) < 50_000_000, (
         f"Death rollback server waited for unrelated disk flush: {srv_fast}"

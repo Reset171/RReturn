@@ -84,7 +84,7 @@ impl TimelineInterceptor for QuestGuard {
     }
 
     fn before_save(&self, ctx: &mut PreSaveContext) -> Decision {
-        // Не разрешаем автосохранение в босс-измерении, но ручной F8/API — разрешаем
+        // Не разрешаем автосохранение в босс-измерении, но ручной F7/API — разрешаем
         if ctx.reason == SaveReason::Autosave && ctx.active_dim == "questmod:boss_realm" {
             return Decision::Cancel("autosave blocked in boss_realm".into());
         }

@@ -322,7 +322,7 @@ pub fn handle_bench_subcommand(
     }
     if let Some(e) = le2e {
         out.push_str(&format!(
-            "\nF7 E2E: {} (ipc: {}, server: {}, client: {})",
+            "\nF8 E2E: {} (ipc: {}, server: {}, client: {})",
             format_ns(e.total_ns),
             format_ns(e.ipc_call_ns),
             format_ns(e.server_ns),

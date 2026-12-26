@@ -584,8 +584,8 @@ pub fn draw_system_tab<C: UiCanvas>(
     y += 16.0;
     let keys_list = [
         ("scrub", "key.rreturn.scrub", "key.keyboard.u"),
-        ("save", "key.rreturn.save", "key.keyboard.f8"),
-        ("load", "key.rreturn.load", "key.keyboard.f7"),
+        ("save", "key.rreturn.save", "key.keyboard.f7"),
+        ("load", "key.rreturn.load", "key.keyboard.f8"),
         ("settings_menu", "key.rreturn.settings_menu", "key.keyboard.m"),
     ];
     let resolved_keys: Vec<(&'static str, String, bool)> = keys_list

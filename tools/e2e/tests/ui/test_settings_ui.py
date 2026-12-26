@@ -305,7 +305,7 @@ def test_115_rreturn_menu_icons_and_per_player_overrides(h):
         hotkeys = b_sys.get("hotkeys", {})
         assert set(hotkeys.keys()) == {"scrub", "save", "load", "settings_menu"}, f"Unexpected hotkeys: {hotkeys}"
         assert "anchor_menu" not in hotkeys, hotkeys
-        assert hotkeys == {"scrub": "U", "save": "F8", "load": "F7", "settings_menu": "M"}, hotkeys
+        assert hotkeys == {"scrub": "U", "save": "F7", "load": "F8", "settings_menu": "M"}, hotkeys
 
         assert h.rreturn("policy get").get("reset_new_player_inventory") is True
         rb_x, rb_y = ui_pt("tab.rollback")

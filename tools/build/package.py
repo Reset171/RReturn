@@ -208,13 +208,13 @@ impl mod_api::Hooks for Mod {
                 .context(KeyConflictContext::InGame),
         );
         r.register_key_mapping(
-            KeyRegistration::new("save", "key.keyboard.f8")
+            KeyRegistration::new("save", "key.keyboard.f7")
                 .label("key.rreturn.save")
                 .category("key.category.rreturn")
                 .context(KeyConflictContext::InGame),
         );
         r.register_key_mapping(
-            KeyRegistration::new("load", "key.keyboard.f7")
+            KeyRegistration::new("load", "key.keyboard.f8")
                 .label("key.rreturn.load")
                 .category("key.category.rreturn")
                 .context(KeyConflictContext::InGame),

@@ -673,11 +673,11 @@ def test_150_villager_trading_ui_scrub_and_rollback(h):
         assert ui_cancel_trade.get("station_kind") == "merchant" and ui_cancel_trade.get("station_merchant_open") is True, ui_cancel_trade
         slots_after_commit_trade = _slot_map(h.screen())
 
-        # 4) F8 checkpoint inside Trading -> close/clear/purge_memory -> F7 disk rollback
+        # 4) F7 checkpoint inside Trading -> close/clear/purge_memory -> F8 disk rollback
         assert slots_after_commit_trade.get(650, {}).get("item") == "minecraft:bread", (
-            f"Second bread trade output missing before F8: {slots_after_commit_trade.get(650)}"
+            f"Second bread trade output missing before F7: {slots_after_commit_trade.get(650)}"
         )
-        h.raw_send("key key.keyboard.f8 tap")
+        h.raw_send("key key.keyboard.f7 tap")
         h.wait(3)
 
         h.raw_send("key esc tap")
@@ -690,7 +690,7 @@ def test_150_villager_trading_ui_scrub_and_rollback(h):
         h.rreturn("purge_memory")
         h.wait(2)
 
-        h.raw_send("key key.keyboard.f7 tap")
+        h.raw_send("key key.keyboard.f8 tap")
         h.wait(5)
         ui_f7 = _ui(h)
         scr_f7 = h.screen()

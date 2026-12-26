@@ -27,8 +27,8 @@ horizon-launcher native-build --trust-native-code
 |---|---|
 | `U` / Mouse Wheel | Interactive timeline scrub (rewind time, hold/toggle, confirm with `Enter`) |
 | `/rreturn scrub <start\|commit\|cancel\|step>` | CLI controls for sub-tick timeline scrubbing |
-| `F8` / `/rreturn set [slot]` | Save checkpoint to `slot` (default: `default`) |
-| `F7` / `/rreturn load [slot]` | Roll back world and player state to `slot` |
+| `F7` / `/rreturn set [slot]` | Save checkpoint to `slot` (default: `default`) |
+| `F8` / `/rreturn load [slot]` | Roll back world and player state to `slot` |
 | `/rreturn anchor mode <mode>` | Set key player mode (`manual`, `everyone`, `rotating`) |
 | `M` / `/rreturn menu` | Open RReturn settings and player configuration menu |
 | `/rreturn anchor cooldown <sec>` | Set rollback cooldown in seconds (`0` disables cooldown) |

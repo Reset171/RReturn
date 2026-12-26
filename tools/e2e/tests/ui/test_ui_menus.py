@@ -100,7 +100,7 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
             f"Expected colored block carried on cursor: {ui_cur}"
         )
 
-        h.raw_send("key key.keyboard.f8 tap")
+        h.raw_send("key key.keyboard.f7 tap")
         h.wait(3)
 
         h.raw_send("key esc tap")
@@ -111,7 +111,7 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.rreturn("purge_memory")
         h.wait(2)
 
-        h.raw_send("key key.keyboard.f7 tap")
+        h.raw_send("key key.keyboard.f8 tap")
         h.wait(5)
         ui_restored = _ui(h)
         assert ui_restored["screen"] == "creative", f"Expected return to creative: {ui_restored}"
@@ -142,7 +142,7 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
             f"Chat pre-save mismatch: {ui_chat}"
         )
 
-        h.raw_send("key key.keyboard.f8 tap")
+        h.raw_send("key key.keyboard.f7 tap")
         h.wait(3)
 
         h.raw_send("key esc tap")
@@ -153,7 +153,7 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.rreturn("purge_memory")
         h.wait(2)
 
-        h.raw_send("key key.keyboard.f7 tap")
+        h.raw_send("key key.keyboard.f8 tap")
         h.wait(5)
         ui_chat_restored = _ui(h)
         assert ui_chat_restored["screen"] == "chat", f"Did not restore chat screen: {ui_chat_restored}"
@@ -178,7 +178,7 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.wait(2)
         assert _ui(h)["carried"] == "minecraft:diamond", f"Failed to pick diamond onto cursor: {_ui(h)}"
 
-        h.raw_send("key key.keyboard.f8 tap")
+        h.raw_send("key key.keyboard.f7 tap")
         h.wait(3)
         h.raw_send("key esc tap")
         h.wait(2)
@@ -187,7 +187,7 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.rreturn("purge_memory")
         h.wait(2)
 
-        h.raw_send("key key.keyboard.f7 tap")
+        h.raw_send("key key.keyboard.f8 tap")
         h.wait(5)
         ui_box_restored = _ui(h)
         assert ui_box_restored["screen"] == "inventory" and ui_box_restored["container"] == [0, 65, 2], (

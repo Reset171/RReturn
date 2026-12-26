@@ -469,6 +469,7 @@ pub fn scrub_disk_spill_server_segment(
     game: &Game<'_>,
     seg: &ServerSegment,
     known_seed: Option<&HashMap<Dim, HashSet<u32>>>,
+    base_chunks_seed: Option<&HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>>>,
 ) -> Option<u64> {
     let min_tick = seg.start_tick;
     let max_tick = seg.end_tick;
@@ -487,7 +488,7 @@ pub fn scrub_disk_spill_server_segment(
             return Some(existing.seg_id);
         }
     }
-    let payload = Arc::new(server_seg_to_disk(game, seg, known_seed));
+    let payload = Arc::new(server_seg_to_disk(game, seg, known_seed, base_chunks_seed));
     let (world_gen, dir, meta) = {
         let mut guard = SCRUB_DISK_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let st = guard.as_mut()?;

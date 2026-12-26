@@ -65,26 +65,64 @@ fn resting_item_vy_after(base_vy: f64, base_ticks: u32, id: u32, dt: u32) -> Opt
     Some(out)
 }
 
+fn item_idle_velocity_after(base: &ItemEntity, dt: u32) -> Option<Vec3> {
+    if !base.on_ground
+        || base.no_gravity
+        || base.was_touching_water
+        || base.stuck != Vec3::ZERO
+        || !vec3_eq(base.position, base.previous)
+    {
+        return None;
+    }
+    if base.velocity.x == 0.0 && base.velocity.z == 0.0 {
+        let vy = resting_item_vy_after(base.velocity.y, base.ticks, base.id, dt)?;
+        return Some(Vec3::new(0.0, vy, 0.0));
+    }
+    let horiz = base.velocity.x * base.velocity.x + base.velocity.z * base.velocity.z;
+    if horiz <= 1.0e-5 {
+        let rem = base.ticks.wrapping_add(base.id) & 3;
+        let total = rem.saturating_add(dt);
+        let k = total >> 2;
+        let new_rem = total & 3;
+        if k == 0 {
+            let mut vy = base.velocity.y;
+            for _ in 0..dt {
+                vy -= 0.04_f64;
+            }
+            return Some(Vec3::new(base.velocity.x, vy, base.velocity.z));
+        }
+        if base.velocity.y <= 0.0 {
+            let f = f64::from(0.98_f32 * 0.6_f32);
+            let mut vx = base.velocity.x;
+            let mut vz = base.velocity.z;
+            for _ in 0..k {
+                vx *= f;
+                vz *= f;
+                if vx == 0.0 && vz == 0.0 {
+                    break;
+                }
+            }
+            let mut vy = 0.0_f64;
+            for _ in 0..new_rem {
+                vy -= 0.04_f64;
+            }
+            return Some(Vec3::new(vx, vy, vz));
+        }
+    }
+    None
+}
+
 fn item_velocity_matches_at_dt(base: &ItemEntity, live: &ItemEntity, dt: u32) -> bool {
     if vec3_eq(base.velocity, live.velocity) {
         return true;
     }
     if dt > 0
-        && base.on_ground
         && live.on_ground
-        && !base.no_gravity
         && !live.no_gravity
-        && !base.was_touching_water
         && !live.was_touching_water
-        && base.stuck == Vec3::ZERO
         && live.stuck == Vec3::ZERO
-        && base.velocity.x == 0.0
-        && base.velocity.z == 0.0
-        && live.velocity.x == 0.0
-        && live.velocity.z == 0.0
     {
-        return resting_item_vy_after(base.velocity.y, base.ticks, base.id, dt)
-            .is_some_and(|want_vy| live.velocity.y.to_bits() == want_vy.to_bits());
+        return item_idle_velocity_after(base, dt).is_some_and(|want| vec3_eq(want, live.velocity));
     }
     false
 }
@@ -499,15 +537,8 @@ fn advance_item_entity(base: &ItemEntity, dt: i64) -> ItemEntity {
     let mut it = base.clone();
     if dt > 0 {
         let d_u32 = dt.min(u32::MAX as i64) as u32;
-        if base.on_ground
-            && !base.no_gravity
-            && !base.was_touching_water
-            && base.stuck == Vec3::ZERO
-            && base.velocity.x == 0.0
-            && base.velocity.z == 0.0
-            && let Some(new_vy) = resting_item_vy_after(base.velocity.y, base.ticks, base.id, d_u32)
-        {
-            it.velocity.y = new_vy;
+        if let Some(new_vel) = item_idle_velocity_after(base, d_u32) {
+            it.velocity = new_vel;
         }
         it.age = it.age.wrapping_add(d_u32 as i32);
         it.ticks = it.ticks.wrapping_add(d_u32);

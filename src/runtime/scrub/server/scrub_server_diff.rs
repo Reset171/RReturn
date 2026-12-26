@@ -83,9 +83,16 @@ pub fn capture_cow_level_direct(
     );
     let (be_ticker_order, be_asleep) = diff_be_tick_meta_cow(world, prev, force_full);
 
-    let block_names = if prev.world_revision == world.revision
+    let block_names = if world.block_names.is_empty() {
+        prev.block_names = None;
+        empty_block_names()
+    } else if prev.world_revision == world.revision
         && let Some(p) = &prev.block_names
         && p.len() == world.block_names.len()
+    {
+        Arc::clone(p)
+    } else if let Some(p) = &prev.block_names
+        && **p == world.block_names
     {
         Arc::clone(p)
     } else {
@@ -104,9 +111,22 @@ pub fn capture_cow_level_direct(
         for &(cx, cz) in live_chunks.keys() {
             atts.extend(world.block_entities.chunk_attachments(cx, cz));
         }
-        let arc = Arc::new(atts);
-        prev.be_attachments = Some(Arc::clone(&arc));
-        arc
+        if atts.is_empty() {
+            let empty = empty_be_attachments();
+            prev.be_attachments = Some(Arc::clone(&empty));
+            empty
+        } else if let Some(p) = &prev.be_attachments
+            && p.len() == atts.len()
+            && p.iter()
+                .zip(atts.iter())
+                .all(|((pa, aa), (pb, ab))| pa == pb && aa.to_nbt() == ab.to_nbt())
+        {
+            Arc::clone(p)
+        } else {
+            let arc = Arc::new(atts);
+            prev.be_attachments = Some(Arc::clone(&arc));
+            arc
+        }
     };
 
     let world_attachments = if prev.world_revision == world.revision
@@ -114,9 +134,20 @@ pub fn capture_cow_level_direct(
     {
         Arc::clone(p)
     } else {
-        let arc = Arc::new(world.attachments.clone());
-        prev.world_attachments = Some(Arc::clone(&arc));
-        arc
+        let cur_nbt = world.attachments.to_nbt();
+        if cur_nbt.is_empty() {
+            let empty = empty_world_attachments();
+            prev.world_attachments = Some(Arc::clone(&empty));
+            empty
+        } else if let Some(p) = &prev.world_attachments
+            && p.to_nbt() == cur_nbt
+        {
+            Arc::clone(p)
+        } else {
+            let arc = Arc::new(world.attachments.clone());
+            prev.world_attachments = Some(Arc::clone(&arc));
+            arc
+        }
     };
     prev.world_revision = world.revision;
 
@@ -316,24 +347,52 @@ pub fn capture_cow_level_direct(
     );
 
     let block_events = if game.block_ticks.block_events.is_empty() {
+        prev.block_events = None;
         empty_block_events()
+    } else if let Some(p) = &prev.block_events
+        && **p == game.block_ticks.block_events
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.block_ticks.block_events.clone())
+        let arc = Arc::new(game.block_ticks.block_events.clone());
+        prev.block_events = Some(Arc::clone(&arc));
+        arc
     };
     let moving_pistons = if game.block_ticks.moving_pistons.is_empty() {
+        prev.moving_pistons = None;
         empty_moving_pistons()
+    } else if let Some(p) = &prev.moving_pistons
+        && **p == game.block_ticks.moving_pistons
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.block_ticks.moving_pistons.clone())
+        let arc = Arc::new(game.block_ticks.moving_pistons.clone());
+        prev.moving_pistons = Some(Arc::clone(&arc));
+        arc
     };
     let piston_pushes = if game.block_ticks.piston_pushes.is_empty() {
+        prev.piston_pushes = None;
         empty_piston_pushes()
+    } else if let Some(p) = &prev.piston_pushes
+        && **p == game.block_ticks.piston_pushes
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.block_ticks.piston_pushes.clone())
+        let arc = Arc::new(game.block_ticks.piston_pushes.clone());
+        prev.piston_pushes = Some(Arc::clone(&arc));
+        arc
     };
     let torch_toggles = if game.block_ticks.torch_toggles.is_empty() {
+        prev.torch_toggles = None;
         empty_torch_toggles()
+    } else if let Some(p) = &prev.torch_toggles
+        && **p == game.block_ticks.torch_toggles
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.block_ticks.torch_toggles.clone())
+        let arc = Arc::new(game.block_ticks.torch_toggles.clone());
+        prev.torch_toggles = Some(Arc::clone(&arc));
+        arc
     };
     let comparator_outputs = if game.block_ticks.comparator_outputs.is_empty() {
         prev.comparator_outputs = None;
@@ -348,9 +407,18 @@ pub fn capture_cow_level_direct(
         arc
     };
     let hoppers = if game.hoppers.is_empty() {
+        prev.hoppers = None;
         empty_hoppers()
+    } else if let Some(p) = &prev.hoppers
+        && p.len() == game.hoppers.len()
+        && p.iter()
+            .all(|(k, v)| game.hoppers.get(k).is_some_and(|lv| v.cooldown == lv.cooldown))
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.hoppers.clone())
+        let arc = Arc::new(game.hoppers.clone());
+        prev.hoppers = Some(Arc::clone(&arc));
+        arc
     };
 
     let knot_ids = if let Some(p) = &prev.knot_ids
@@ -409,6 +477,11 @@ pub fn capture_cow_level_direct(
     let shulker_anims = if game.be_anims.shulkers.is_empty() {
         prev.shulker_anims = None;
         empty_shulker_anims()
+    } else if let Some(p) = &prev.shulker_anims
+        && p.len() == game.be_anims.shulkers.len()
+        && p.iter().all(|(k, v)| game.be_anims.shulkers.get(k) == Some(v))
+    {
+        Arc::clone(p)
     } else {
         let arc = Arc::new(
             game.be_anims
@@ -423,6 +496,12 @@ pub fn capture_cow_level_direct(
     let gateway_anims = if game.be_anims.gateway_servers.is_empty() {
         prev.gateway_anims = None;
         empty_gateway_anims()
+    } else if let Some(p) = &prev.gateway_anims
+        && p.len() == game.be_anims.gateway_servers.len()
+        && p.iter()
+            .all(|(k, v)| game.be_anims.gateway_servers.get(k) == Some(v))
+    {
+        Arc::clone(p)
     } else {
         let arc = Arc::new(
             game.be_anims
@@ -437,6 +516,16 @@ pub fn capture_cow_level_direct(
     let portals_entities = if game.portals.entities.is_empty() {
         prev.portals_entities = None;
         empty_portals_entities()
+    } else if let Some(p) = &prev.portals_entities
+        && p.len() == game.portals.entities.len()
+        && p.iter().all(|(k, v)| {
+            game.portals
+                .entities
+                .get(k)
+                .is_some_and(|lv| portal_to_disk(*v) == portal_to_disk(*lv))
+        })
+    {
+        Arc::clone(p)
     } else {
         let arc = Arc::new(game.portals.entities.clone());
         prev.portals_entities = Some(Arc::clone(&arc));

@@ -257,6 +257,7 @@ impl ServerScrubJournal {
                     }
                 }
             }
+            let mut decoded_world = prepare_decoded_world_deltas(s, end_ti);
             for (ti, rec) in s.ticks[..=end_ti].iter().enumerate() {
                 for (dim, lrec) in rec.levels.iter() {
                     if !lrec.rare.inhabited_ticking.is_empty() {
@@ -270,6 +271,48 @@ impl ServerScrubJournal {
                         for &pos in lrec.rare.beehive_ticking.iter() {
                             *bh_map.entry(pos).or_insert(0) += 1;
                         }
+                    }
+                    let mut sealed_dropped_opt: Option<Vec<(u32, Option<(Arc<super::super::ItemEntity>, i64, bool)>)>> = None;
+                    let mut sealed_carts_opt: Option<Vec<(u32, Option<(Arc<horizon_gameplay::minecarts::Minecart>, i64, bool)>)>> = None;
+                    if let Some(ref mut wd) = decoded_world {
+                        if let Some(cd_list) = wd.chunks.remove(&(ti, *dim)) {
+                            let c_map = reconstructed_chunks.entry(*dim).or_default();
+                            for (pos, delta) in &cd_list {
+                                apply_sealed_chunk_delta_to_map(*pos, delta, &wd.sec_pool, c_map);
+                            }
+                        }
+                        if let Some(tk_list) = wd.ticks.remove(&(ti, *dim)) {
+                            let t_map = reconstructed_ticks.entry(*dim).or_default();
+                            for (pos, opt_t) in tk_list {
+                                match opt_t {
+                                    Some(t) => {
+                                        t_map.insert(pos, t);
+                                    }
+                                    None => {
+                                        t_map.remove(&pos);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(be_list) = wd.bes.remove(&(ti, *dim)) {
+                            let be_map = reconstructed_bes.entry(*dim).or_default();
+                            let mut bh_map = reconstructed_beehive_delta.get_mut(dim);
+                            for (pos, opt_be) in be_list {
+                                if let Some(ref mut bh) = bh_map {
+                                    bh.remove(&pos);
+                                }
+                                match opt_be {
+                                    Some(be) => {
+                                        be_map.insert(pos, be);
+                                    }
+                                    None => {
+                                        be_map.remove(&pos);
+                                    }
+                                }
+                            }
+                        }
+                        sealed_dropped_opt = wd.dropped.remove(&(ti, *dim));
+                        sealed_carts_opt = wd.carts.remove(&(ti, *dim));
                     }
                     if let Some(d) = lrec.deltas.as_deref() {
                         if !d.chunk_changes.is_empty() {
@@ -389,12 +432,16 @@ impl ServerScrubJournal {
                     }
                     if lrec.dropped_is_full
                         || !lrec.dropped_changes().is_empty()
+                        || sealed_dropped_opt.is_some()
                         || lrec.dropped_order_changed().is_some()
                     {
                         let d_entry = reconstructed_dropped.entry(*dim).or_default();
+                        let changes_slice = sealed_dropped_opt
+                            .as_deref()
+                            .unwrap_or_else(|| lrec.dropped_changes());
                         apply_dropped_delta(
                             lrec.dropped_is_full,
-                            lrec.dropped_changes(),
+                            changes_slice,
                             lrec.dropped_order_changed().map(|v| &**v),
                             &mut d_entry.0,
                             &mut d_entry.1,
@@ -402,12 +449,16 @@ impl ServerScrubJournal {
                     }
                     if lrec.carts_is_full
                         || !lrec.carts_changes().is_empty()
+                        || sealed_carts_opt.is_some()
                         || lrec.carts_order_changed().is_some()
                     {
                         let c_entry = reconstructed_carts.entry(*dim).or_default();
+                        let changes_slice = sealed_carts_opt
+                            .as_deref()
+                            .unwrap_or_else(|| lrec.carts_changes());
                         apply_carts_delta(
                             lrec.carts_is_full,
-                            lrec.carts_changes(),
+                            changes_slice,
                             lrec.carts_order_changed().map(|v| &**v),
                             &mut c_entry.0,
                             &mut c_entry.1,
@@ -567,7 +618,7 @@ impl ServerScrubJournal {
             rules: Arc::clone(&g.rules),
             border: (*g.border).clone(),
             bossbars: (*g.bossbars).clone(),
-            sculk_tracker: g.sculk_tracker,
+            sculk_tracker: rec.sculk_tracker,
             sculk_darkness: g.sculk_darkness,
             dragon_fight_dat: None,
             fight_tag: (*g.fight_tag).clone(),
@@ -662,6 +713,7 @@ impl ServerScrubJournal {
         self.force_new_keyframe_segment = true;
         self.segs_since_keyframe = 0;
         self.seal_known_mobs.clear();
+        self.seal_world_chunks.clear();
         self.unloaded.truncate_after(max_tick);
         if self.pending_disk_unloaded {
             self.pending_disk_unloaded_max_tick = Some(
@@ -720,6 +772,7 @@ impl ServerScrubJournal {
         self.segs_since_keyframe = 0;
         self.force_new_keyframe_segment = true;
         self.seal_known_mobs.clear();
+        self.seal_world_chunks.clear();
         self.last_recorded_tick = None;
         self.cow_prev = CowGlobalPrev::default();
         self.unloaded.clear();

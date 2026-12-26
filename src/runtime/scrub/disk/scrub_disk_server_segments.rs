@@ -51,6 +51,7 @@ pub fn server_seg_to_disk(
     game: &Game<'_>,
     seg: &ServerSegment,
     known_seed: Option<&HashMap<Dim, HashSet<u32>>>,
+    base_chunks_seed: Option<&HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>>>,
 ) -> DiskServerSegPayload {
     let mut chunk_caches: HashMap<Dim, HashMap<(i32, i32), Arc<Chunk>>> = HashMap::new();
     let mut sec_pool = DiskSectionPoolEncoder::default();
@@ -65,6 +66,14 @@ pub fn server_seg_to_disk(
             entries.push((pos, pooled_chunk_to_disk(ch, &mut sec_pool)));
         }
         header_chunks.push((dim.id().to_owned(), entries));
+    }
+    if let Some(seed_chunks) = base_chunks_seed {
+        for (&dim, map) in seed_chunks {
+            let cache = chunk_caches.entry(dim).or_default();
+            for (&pos, ch) in map {
+                cache.entry(pos).or_insert_with(|| Arc::clone(ch));
+            }
+        }
     }
     let mut header_chunk_block_ticks = Vec::new();
     let mut header_chunk_fluid_ticks = Vec::new();
@@ -199,11 +208,100 @@ pub fn server_seg_to_disk(
             Vec<u32>,
         ),
     > = HashMap::new();
+    let mut decoded_world = prepare_decoded_world_deltas(seg, seg.ticks.len().saturating_sub(1));
+    let mut sealed_chunk_state: HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>> = if decoded_world.is_some() {
+        chunk_caches
+            .iter()
+            .map(|(&d, m)| (d, m.iter().map(|(&k, v)| (k, Arc::clone(v))).collect()))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let mut prev_tick: Option<&ServerTickRecord> = None;
     for (t_idx, t) in seg.ticks.iter().enumerate() {
+        let mut patched_holder: Option<ServerTickRecord> = None;
+        if let Some(ref mut wd) = decoded_world {
+            let mut has_any = false;
+            for (dim, _) in t.levels.iter() {
+                if wd.chunks.contains_key(&(t_idx, *dim))
+                    || wd.bes.contains_key(&(t_idx, *dim))
+                    || wd.ticks.contains_key(&(t_idx, *dim))
+                    || wd.dropped.contains_key(&(t_idx, *dim))
+                    || wd.carts.contains_key(&(t_idx, *dim))
+                {
+                    has_any = true;
+                    break;
+                }
+            }
+            if has_any {
+                let mut cloned = t.clone();
+                for (dim, lrec) in cloned.levels.iter_mut() {
+                    let cd_list = wd.chunks.remove(&(t_idx, *dim));
+                    let be_list = wd.bes.remove(&(t_idx, *dim));
+                    let tk_list = wd.ticks.remove(&(t_idx, *dim));
+                    let dr_list = wd.dropped.remove(&(t_idx, *dim));
+                    let ca_list = wd.carts.remove(&(t_idx, *dim));
+                    if cd_list.is_none()
+                        && be_list.is_none()
+                        && tk_list.is_none()
+                        && dr_list.is_none()
+                        && ca_list.is_none()
+                    {
+                        continue;
+                    }
+                    let d = lrec.deltas.get_or_insert_with(|| {
+                        Box::new(CowLevelDeltas {
+                            chunk_changes: Box::new([]),
+                            be_changes: Box::new([]),
+                            inhabited_changes: Box::new([]),
+                            chunk_tick_changes: Box::new([]),
+                            mob_changes: Vec::new(),
+                            mob_order_changed: None,
+                            dropped_changes: Box::new([]),
+                            dropped_order_changed: None,
+                            carts_changes: Box::new([]),
+                            carts_order_changed: None,
+                            persist_uuid_changes: Box::new([]),
+                            persist_raw_changes: Box::new([]),
+                        })
+                    });
+                    if let Some(list) = cd_list {
+                        let c_map = sealed_chunk_state.entry(*dim).or_default();
+                        let mut v = d.chunk_changes.to_vec();
+                        for (pos, delta) in &list {
+                            apply_sealed_chunk_delta_to_map(*pos, delta, &wd.sec_pool, c_map);
+                            v.push((*pos, c_map.get(pos).map(Arc::clone)));
+                        }
+                        d.chunk_changes = v.into_boxed_slice();
+                    }
+                    if let Some(list) = be_list {
+                        let mut v = d.be_changes.to_vec();
+                        v.extend(list);
+                        d.be_changes = v.into_boxed_slice();
+                    }
+                    if let Some(list) = tk_list {
+                        let mut v = d.chunk_tick_changes.to_vec();
+                        v.extend(list);
+                        d.chunk_tick_changes = v.into_boxed_slice();
+                    }
+                    if let Some(list) = dr_list {
+                        let mut v = d.dropped_changes.to_vec();
+                        v.extend(list);
+                        d.dropped_changes = v.into_boxed_slice();
+                    }
+                    if let Some(list) = ca_list {
+                        let mut v = d.carts_changes.to_vec();
+                        v.extend(list);
+                        d.carts_changes = v.into_boxed_slice();
+                    }
+                }
+                patched_holder = Some(cloned);
+            }
+        }
+        let eff_t = patched_holder.as_ref().unwrap_or(t);
         let mut dt = server_tick_to_disk(
             game,
-            t,
+            eff_t,
             prev_tick,
             &mut chunk_caches,
             &mut dropped_caches,
@@ -355,6 +453,8 @@ pub fn disk_to_server_seg(
                 raw_len: *raw_len,
             }),
         sealed_full_mobs: None,
+        sealed_world_deltas: None,
+        sealed_world_counts: [0; 5],
         dim_table: d.dim_table.iter().map(|s| Dim::from_id(s)).collect(),
         header_chunks,
         header_chunk_ticks,

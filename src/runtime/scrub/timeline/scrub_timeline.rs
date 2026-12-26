@@ -404,6 +404,7 @@ impl ScrubHistoryRing {
         self.last_ui = None;
         self.last_open_bes = None;
         self.last_visual_fx = None;
+        set_client_ring_mem_summary(String::new());
     }
 
     pub fn ram_time_range(&self) -> Option<(i64, i64)> {

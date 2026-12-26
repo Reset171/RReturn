@@ -64,10 +64,16 @@ pub fn capture_cow_parked_direct(
     );
     let (be_ticker_order, be_asleep) = diff_be_tick_meta_cow(world, prev, force_full);
 
-    let block_names = if !force_full
-        && prev.world_revision == world.revision
+    let block_names = if world.block_names.is_empty() {
+        prev.block_names = None;
+        empty_block_names()
+    } else if prev.world_revision == world.revision
         && let Some(p) = &prev.block_names
         && p.len() == world.block_names.len()
+    {
+        Arc::clone(p)
+    } else if let Some(p) = &prev.block_names
+        && **p == world.block_names
     {
         Arc::clone(p)
     } else {
@@ -76,8 +82,7 @@ pub fn capture_cow_parked_direct(
         arc
     };
 
-    let be_attachments = if !force_full
-        && chunk_changes.is_empty()
+    let be_attachments = if chunk_changes.is_empty()
         && be_changes.is_empty()
         && let Some(p) = &prev.be_attachments
     {
@@ -87,26 +92,48 @@ pub fn capture_cow_parked_direct(
         for &(cx, cz) in live_chunks.keys() {
             atts.extend(world.block_entities.chunk_attachments(cx, cz));
         }
-        let arc = Arc::new(atts);
-        prev.be_attachments = Some(Arc::clone(&arc));
-        arc
+        if atts.is_empty() {
+            let empty = empty_be_attachments();
+            prev.be_attachments = Some(Arc::clone(&empty));
+            empty
+        } else if let Some(p) = &prev.be_attachments
+            && p.len() == atts.len()
+            && p.iter()
+                .zip(atts.iter())
+                .all(|((pa, aa), (pb, ab))| pa == pb && aa.to_nbt() == ab.to_nbt())
+        {
+            Arc::clone(p)
+        } else {
+            let arc = Arc::new(atts);
+            prev.be_attachments = Some(Arc::clone(&arc));
+            arc
+        }
     };
 
-    let world_attachments = if !force_full
-        && prev.world_revision == world.revision
+    let world_attachments = if prev.world_revision == world.revision
         && let Some(p) = &prev.world_attachments
     {
         Arc::clone(p)
     } else {
-        let arc = Arc::new(world.attachments.clone());
-        prev.world_attachments = Some(Arc::clone(&arc));
-        arc
+        let cur_nbt = world.attachments.to_nbt();
+        if cur_nbt.is_empty() {
+            let empty = empty_world_attachments();
+            prev.world_attachments = Some(Arc::clone(&empty));
+            empty
+        } else if let Some(p) = &prev.world_attachments
+            && p.to_nbt() == cur_nbt
+        {
+            Arc::clone(p)
+        } else {
+            let arc = Arc::new(world.attachments.clone());
+            prev.world_attachments = Some(Arc::clone(&arc));
+            arc
+        }
     };
     prev.world_revision = world.revision;
 
     let b_tag = parked.border.pack();
-    let border = if !force_full
-        && prev.border_tag.as_ref() == Some(&b_tag)
+    let border = if prev.border_tag.as_ref() == Some(&b_tag)
         && let Some(p) = &prev.border
     {
         Arc::clone(p)
@@ -120,8 +147,7 @@ pub fn capture_cow_parked_direct(
     let (inhabited_changes, inhabited_ticking) =
         diff_inhabited_cow(&world.inhabited, prev, force_full);
 
-    let forced_chunks = if !force_full
-        && let Some(p) = &prev.forced_chunks
+    let forced_chunks = if let Some(p) = &prev.forced_chunks
         && **p == parked.streaming.forced
     {
         Arc::clone(p)
@@ -286,38 +312,71 @@ pub fn capture_cow_parked_direct(
     let chunk_tick_changes = diff_chunk_ticks_cow(live_chunks, &parked.block_ticks, prev, force_full);
 
     let block_events = if parked.block_ticks.block_events.is_empty() {
+        prev.block_events = None;
         empty_block_events()
+    } else if let Some(p) = &prev.block_events && **p == parked.block_ticks.block_events {
+        Arc::clone(p)
     } else {
-        Arc::new(parked.block_ticks.block_events.clone())
+        let arc = Arc::new(parked.block_ticks.block_events.clone());
+        prev.block_events = Some(Arc::clone(&arc));
+        arc
     };
     let moving_pistons = if parked.block_ticks.moving_pistons.is_empty() {
+        prev.moving_pistons = None;
         empty_moving_pistons()
+    } else if let Some(p) = &prev.moving_pistons && **p == parked.block_ticks.moving_pistons {
+        Arc::clone(p)
     } else {
-        Arc::new(parked.block_ticks.moving_pistons.clone())
+        let arc = Arc::new(parked.block_ticks.moving_pistons.clone());
+        prev.moving_pistons = Some(Arc::clone(&arc));
+        arc
     };
     let piston_pushes = if parked.block_ticks.piston_pushes.is_empty() {
+        prev.piston_pushes = None;
         empty_piston_pushes()
+    } else if let Some(p) = &prev.piston_pushes && **p == parked.block_ticks.piston_pushes {
+        Arc::clone(p)
     } else {
-        Arc::new(parked.block_ticks.piston_pushes.clone())
+        let arc = Arc::new(parked.block_ticks.piston_pushes.clone());
+        prev.piston_pushes = Some(Arc::clone(&arc));
+        arc
     };
     let torch_toggles = if parked.block_ticks.torch_toggles.is_empty() {
+        prev.torch_toggles = None;
         empty_torch_toggles()
+    } else if let Some(p) = &prev.torch_toggles && **p == parked.block_ticks.torch_toggles {
+        Arc::clone(p)
     } else {
-        Arc::new(parked.block_ticks.torch_toggles.clone())
+        let arc = Arc::new(parked.block_ticks.torch_toggles.clone());
+        prev.torch_toggles = Some(Arc::clone(&arc));
+        arc
     };
     let comparator_outputs = if parked.block_ticks.comparator_outputs.is_empty() {
+        prev.comparator_outputs = None;
         empty_comparators()
+    } else if let Some(p) = &prev.comparator_outputs && **p == parked.block_ticks.comparator_outputs {
+        Arc::clone(p)
     } else {
-        Arc::new(parked.block_ticks.comparator_outputs.clone())
+        let arc = Arc::new(parked.block_ticks.comparator_outputs.clone());
+        prev.comparator_outputs = Some(Arc::clone(&arc));
+        arc
     };
     let hoppers = if parked.hoppers.is_empty() {
+        prev.hoppers = None;
         empty_hoppers()
+    } else if let Some(p) = &prev.hoppers
+        && p.len() == parked.hoppers.len()
+        && p.iter()
+            .all(|(k, v)| parked.hoppers.get(k).is_some_and(|lv| v.cooldown == lv.cooldown))
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(parked.hoppers.clone())
+        let arc = Arc::new(parked.hoppers.clone());
+        prev.hoppers = Some(Arc::clone(&arc));
+        arc
     };
 
-    let knot_ids = if !force_full
-        && let Some(p) = &prev.knot_ids
+    let knot_ids = if let Some(p) = &prev.knot_ids
         && **p == parked.knot_ids
     {
         Arc::clone(p)
@@ -331,6 +390,7 @@ pub fn capture_cow_parked_direct(
     let persist_raw_changes = diff_persist_raw_cow(&parked.persist.raw, prev, force_full);
 
     let raids_mem = if parked.raiding.raids.map.is_empty() {
+        prev.raids_mem = None;
         Some(empty_raids())
     } else {
         let arc = Arc::new(parked.raiding.raids.clone());
@@ -338,8 +398,7 @@ pub fn capture_cow_parked_direct(
         Some(arc)
     };
     let cur_raid_runtime = capture_raiding_runtime(&parked.raiding, dim);
-    let raid_runtime = if !force_full
-        && let Some(prev_rt) = prev.raid_runtime.as_ref()
+    let raid_runtime = if let Some(prev_rt) = prev.raid_runtime.as_ref()
         && **prev_rt == cur_raid_runtime
     {
         Arc::clone(prev_rt)
@@ -350,53 +409,104 @@ pub fn capture_cow_parked_direct(
     };
 
     let chest_openers = if world.chest_openers.is_empty() {
+        prev.chest_openers = None;
         empty_chest_openers()
+    } else if let Some(p) = &prev.chest_openers
+        && p.len() == world.chest_openers.len()
+        && p.iter().all(|(k, v)| world.chest_openers.get(k) == Some(v))
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(world.chest_openers.iter().map(|(&k, &v)| (k, v)).collect())
+        let arc = Arc::new(world.chest_openers.iter().map(|(&k, &v)| (k, v)).collect());
+        prev.chest_openers = Some(Arc::clone(&arc));
+        arc
     };
     let shulker_anims = if parked.anims.shulkers.is_empty() {
+        prev.shulker_anims = None;
         empty_shulker_anims()
+    } else if let Some(p) = &prev.shulker_anims
+        && p.len() == parked.anims.shulkers.len()
+        && p.iter().all(|(k, v)| parked.anims.shulkers.get(k) == Some(v))
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(
+        let arc = Arc::new(
             parked
                 .anims
                 .shulkers
                 .iter()
                 .map(|(&k, v)| (k, v.clone()))
                 .collect(),
-        )
+        );
+        prev.shulker_anims = Some(Arc::clone(&arc));
+        arc
     };
     let gateway_anims = if parked.anims.gateway_servers.is_empty() {
+        prev.gateway_anims = None;
         empty_gateway_anims()
+    } else if let Some(p) = &prev.gateway_anims
+        && p.len() == parked.anims.gateway_servers.len()
+        && p.iter()
+            .all(|(k, v)| parked.anims.gateway_servers.get(k) == Some(v))
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(
+        let arc = Arc::new(
             parked
                 .anims
                 .gateway_servers
                 .iter()
                 .map(|(&k, &v)| (k, v))
                 .collect(),
-        )
+        );
+        prev.gateway_anims = Some(Arc::clone(&arc));
+        arc
     };
     let portals_entities = if parked.portal_states.is_empty() {
+        prev.portals_entities = None;
         empty_portals_entities()
+    } else if let Some(p) = &prev.portals_entities
+        && p.len() == parked.portal_states.len()
+        && p.iter().all(|(k, v)| {
+            parked
+                .portal_states
+                .get(k)
+                .is_some_and(|lv| portal_to_disk(*v) == portal_to_disk(*lv))
+        })
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(parked.portal_states.clone())
+        let arc = Arc::new(parked.portal_states.clone());
+        prev.portals_entities = Some(Arc::clone(&arc));
+        arc
     };
     let lectern_pulses = if parked.lectern_pulses.is_empty() {
+        prev.lectern_pulses = None;
         empty_lectern_pulses()
+    } else if let Some(p) = &prev.lectern_pulses && **p == parked.lectern_pulses {
+        Arc::clone(p)
     } else {
-        Arc::new(parked.lectern_pulses.clone())
+        let arc = Arc::new(parked.lectern_pulses.clone());
+        prev.lectern_pulses = Some(Arc::clone(&arc));
+        arc
     };
     let lid_openers = if parked.lid_openers.is_empty() {
+        prev.lid_openers = None;
         empty_lid_openers()
+    } else if let Some(p) = &prev.lid_openers && **p == parked.lid_openers {
+        Arc::clone(p)
     } else {
-        Arc::new(parked.lid_openers.clone())
+        let arc = Arc::new(parked.lid_openers.clone());
+        prev.lid_openers = Some(Arc::clone(&arc));
+        arc
     };
     let persist_passenger_slots = if parked.persist.passenger_slots.is_empty() {
+        prev.persist_passenger_slots = None;
         empty_passenger_slots()
     } else {
-        Arc::new(parked.persist.passenger_slots.clone())
+        let arc = Arc::new(parked.persist.passenger_slots.clone());
+        prev.persist_passenger_slots = Some(Arc::clone(&arc));
+        arc
     };
 
     let rare_cand = CowLevelRare {

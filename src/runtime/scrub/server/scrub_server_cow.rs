@@ -163,6 +163,7 @@ pub fn cow_guest_rare_eq(a: &CowGuestRare, b: &CowGuestRare) -> bool {
         && Arc::ptr_eq(&a.recipe_book, &b.recipe_book)
         && Arc::ptr_eq(&a.advancements, &b.advancements)
         && Arc::ptr_eq(&a.stats, &b.stats)
+        && Arc::ptr_eq(&a.stats_ticking, &b.stats_ticking)
         && a.seen_credits == b.seen_credits
         && Arc::ptr_eq(&a.post_effects, &b.post_effects)
         && Arc::ptr_eq(&a.attachments, &b.attachments)
@@ -205,6 +206,8 @@ pub fn cow_guest_record_eq(a: &CowGuestRecord, b: &CowGuestRecord) -> bool {
         && a.selected == b.selected
         && a.effects_tick_count == b.effects_tick_count
         && a.shield_cooldown == b.shield_cooldown
+        && a.stats_tick_delta == b.stats_tick_delta
+        && a.play_attack_ticks_delta == b.play_attack_ticks_delta
         && Arc::ptr_eq(&a.rare, &b.rare)
 }
 
@@ -269,7 +272,6 @@ pub fn server_tick_globals_eq(a: &ServerTickGlobals, b: &ServerTickGlobals) -> b
         && Arc::ptr_eq(&a.rules, &b.rules)
         && Arc::ptr_eq(&a.border, &b.border)
         && Arc::ptr_eq(&a.bossbars, &b.bossbars)
-        && a.sculk_tracker == b.sculk_tracker
         && a.sculk_darkness.0.to_bits() == b.sculk_darkness.0.to_bits()
         && a.sculk_darkness.1.to_bits() == b.sculk_darkness.1.to_bits()
         && Arc::ptr_eq(&a.fight_tag, &b.fight_tag)
@@ -320,6 +322,26 @@ pub fn empty_inhabited_ticking() -> Arc<Vec<(i32, i32)>> {
 
 pub fn empty_beehive_ticking() -> Arc<Vec<(i32, i32, i32)>> {
     static E: OnceLock<Arc<Vec<(i32, i32, i32)>>> = OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
+}
+
+pub fn empty_block_names() -> Arc<FxHashMap<(i32, i32, i32), Tag>> {
+    static E: OnceLock<Arc<FxHashMap<(i32, i32, i32), Tag>>> = OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(FxHashMap::default())))
+}
+
+pub fn empty_be_attachments() -> Arc<Vec<((i32, i32, i32), Attachments)>> {
+    static E: OnceLock<Arc<Vec<((i32, i32, i32), Attachments)>>> = OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
+}
+
+pub fn empty_world_attachments() -> Arc<Attachments> {
+    static E: OnceLock<Arc<Attachments>> = OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(Attachments::default())))
+}
+
+pub fn empty_stats_ticking() -> Arc<Vec<(String, String)>> {
+    static E: OnceLock<Arc<Vec<(String, String)>>> = OnceLock::new();
     Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
 }
 
@@ -414,14 +436,44 @@ pub fn cow_capture_guests(
             p.advancements = Some(Arc::clone(&arc));
             arc
         };
-        let stats = if let Some(prev) = &p.stats
-            && **prev == g.stats
-        {
-            Arc::clone(prev)
+        let (stats, stats_ticking, stats_tick_delta) = if let Some(prev) = &p.stats {
+            if **prev == g.stats {
+                p.stats_last_delta = 0;
+                (
+                    Arc::clone(prev),
+                    p.stats_ticking
+                        .as_ref()
+                        .map_or_else(empty_stats_ticking, Arc::clone),
+                    0,
+                )
+            } else if let Some(pt) = &p.stats_ticking
+                && let Some(delta) = stats_match_with_ticking(prev, &g.stats, pt)
+            {
+                p.stats_last_delta = delta;
+                (Arc::clone(prev), Arc::clone(pt), delta)
+            } else if let Some((keys, delta)) = detect_stats_ticking_keys(
+                prev,
+                p.stats_last_delta,
+                p.stats_ticking.as_deref().map_or(&[], Vec::as_slice),
+                &g.stats,
+            ) {
+                let t_arc = Arc::new(keys);
+                p.stats_ticking = Some(Arc::clone(&t_arc));
+                p.stats_last_delta = delta;
+                (Arc::clone(prev), t_arc, delta)
+            } else {
+                let arc = Arc::new(g.stats);
+                p.stats = Some(Arc::clone(&arc));
+                p.stats_ticking = None;
+                p.stats_last_delta = 0;
+                (arc, empty_stats_ticking(), 0)
+            }
         } else {
             let arc = Arc::new(g.stats);
             p.stats = Some(Arc::clone(&arc));
-            arc
+            p.stats_ticking = None;
+            p.stats_last_delta = 0;
+            (arc, empty_stats_ticking(), 0)
         };
         let post_effects = if let Some(prev) = &p.post_effects
             && **prev == g.post_effects
@@ -530,21 +582,25 @@ pub fn cow_capture_guests(
                 .find(|hg| hg.uuid == g.uuid)
                 .and_then(|hg| host.rreturn_capture_guest_play_continuity(hg.conn))
         });
-        let play_continuity = if force_full {
+        let (play_continuity, play_attack_ticks_delta) = if force_full {
             let arc = play_continuity.map(Arc::new);
             p.play_continuity = arc.clone();
-            arc
+            (arc, 0)
         } else {
             match (play_continuity, &p.play_continuity) {
-                (Some(cur), Some(prev)) if **prev == cur => Some(Arc::clone(prev)),
+                (Some(cur), Some(prev)) if **prev == cur => (Some(Arc::clone(prev)), 0),
+                (Some(cur), Some(prev)) if guest_play_eq_ignoring_attack_ticks(prev, &cur) => (
+                    Some(Arc::clone(prev)),
+                    cur.attack_ticks.wrapping_sub(prev.attack_ticks),
+                ),
                 (Some(cur), _) => {
                     let arc = Arc::new(cur);
                     p.play_continuity = Some(Arc::clone(&arc));
-                    Some(arc)
+                    (Some(arc), 0)
                 }
                 (None, _) => {
                     p.play_continuity = None;
-                    None
+                    (None, 0)
                 }
             }
         };
@@ -580,6 +636,7 @@ pub fn cow_capture_guests(
             recipe_book,
             advancements,
             stats,
+            stats_ticking,
             seen_credits: g.seen_credits,
             post_effects,
             attachments,
@@ -626,6 +683,8 @@ pub fn cow_capture_guests(
             selected: g.selected,
             effects_tick_count: g.effects_tick_count,
             shield_cooldown: g.shield_cooldown,
+            stats_tick_delta,
+            play_attack_ticks_delta,
             rare,
         });
     }

@@ -3,6 +3,7 @@ use super::types::diag_logs_enabled;
 use std::sync::{Mutex, OnceLock};
 
 static SERVER_JOURNAL_MEM_SUMMARY: OnceLock<Mutex<String>> = OnceLock::new();
+static CLIENT_RING_MEM_SUMMARY: OnceLock<Mutex<String>> = OnceLock::new();
 
 pub fn set_server_journal_mem_summary(summary: String) {
     if let Ok(mut g) = SERVER_JOURNAL_MEM_SUMMARY
@@ -15,6 +16,23 @@ pub fn set_server_journal_mem_summary(summary: String) {
 
 pub fn get_server_journal_mem_summary() -> String {
     SERVER_JOURNAL_MEM_SUMMARY
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+pub fn set_client_ring_mem_summary(summary: String) {
+    if let Ok(mut g) = CLIENT_RING_MEM_SUMMARY
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+    {
+        *g = summary;
+    }
+}
+
+pub fn get_client_ring_mem_summary() -> String {
+    CLIENT_RING_MEM_SUMMARY
         .get_or_init(|| Mutex::new(String::new()))
         .lock()
         .map(|g| g.clone())

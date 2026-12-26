@@ -117,6 +117,31 @@ impl ScrubHistoryRing {
         }
         self.unsealed_inline_frames = self.unsealed_inline_frames.saturating_sub(indices.len());
         rrtl_seal_client_segment(seg_id, start_tick, end_tick, p_batch, m_batch);
+        let (pm, pe) = self.entity_pool.pool_live_counts();
+        let (mob_b, mob_kf_b, part_b, part_kf_b, hand_n) = with_continuity_cell(|c| {
+            let r = c.borrow();
+            (
+                r.mob_bytes,
+                r.mob_kf_bytes,
+                r.particle_bytes,
+                r.particle_kf_bytes,
+                r.hand_frames.len(),
+            )
+        });
+        let cli_line = format!(
+            "└── Client Ring: frames={} pool(mobs={}, ents={}) ref_ch={} unl_ch={} cont(hand={}, mob={:.2}MB+kf={:.2}MB, part={:.2}MB+kf={:.2}MB)\n",
+            self.frames.len(),
+            pm,
+            pe,
+            self.reference_chunks.len(),
+            self.unloaded_chunks.len(),
+            hand_n,
+            mob_b as f64 / 1_048_576.0,
+            mob_kf_b as f64 / 1_048_576.0,
+            part_b as f64 / 1_048_576.0,
+            part_kf_b as f64 / 1_048_576.0,
+        );
+        set_client_ring_mem_summary(cli_line);
     }
 
     pub fn rewind_reference_for_dropped_future(&mut self, active_dim: Dim, from_tick_inclusive: i64) {

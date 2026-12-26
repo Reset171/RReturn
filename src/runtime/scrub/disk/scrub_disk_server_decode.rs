@@ -109,9 +109,6 @@ pub fn disk_to_server_tick(
             |bytes| unpack_tag_bytes(bytes).unwrap_or_else(|| Tag::Compound(Default::default())),
             || Tag::Compound(Default::default()),
         ),
-        sculk_tracker: unpack_tag_bytes(&d.sculk_tracker_nbt)
-            .map(|t| WardenSpawnTracker::from_nbt(&t))
-            .unwrap_or_default(),
         sculk_darkness: d.sculk_darkness,
         fight_tag: Arc::new(d.fight_tag.as_deref().and_then(unpack_tag_bytes)),
         trader_tag: Arc::new(d.trader_tag.as_deref().and_then(unpack_tag_bytes)),
@@ -310,6 +307,9 @@ pub fn disk_to_server_tick(
         game_time: d.game_time,
         day_time: d.day_time,
         weather: disk_to_weather(&d.weather),
+        sculk_tracker: unpack_tag_bytes(&d.sculk_tracker_nbt)
+            .map(|t| WardenSpawnTracker::from_nbt(&t))
+            .unwrap_or_default(),
         next_entity: d.next_entity,
         ticked_entities_through: d.ticked_entities_through,
         det_rng_uniquifier: d.det_rng_uniquifier,

@@ -120,6 +120,8 @@ pub fn cow_guest_to_disk(g: &CowGuestRecord) -> DiskCowGuest {
         .into_iter()
         .map(|(grp, ticks)| (grp.to_string(), ticks))
         .collect();
+    let mat_stats = g.materialize_stats();
+    let mat_play_cont = g.materialize_play_continuity();
     let meta = DiskGuestMeta {
         uuid: g.uuid,
         dimension: r.dimension.as_ref().to_owned(),
@@ -189,7 +191,7 @@ pub fn cow_guest_to_disk(g: &CowGuestRecord) -> DiskCowGuest {
         effects_tick_count: g.effects_tick_count,
         effects_changes: r.effects_changes,
         advancements: r.advancements.criteria.clone(),
-        stats: (*r.stats).clone(),
+        stats: mat_stats.clone(),
         hook: r.hook.as_ref().map(DiskHookMeta::from),
     };
     let rb = &r.recipe_book;
@@ -220,7 +222,7 @@ pub fn cow_guest_to_disk(g: &CowGuestRecord) -> DiskCowGuest {
         selected: g.selected,
         attachments_nbt: pack_tag_bytes(&Tag::Compound(r.attachments.to_nbt())),
         saved_nbt: r.saved.as_ref().as_ref().map(pack_tag_bytes),
-        stats: (*r.stats).clone(),
+        stats: mat_stats,
         recipe_book: (
             rb.open[0],
             rb.open[1],
@@ -233,7 +235,7 @@ pub fn cow_guest_to_disk(g: &CowGuestRecord) -> DiskCowGuest {
             rb.recipes.iter().cloned().collect(),
             rb.to_be_displayed.iter().cloned().collect(),
         ),
-        play_continuity: r.play_continuity.as_deref().map(guest_play_cont_to_disk),
+        play_continuity: mat_play_cont.as_deref().map(guest_play_cont_to_disk),
     }
 }
 
@@ -308,6 +310,7 @@ pub fn disk_to_cow_guest(d: &DiskCowGuest) -> CowGuestRecord {
             memo: None,
         }),
         stats: Arc::new(d.stats.clone()),
+        stats_ticking: empty_stats_ticking(),
         seen_credits: m.seen_credits,
         post_effects: Arc::new(m.post_effects.clone()),
         attachments: Arc::new(att),
@@ -353,6 +356,8 @@ pub fn disk_to_cow_guest(d: &DiskCowGuest) -> CowGuestRecord {
         selected: d.selected,
         effects_tick_count: d.effects_tick_count,
         shield_cooldown: m.shield_cooldown,
+        stats_tick_delta: 0,
+        play_attack_ticks_delta: 0,
         rare,
     }
 }
@@ -433,7 +438,7 @@ pub fn server_tick_to_disk(
             pack_tag_bytes(&b.pack())
         }),
         bossbars_nbt: cow_field_if_changed(pg.map(|p| &p.bossbars), &g.bossbars, pack_tag_bytes),
-        sculk_tracker_nbt: pack_tag_bytes(&g.sculk_tracker.to_nbt()),
+        sculk_tracker_nbt: pack_tag_bytes(&t.sculk_tracker.to_nbt()),
         sculk_darkness: g.sculk_darkness,
         fight_tag: g.fight_tag.as_ref().as_ref().map(pack_tag_bytes),
         trader_tag: g.trader_tag.as_ref().as_ref().map(pack_tag_bytes),

@@ -248,6 +248,10 @@ pub fn get_perf_report_tree() -> String {
     if !mem_summary.is_empty() {
         out.push_str(&mem_summary);
     }
+    let cli_summary = get_client_ring_mem_summary();
+    if !cli_summary.is_empty() {
+        out.push_str(&cli_summary);
+    }
 
     out
 }

@@ -609,19 +609,36 @@ pub fn compute_server_journal_mem_summary(
     let mut spawn_mobs_live = 0usize;
     let mut full_mobs_ram = 0usize;
     let mut full_mobs_raw = 0usize;
+    let mut world_deltas_ram = 0usize;
+    let mut world_deltas_raw = 0usize;
+    let mut w_cnt = [0u64; 5];
 
     let mut uniq_chunks: HashSet<usize> = HashSet::new();
     let mut uniq_sections: HashSet<usize> = HashSet::new();
+    let mut latest_kf_secs: HashSet<usize> = HashSet::new();
     let mut uniq_rare: HashSet<usize> = HashSet::new();
     let mut uniq_globals: HashSet<usize> = HashSet::new();
     let mut uniq_guests: HashSet<usize> = HashSet::new();
     let mut uniq_ordered: HashSet<usize> = HashSet::new();
     let mut be_counts: HashMap<&'static str, usize> = HashMap::new();
 
+    if let Some(last_kf) = segments.iter().rev().find(|s| !s.header_chunks.is_empty()) {
+        for map in last_kf.header_chunks.values() {
+            for c in map.values() {
+                for s in &c.sections {
+                    latest_kf_secs.insert(Arc::as_ptr(s) as usize);
+                }
+            }
+        }
+    }
+
     for seg in segments {
         ticks += seg.ticks.len();
         if seg.is_keyframe {
             kf_segs += 1;
+        }
+        for i in 0..5 {
+            w_cnt[i] += u64::from(seg.sealed_world_counts[i]);
         }
         for list in seg.header_mobs.values() {
             hdr_mobs_live += list.len();
@@ -629,6 +646,10 @@ pub fn compute_server_journal_mem_summary(
         if let Some(blob) = &seg.sealed_full_mobs {
             full_mobs_ram += blob.ram_bytes();
             full_mobs_raw += blob.raw_bytes();
+        }
+        if let Some(blob) = &seg.sealed_world_deltas {
+            world_deltas_ram += blob.ram_bytes();
+            world_deltas_raw += blob.raw_bytes();
         }
         for map in seg.header_chunks.values() {
             for c in map.values() {
@@ -674,6 +695,23 @@ pub fn compute_server_journal_mem_summary(
             }
         }
     }
+    let dead_kf_secs = uniq_sections
+        .iter()
+        .filter(|p| !latest_kf_secs.contains(*p))
+        .count();
+    let mut unl_secs: HashSet<usize> = HashSet::new();
+    let mut unl_mobs = 0usize;
+    let mut unl_bes = 0usize;
+    for b in unloaded.baselines.values() {
+        for s in &b.chunk.sections {
+            let p = Arc::as_ptr(s) as usize;
+            if !latest_kf_secs.contains(&p) && !uniq_sections.contains(&p) {
+                unl_secs.insert(p);
+            }
+        }
+        unl_mobs += b.entities.mobs.len();
+        unl_bes += b.block_entities.len();
+    }
     let top_be = be_counts
         .into_iter()
         .max_by_key(|&(_, n)| n)
@@ -681,7 +719,8 @@ pub fn compute_server_journal_mem_summary(
     let unl_hist: usize = unloaded.history.values().map(|v| v.len()).sum();
     format!(
         "├── Journal Buckets: segs={} (kf={}) ticks={} deltas_some={} uniq(rare={}, glob={}, guest={}, ord={})\n\
-         ├── World Deltas: chunk_ch={} uniq(chunks={}, secs={}) be_ch={} [top={}] tick_ch={} inh_ch={} unl(base={}, hist={})\n\
+         ├── World Deltas: chunk_ch={} uniq(chunks={}, secs={}, dead_kf_secs={}) be_ch={} [top={}] tick_ch={} inh_ch={}\n\
+         ├── Sealed World: zlib={:.2}MB (raw={:.2}MB) cnt(ch_full={}, ch_patch={}, be={}, tick={}, ent={}) unl(base={}, hist={}, extra_secs={}, mobs={}, bes={})\n\
          └── Entity Buckets: hdr_mobs={} spawn_mobs={} full_mobs_zlib={:.2}MB (raw={:.2}MB) drop_ch={} cart_ch={} raw_ch={} uuid_ch={}\n",
         segments.len(),
         kf_segs,
@@ -694,12 +733,23 @@ pub fn compute_server_journal_mem_summary(
         chunk_ch,
         uniq_chunks.len(),
         uniq_sections.len(),
+        dead_kf_secs,
         be_ch,
         top_be,
         tick_ch,
         inh_ch,
+        world_deltas_ram as f64 / 1_048_576.0,
+        world_deltas_raw as f64 / 1_048_576.0,
+        w_cnt[0],
+        w_cnt[1],
+        w_cnt[2],
+        w_cnt[3],
+        w_cnt[4],
         unloaded.baselines.len(),
         unl_hist,
+        unl_secs.len(),
+        unl_mobs,
+        unl_bes,
         hdr_mobs_live,
         spawn_mobs_live,
         full_mobs_ram as f64 / 1_048_576.0,

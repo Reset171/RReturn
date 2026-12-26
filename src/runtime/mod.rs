@@ -154,6 +154,8 @@ pub mod scrub_server_parked;
 pub mod scrub_server;
 #[path = "scrub/server/scrub_server_replay.rs"]
 pub mod scrub_server_replay;
+#[path = "scrub/server/scrub_server_seal.rs"]
+pub mod scrub_server_seal;
 #[path = "scrub/server/scrub_server_runtime.rs"]
 pub mod scrub_server_runtime;
 #[path = "scrub/preview/scrub_spline.rs"]
@@ -320,6 +322,7 @@ pub use scrub_server_diff::*;
 pub use scrub_server_parked::*;
 pub use scrub_server::*;
 pub use scrub_server_replay::*;
+pub use scrub_server_seal::*;
 pub use scrub_server_runtime::*;
 pub use scrub_spline::*;
 pub use scrub_visual_fx::*;

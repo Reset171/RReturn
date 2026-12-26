@@ -68,6 +68,7 @@ pub struct CowGuestRare {
     pub recipe_book: Arc<horizon_client::recipe_book::Settings>,
     pub advancements: Arc<horizon_client::advancements::Progress>,
     pub stats: Arc<BTreeMap<String, BTreeMap<String, i32>>>,
+    pub stats_ticking: Arc<Vec<(String, String)>>,
     pub seen_credits: bool,
     pub post_effects: Arc<Vec<String>>,
     pub attachments: Arc<horizon_mod_runtime::attachments::ResidentAttachments>,
@@ -107,10 +108,34 @@ pub struct CowGuestRecord {
     pub selected: usize,
     pub effects_tick_count: i32,
     pub shield_cooldown: u32,
+    pub stats_tick_delta: i32,
+    pub play_attack_ticks_delta: i32,
     pub rare: Arc<CowGuestRare>,
 }
 
 impl CowGuestRecord {
+    pub fn materialize_stats(&self) -> BTreeMap<String, BTreeMap<String, i32>> {
+        let mut out = (*self.rare.stats).clone();
+        if self.stats_tick_delta != 0 && !self.rare.stats_ticking.is_empty() {
+            for (cat, key) in self.rare.stats_ticking.iter() {
+                if let Some(val) = out.get_mut(cat).and_then(|m| m.get_mut(key)) {
+                    *val = val.wrapping_add(self.stats_tick_delta);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn materialize_play_continuity(&self) -> Option<Arc<GuestPlayContinuitySnapshot>> {
+        let base = self.rare.play_continuity.as_ref()?;
+        if self.play_attack_ticks_delta == 0 {
+            return Some(Arc::clone(base));
+        }
+        let mut c = (**base).clone();
+        c.attack_ticks = c.attack_ticks.wrapping_add(self.play_attack_ticks_delta);
+        Some(Arc::new(c))
+    }
+
     pub fn to_guest_snapshot(&self, game_time: i64) -> GuestSnapshot {
         let r = &self.rare;
         let motion = r.motion.as_ref().map(|m_arc| {
@@ -205,14 +230,14 @@ impl CowGuestRecord {
             cooldowns: (*r.cooldowns).clone(),
             recipe_book: (*r.recipe_book).clone(),
             advancements: (*r.advancements).clone(),
-            stats: (*r.stats).clone(),
+            stats: self.materialize_stats(),
             seen_credits: r.seen_credits,
             post_effects: (*r.post_effects).clone(),
             attachments: (*r.attachments).clone(),
             saved: (*r.saved).clone(),
             hook: r.hook.clone(),
             motion,
-            play_continuity: r.play_continuity.clone(),
+            play_continuity: self.materialize_play_continuity(),
         }
     }
 }
@@ -229,6 +254,8 @@ pub struct CowGuestPrev {
     pub craft_result: Option<Arc<Option<ItemStack>>>,
     pub advancements: Option<Arc<horizon_client::advancements::Progress>>,
     pub stats: Option<Arc<BTreeMap<String, BTreeMap<String, i32>>>>,
+    pub stats_ticking: Option<Arc<Vec<(String, String)>>>,
+    pub stats_last_delta: i32,
     pub post_effects: Option<Arc<Vec<String>>>,
     pub saved: Option<Arc<Option<Tag>>>,
     pub attachments: Option<Arc<horizon_mod_runtime::attachments::ResidentAttachments>>,
@@ -501,7 +528,6 @@ pub struct ServerTickGlobals {
     pub rules: Arc<GameRules>,
     pub border: Arc<WorldBorder>,
     pub bossbars: Arc<Tag>,
-    pub sculk_tracker: WardenSpawnTracker,
     pub sculk_darkness: (f32, f32),
     pub fight_tag: Arc<Option<Tag>>,
     pub trader_tag: Arc<Option<Tag>>,
@@ -548,6 +574,7 @@ pub struct ServerTickRecord {
     pub game_time: i64,
     pub day_time: i64,
     pub weather: Weather,
+    pub sculk_tracker: WardenSpawnTracker,
     pub next_entity: u32,
     pub ticked_entities_through: u32,
     pub det_rng_uniquifier: i64,
@@ -571,6 +598,8 @@ pub struct ServerSegment {
     pub end_tick: i64,
     pub sealed_mob_patches: Option<RrtlBlob>,
     pub sealed_full_mobs: Option<RrtlBlob>,
+    pub sealed_world_deltas: Option<RrtlBlob>,
+    pub sealed_world_counts: [u32; 5],
     pub dim_table: Vec<Dim>,
     pub header_chunks: HashMap<Dim, Arc<FxHashMap<(i32, i32), Arc<Chunk>>>>,
     pub header_chunk_ticks: HashMap<Dim, Arc<HashMap<(i32, i32), Arc<(ChunkTicks, ChunkTicks)>>>>,

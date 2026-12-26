@@ -57,6 +57,7 @@ pub struct ServerScrubJournal {
     segs_since_keyframe: usize,
     force_new_keyframe_segment: bool,
     seal_known_mobs: HashMap<Dim, HashSet<u32>>,
+    seal_world_chunks: HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>>,
     last_recorded_tick: Option<i64>,
     cow_prev: CowGlobalPrev,
     pub unloaded: UnloadedChunkJournal,
@@ -81,6 +82,7 @@ impl Default for ServerScrubJournal {
             segs_since_keyframe: 0,
             force_new_keyframe_segment: true,
             seal_known_mobs: HashMap::new(),
+            seal_world_chunks: HashMap::new(),
             last_recorded_tick: None,
             cow_prev: CowGlobalPrev::default(),
             unloaded: UnloadedChunkJournal::default(),
@@ -155,12 +157,20 @@ impl ServerScrubJournal {
         if !force_overwrite && self.spilled_seg_ids.contains(&seg.seg_id) {
             return;
         }
+        let base_chunks = if seg.sealed_world_deltas.is_some() && !seg.is_keyframe {
+            Some(reconstruct_chunks_before_seg(&self.segments, seg_idx))
+        } else {
+            None
+        };
+        let seg = &self.segments[seg_idx];
         let seed = if seg.sealed_mob_patches.is_none() {
             Some(&self.seal_known_mobs)
         } else {
             None
         };
-        if let Some(sid) = scrub_disk_spill_server_segment(game, seg, seed) {
+        if let Some(sid) =
+            scrub_disk_spill_server_segment(game, seg, seed, base_chunks.as_ref())
+        {
             self.spilled_seg_ids.insert(sid);
         }
     }
@@ -192,6 +202,11 @@ impl ServerScrubJournal {
                 raw += blob.raw_bytes();
             }
             if let Some(blob) = &seg.sealed_full_mobs {
+                ram += blob.ram_bytes();
+                disk += blob.disk_bytes();
+                raw += blob.raw_bytes();
+            }
+            if let Some(blob) = &seg.sealed_world_deltas {
                 ram += blob.ram_bytes();
                 disk += blob.disk_bytes();
                 raw += blob.raw_bytes();
@@ -614,21 +629,38 @@ impl ServerScrubJournal {
             )
         };
         let command_clocks = if game.ui.command_clocks.is_empty() {
+            self.cow_prev.command_clocks = None;
             empty_command_clocks()
+        } else if let Some(p) = &self.cow_prev.command_clocks
+            && p.len() == game.ui.command_clocks.len()
+            && p.iter().zip(game.ui.command_clocks.iter()).all(|((ka, (ta, ca)), (kb, (tb, cb)))| {
+                ka == kb && ta == tb && ca.partial.to_bits() == cb.partial.to_bits()
+                    && ca.rate.to_bits() == cb.rate.to_bits() && ca.paused == cb.paused
+            })
+        {
+            Arc::clone(p)
         } else {
-            Arc::new(game.ui.command_clocks.clone())
+            let arc = Arc::new(game.ui.command_clocks.clone());
+            self.cow_prev.command_clocks = Some(Arc::clone(&arc));
+            arc
         };
         let portals_entities = if game.portals.entities.is_empty() {
+            self.cow_prev.portals_entities = None;
             empty_portals_entities()
+        } else if let Some(p) = &self.cow_prev.portals_entities
+            && p.len() == game.portals.entities.len()
+            && p.iter().all(|(k, v)| game.portals.entities.get(k).is_some_and(|lv| portal_to_disk(*v) == portal_to_disk(*lv)))
+        {
+            Arc::clone(p)
         } else {
-            Arc::new(game.portals.entities.clone())
+            let arc = Arc::new(game.portals.entities.clone());
+            self.cow_prev.portals_entities = Some(Arc::clone(&arc));
+            arc
         };
         let lectern_pulses = if game.lectern_pulses.is_empty() {
             self.cow_prev.lectern_pulses = None;
             empty_lectern_pulses()
-        } else if let Some(p) = &self.cow_prev.lectern_pulses
-            && **p == game.lectern_pulses
-        {
+        } else if let Some(p) = &self.cow_prev.lectern_pulses && **p == game.lectern_pulses {
             Arc::clone(p)
         } else {
             let arc = Arc::new(game.lectern_pulses.clone());
@@ -638,9 +670,7 @@ impl ServerScrubJournal {
         let lid_openers = if game.lid_openers.is_empty() {
             self.cow_prev.lid_openers = None;
             empty_lid_openers()
-        } else if let Some(p) = &self.cow_prev.lid_openers
-            && **p == game.lid_openers
-        {
+        } else if let Some(p) = &self.cow_prev.lid_openers && **p == game.lid_openers {
             Arc::clone(p)
         } else {
             let arc = Arc::new(game.lid_openers.clone());
@@ -650,33 +680,50 @@ impl ServerScrubJournal {
         let entity_attachments = if game.entity_attachments.is_empty() {
             self.cow_prev.entity_attachments = None;
             empty_entity_attachments()
+        } else if let Some(p) = &self.cow_prev.entity_attachments
+            && p.len() == game.entity_attachments.len()
+            && p.iter().all(|(k, v)| game.entity_attachments.get(k).is_some_and(|lv| v.to_nbt() == lv.to_nbt()))
+        {
+            Arc::clone(p)
         } else {
             let arc = Arc::new(game.entity_attachments.clone());
             self.cow_prev.entity_attachments = Some(Arc::clone(&arc));
             arc
         };
         let guest_attachments = match &game.lan {
-            Some(host)
-                if host
-                    .hub
-                    .guests
-                    .iter()
-                    .any(|g| !g.attachments.to_nbt().is_empty()) =>
-            {
-                Arc::new(
-                    host.hub
-                        .guests
-                        .iter()
-                        .map(|g| (g.uuid, (*g.attachments).clone()))
-                        .collect(),
-                )
+            Some(host) if host.hub.guests.iter().any(|g| !g.attachments.to_nbt().is_empty()) => {
+                let cur: HashMap<u128, Attachments> = host.hub.guests.iter().map(|g| (g.uuid, (*g.attachments).clone())).collect();
+                if let Some(p) = &self.cow_prev.guest_attachments
+                    && p.len() == cur.len()
+                    && p.iter().all(|(k, v)| cur.get(k).is_some_and(|lv| v.to_nbt() == lv.to_nbt()))
+                {
+                    Arc::clone(p)
+                } else {
+                    let arc = Arc::new(cur);
+                    self.cow_prev.guest_attachments = Some(Arc::clone(&arc));
+                    arc
+                }
             }
-            _ => empty_guest_attachments(),
+            _ => {
+                self.cow_prev.guest_attachments = None;
+                empty_guest_attachments()
+            }
         };
         let scheduled_events = if game.fns.schedule.is_empty() {
+            self.cow_prev.scheduled_events = None;
             empty_scheduled()
         } else {
-            Arc::new(capture_timer_queue(&game.fns.schedule))
+            let cur = capture_timer_queue(&game.fns.schedule);
+            if let Some(p) = &self.cow_prev.scheduled_events
+                && p.len() == cur.len()
+                && p.iter().zip(cur.iter()).all(|(a, b)| a.id == b.id && a.time == b.time && a.seq == b.seq)
+            {
+                Arc::clone(p)
+            } else {
+                let arc = Arc::new(cur);
+                self.cow_prev.scheduled_events = Some(Arc::clone(&arc));
+                arc
+            }
         };
 
         let globals_cand = ServerTickGlobals {
@@ -686,7 +733,6 @@ impl ServerScrubJournal {
             rules,
             border,
             bossbars,
-            sculk_tracker: game.sculk.tracker,
             sculk_darkness: game.sculk.darkness,
             fight_tag,
             trader_tag,
@@ -741,6 +787,7 @@ impl ServerScrubJournal {
             game_time: now,
             day_time: game.world.day_time,
             weather: game.world.weather,
+            sculk_tracker: game.sculk.tracker,
             next_entity: game.next_entity,
             ticked_entities_through: game.ticked_entities_through,
             det_rng_uniquifier: current_det_rng_uniquifier(),
@@ -776,6 +823,8 @@ impl ServerScrubJournal {
                 end_tick: now,
                 sealed_mob_patches: None,
                 sealed_full_mobs: None,
+                sealed_world_deltas: None,
+                sealed_world_counts: [0; 5],
                 dim_table: Vec::new(),
                 header_chunks,
                 header_chunk_ticks,
@@ -793,7 +842,13 @@ impl ServerScrubJournal {
                 self.seal_known_mobs = known;
                 if self.segments.len() > HOT_FULL_MOB_SEGMENTS {
                     let fidx = self.segments.len() - HOT_FULL_MOB_SEGMENTS - 1;
+                    if scrub_disk_is_open() && !self.spilled_seg_ids.contains(&self.segments[fidx].seg_id) {
+                        self.spill_segment_to_disk(game, fidx, false);
+                    }
                     seal_segment_full_mobs(&mut self.segments[fidx], game);
+                    let mut known_chunks = std::mem::take(&mut self.seal_world_chunks);
+                    seal_segment_world_deltas(&mut self.segments[fidx], game, &mut known_chunks);
+                    self.seal_world_chunks = known_chunks;
                 }
                 self.update_rrtl_stats_and_spill();
                 horizon_threads::release_free_memory();

@@ -620,3 +620,103 @@ pub fn diff_be_tick_meta_cow(
     (be_ticker_order, be_asleep)
 }
 
+pub fn stats_match_with_ticking(
+    base: &BTreeMap<String, BTreeMap<String, i32>>,
+    live: &BTreeMap<String, BTreeMap<String, i32>>,
+    ticking: &[(String, String)],
+) -> Option<i32> {
+    if base.len() != live.len() || ticking.is_empty() {
+        return None;
+    }
+    let (c0, k0) = &ticking[0];
+    let b0 = *base.get(c0)?.get(k0)?;
+    let l0 = *live.get(c0)?.get(k0)?;
+    let delta = l0.checked_sub(b0)?;
+    if delta < 0 {
+        return None;
+    }
+    for (cat, bm) in base {
+        let lm = live.get(cat)?;
+        if bm.len() != lm.len() {
+            return None;
+        }
+        for (k, &bv) in bm {
+            let lv = *lm.get(k)?;
+            let is_tick = ticking.iter().any(|(tc, tk)| tc == cat && tk == k);
+            let want = if is_tick { bv.wrapping_add(delta) } else { bv };
+            if lv != want {
+                return None;
+            }
+        }
+    }
+    Some(delta)
+}
+
+pub fn detect_stats_ticking_keys(
+    base: &BTreeMap<String, BTreeMap<String, i32>>,
+    prev_delta: i32,
+    prev_ticking: &[(String, String)],
+    live: &BTreeMap<String, BTreeMap<String, i32>>,
+) -> Option<(Vec<(String, String)>, i32)> {
+    if base.len() != live.len() {
+        return None;
+    }
+    let mut keys = Vec::new();
+    let mut common_step: Option<i32> = None;
+    for (cat, bm) in base {
+        let lm = live.get(cat)?;
+        if bm.len() != lm.len() {
+            return None;
+        }
+        for (k, &bv) in bm {
+            let lv = *lm.get(k)?;
+            let prev_v = if prev_delta != 0
+                && prev_ticking.iter().any(|(tc, tk)| tc == cat && tk == k)
+            {
+                bv.wrapping_add(prev_delta)
+            } else {
+                bv
+            };
+            let diff = lv.checked_sub(prev_v)?;
+            if diff != 0 {
+                if diff < 0 || keys.len() >= 8 {
+                    return None;
+                }
+                match common_step {
+                    None => common_step = Some(diff),
+                    Some(s) if s != diff => return None,
+                    _ => {}
+                }
+                keys.push((cat.clone(), k.clone()));
+            }
+        }
+    }
+    let step = common_step?;
+    if prev_delta == 0 {
+        Some((keys, step))
+    } else {
+        None
+    }
+}
+
+pub fn guest_play_eq_ignoring_attack_ticks(
+    a: &GuestPlayContinuitySnapshot,
+    b: &GuestPlayContinuitySnapshot,
+) -> bool {
+    a.mining == b.mining
+        && a.destroy_delay == b.destroy_delay
+        && a.digging == b.digging
+        && a.dig_elapsed == b.dig_elapsed
+        && a.has_dig_clock == b.has_dig_clock
+        && a.destroy_pos == b.destroy_pos
+        && a.delayed == b.delayed
+        && a.last_progress == b.last_progress
+        && a.attack_item == b.attack_item
+        && a.swing == b.swing
+        && a.using == b.using
+        && a.use_duration == b.use_duration
+        && a.use_delay == b.use_delay
+        && a.use_ticks_set == b.use_ticks_set
+        && a.use_start_item == b.use_start_item
+}
+

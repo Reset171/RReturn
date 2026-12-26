@@ -31,6 +31,7 @@ use std::cell::RefCell;
 use std::ops::ControlFlow;
 
 use super::hooks_hotkeys::{execute_checkpoint_rollback_hotkey, execute_checkpoint_save_hotkey};
+use super::status_hud::draw_status_hud;
 
 #[derive(Clone, Copy)]
 pub enum ScreenHotkeyAction {
@@ -311,6 +312,9 @@ pub fn handle_screen_render_post(
     if with_state(|st| st.scrub_enabled) && is_scrubbing() && screen_id != "dead" {
         draw_scrub_hud(game, draw);
     }
+    if screen_id != "dead" {
+        draw_status_hud(game, draw);
+    }
 }
 
 
@@ -557,9 +561,11 @@ pub fn handle_render_gui_post(
     game: &Game<'_>,
     draw: &mut horizon_client::hud::HudBatch,
 ) {
-    if !with_state(|st| st.scrub_enabled) {
-        return;
+    if with_state(|st| st.scrub_enabled) {
+        render_hud(game, draw);
     }
-    render_hud(game, draw);
+    if game.screen == super::super::Screen::Playing {
+        draw_status_hud(game, draw);
+    }
 }
 

@@ -8,6 +8,10 @@ use super::restore::rollback_checkpoint_on_server;
 use super::restore_client::apply_client_rollback_with_ui_preopened;
 use super::scrub_playback::is_scrubbing;
 use super::snapshots::{client_epoch_needs_sync, get_rollback_epoch};
+use super::status_hud::{
+    clear_status_hud, status_hud_begin, status_hud_finish, status_hud_finish_or_record,
+    StatusOpKind,
+};
 use super::telemetry::mod_chat;
 use super::types::{tr, tr_args, with_state, with_state_mut, EndToEndBenchmark};
 use super::ui_snapshot::{
@@ -36,7 +40,7 @@ enum AsyncHotkeyEvent {
         server_ns: u64,
         ipc_call_ns: u64,
     },
-    ChatOnly(String),
+    LoadFailed(String),
 }
 
 struct AsyncHotkeyLoadMeta {
@@ -114,6 +118,7 @@ pub fn clear_async_hotkey_state() {
         *g = None;
     }
     PENDING_ASYNC_SAVE_LOCAL.with(|c| c.borrow_mut().clear());
+    clear_status_hud();
 }
 
 pub fn poll_async_hotkey_events(game: &mut Game<'_>) {
@@ -162,10 +167,14 @@ pub fn poll_async_hotkey_events(game: &mut Game<'_>) {
                             total_ms: total_ns as f64 / 1_000_000.0,
                         });
                     });
+                    status_hud_finish(true);
+                } else {
+                    status_hud_finish(false);
                 }
                 mod_chat(game, &text);
             }
-            AsyncHotkeyEvent::ChatOnly(text) => {
+            AsyncHotkeyEvent::LoadFailed(text) => {
+                status_hud_finish(false);
                 mod_chat(game, &text);
             }
         }
@@ -185,6 +194,7 @@ pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
         if ASYNC_SAVE_IN_FLIGHT.swap(true, Ordering::AcqRel) {
             return;
         }
+        status_hud_begin(StatusOpKind::Save);
         let req_id = ASYNC_SAVE_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
         PENDING_ASYNC_SAVE_LOCAL.with(|c| {
             let mut map = c.borrow_mut();
@@ -242,6 +252,7 @@ pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
     } else if !has_cheat_permission(game, None) {
         mod_chat(game, &tr("command.rreturn.no_permission"));
     } else {
+        status_hud_begin(StatusOpKind::Save);
         with_state_mut(|st| st.pending_save_request = true);
     }
 }
@@ -252,12 +263,13 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
         if ASYNC_LOAD_IN_FLIGHT.swap(true, Ordering::AcqRel) {
             return;
         }
+        status_hud_begin(StatusOpKind::Rollback);
         server.post(move |srv| {
             let _flag = AtomicFlagResetGuard(&ASYNC_LOAD_IN_FLIGHT);
             let _async_guard = ServerAsyncRollbackGuard::enter();
             let root = srv.world_root.clone();
             if !has_level_4_permission(srv, None) {
-                push_async_hotkey_event(AsyncHotkeyEvent::ChatOnly(tr(
+                push_async_hotkey_event(AsyncHotkeyEvent::LoadFailed(tr(
                     "command.rreturn.no_permission",
                 )));
                 return;
@@ -294,7 +306,7 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
                     hint.skip_client_ui,
                 );
             } else {
-                push_async_hotkey_event(AsyncHotkeyEvent::ChatOnly(tr(
+                push_async_hotkey_event(AsyncHotkeyEvent::LoadFailed(tr(
                     "command.rreturn.load.failed",
                 )));
             }
@@ -302,6 +314,7 @@ pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
     } else if !has_level_4_permission(game, None) {
         mod_chat(game, &tr("command.rreturn.no_permission"));
     } else {
+        status_hud_begin(StatusOpKind::Rollback);
         close_client_container_local(game);
         game.screen = super::super::Screen::Playing;
         with_state_mut(|st| st.pending_load_request = true);
@@ -337,6 +350,7 @@ pub fn sync_client_after_server_rollback_if_needed(game: &mut Game<'_>) {
         None => (true, true),
     };
     apply_client_rollback_with_ui_preopened(game, &cid, restore_ui, emit_log, preopened);
+    let client_ms = t_cli.elapsed().as_secs_f64() * 1000.0;
     if let Some(meta) = load_meta {
         set_active_ui_world_root(&meta.root);
         let client_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
@@ -351,7 +365,10 @@ pub fn sync_client_after_server_rollback_if_needed(game: &mut Game<'_>) {
                 total_ms: total_ns as f64 / 1_000_000.0,
             });
         });
+        status_hud_finish_or_record(StatusOpKind::Rollback, true, total_ns as f64 / 1_000_000.0);
         mod_chat(game, &meta.text);
+    } else {
+        status_hud_finish_or_record(StatusOpKind::Rollback, true, client_ms);
     }
     IN_CLIENT_ROLLBACK_SYNC.with(|c| c.set(false));
 }

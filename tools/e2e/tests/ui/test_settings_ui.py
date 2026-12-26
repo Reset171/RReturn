@@ -872,5 +872,109 @@ def test_127_ui_polish_boss_default_players_heads_and_modes(h):
         h.open_world(orig_world, seed=12345)
 
 
+def test_164_operation_status_hud_badge_and_toggle(h):
+    """Test 164: Dedicated System->Interface toggle for in-game save/rollback status badge + real timing."""
+    setup_clean_env(h)
+    world_cfg_path = default_saves_dir(h.instance) / h.world / "rreturn" / "settings.json"
+
+    def _ui():
+        raw = h.rreturn("ui state")
+        return json.loads(raw) if isinstance(raw, str) else raw
+
+    try:
+        # 1) Off by default: F7/F8 must NOT display status badge
+        h.rreturn("status_hud off")
+        h.wait(2)
+        h.raw_send("key key.keyboard.f7 tap")
+        h.wait(4)
+        sh_off = _ui().get("status_hud") or {}
+        assert sh_off.get("enabled") is False and sh_off.get("visible") is False, sh_off
+
+        # 2) Toggle ON via Settings UI -> System -> Interface -> opt.status_hud
+        h.rreturn("ui system")
+        h.wait(3)
+        b = h.rreturn("ui bounds")
+        assert isinstance(b, dict) and "opt.status_hud" in b.get("controls", {}), b
+        pt = b["controls"]["opt.status_hud"]
+        cx = (pt[0] + pt[2] * 0.5) if len(pt) == 4 else pt[0]
+        cy = (pt[1] + pt[3] * 0.5) if len(pt) == 4 else pt[1]
+        h.raw_send(f"click-at {cx:.1f} {cy:.1f}")
+        h.wait(3)
+        h.raw_send("key esc tap")
+        h.wait(3)
+
+        assert world_cfg_path.is_file(), f"Missing world settings file: {world_cfg_path}"
+        cfg = json.loads(world_cfg_path.read_text(encoding="utf-8"))
+        assert cfg.get("ui", {}).get("status_hud") is True, cfg
+        assert (_ui().get("status_hud") or {}).get("enabled") is True, _ui().get("status_hud")
+
+        # 3) F7 save -> done with real positive elapsed_ms and valid top-right rect
+        h.raw_send("key key.keyboard.f7 tap")
+        sh_save = None
+        for _ in range(15):
+            h.wait(1)
+            cand = _ui().get("status_hud") or {}
+            if cand.get("kind") == "save" and cand.get("phase") == "done":
+                sh_save = cand
+                break
+        assert sh_save and sh_save.get("visible") is True, f"Save status badge did not complete: {_ui().get('status_hud')}"
+        assert sh_save.get("elapsed_ms", 0.0) > 0.0, sh_save
+        rect = sh_save.get("rect") or [0, 0, 0, 0]
+        assert rect[2] >= 80.0 and rect[3] >= 18.0, f"Invalid status badge rect: {sh_save}"
+
+        # 4) Cold F8 rollback -> completes cleanly to done with positive elapsed_ms
+        h.command("setblock 1 65 1 minecraft:gold_block")
+        h.wait(2)
+        h.rreturn("purge_memory")
+        h.wait(2)
+        h.raw_send("key key.keyboard.f8 tap")
+        sh_load = None
+        for _ in range(25):
+            h.wait(1)
+            cand = _ui().get("status_hud") or {}
+            if cand.get("kind") == "rollback" and cand.get("phase") == "done":
+                sh_load = cand
+                break
+        assert sh_load and sh_load.get("visible") is True, f"Rollback status badge did not complete: {_ui().get('status_hud')}"
+        assert sh_load.get("elapsed_ms", 0.0) > 0.0, sh_load
+        assert "gold_block" not in h.block(1, 65, 1).get("block", ""), "Cold F8 rollback did not revert gold_block"
+
+        # 5) Death rollback -> shows death_rollback -> done strictly after client sync
+        h.command("damage @s 30 minecraft:generic")
+        sh_death = None
+        for _ in range(25):
+            h.wait(1)
+            cand = _ui().get("status_hud") or {}
+            if cand.get("kind") == "death_rollback" and cand.get("phase") == "done":
+                sh_death = cand
+                break
+        assert sh_death and sh_death.get("visible") is True, f"Death rollback badge did not complete: {_ui().get('status_hud')}"
+        assert sh_death.get("elapsed_ms", 0.0) > 0.0, sh_death
+
+        # 6) Toggle OFF via Settings UI clears badge immediately and persists false
+        h.rreturn("ui system")
+        h.wait(3)
+        b2 = h.rreturn("ui bounds")
+        pt2 = b2["controls"]["opt.status_hud"]
+        cx2 = (pt2[0] + pt2[2] * 0.5) if len(pt2) == 4 else pt2[0]
+        cy2 = (pt2[1] + pt2[3] * 0.5) if len(pt2) == 4 else pt2[1]
+        h.raw_send(f"click-at {cx2:.1f} {cy2:.1f}")
+        h.wait(3)
+        h.raw_send("key esc tap")
+        h.wait(3)
+        sh_final = _ui().get("status_hud") or {}
+        assert sh_final.get("enabled") is False and sh_final.get("visible") is False, sh_final
+        cfg2 = json.loads(world_cfg_path.read_text(encoding="utf-8"))
+        assert cfg2.get("ui", {}).get("status_hud") is False, cfg2
+    finally:
+        try:
+            h.rreturn("status_hud off")
+        except Exception:
+            pass
+        h.close_screen()
+        h.command("setblock 1 65 1 minecraft:air")
+
+
+
 
 

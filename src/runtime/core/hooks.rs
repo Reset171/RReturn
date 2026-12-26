@@ -43,6 +43,9 @@ use super::hooks_hotkeys::{
     sync_client_after_server_rollback_if_needed,
 };
 use super::hooks_input::flush_pending_screen_hotkey;
+use super::status_hud::{
+    status_hud_begin, status_hud_finish, status_hud_finish_or_record, StatusOpKind,
+};
 
 pub fn handle_server_started(game: &mut Game<'_>) {
     clear_async_hotkey_state();
@@ -171,6 +174,7 @@ pub fn handle_tick(game: &mut Game<'_>) {
     poll_async_hotkey_events(game);
     api_process_pending_client_actions(game);
     if let Some((sync_slot, hint)) = take_pending_client_rollback_sync() {
+        let t_sync = std::time::Instant::now();
         close_client_container_local(game);
         game.screen = super::super::Screen::Playing;
         apply_client_rollback_with_ui_opts(
@@ -178,6 +182,11 @@ pub fn handle_tick(game: &mut Game<'_>) {
             &sync_slot,
             !hint.skip_client_ui,
             !hint.silent_chat,
+        );
+        status_hud_finish_or_record(
+            StatusOpKind::Rollback,
+            true,
+            t_sync.elapsed().as_secs_f64() * 1000.0,
         );
     }
     update_client_load_settle(game);
@@ -245,6 +254,7 @@ pub fn handle_tick(game: &mut Game<'_>) {
             }
         }
         if should_rollback_cfg && death_decision_ok {
+            status_hud_begin(StatusOpKind::DeathRollback);
             game.screen = super::super::Screen::Playing;
             game.ui.death_time = 0;
             game.ui.died_at = None;
@@ -316,6 +326,7 @@ pub fn handle_tick(game: &mut Game<'_>) {
                     actual_slot = s;
                     pre
                 });
+                let ok = preopened.is_some();
                 let hint = current_client_policy_hint(game, false);
                 apply_client_rollback_with_ui_preopened(
                     game,
@@ -324,6 +335,7 @@ pub fn handle_tick(game: &mut Game<'_>) {
                     !hint.silent_chat,
                     preopened,
                 );
+                status_hud_finish(ok);
             } else {
                 let _rb_guard = ApiRollbackCtxGuard::push(
                     rr_api::RollbackReason::DeathRollback {
@@ -331,11 +343,11 @@ pub fn handle_tick(game: &mut Game<'_>) {
                     },
                     death_overrides,
                 );
-                if let Some(ref ov_slot) = death_slot_override {
-                    let _ = rollback_slot_checkpoint_on_server(game, ov_slot);
+                let ok = if let Some(ref ov_slot) = death_slot_override {
+                    rollback_slot_checkpoint_on_server(game, ov_slot)
                 } else {
-                    rollback_checkpoint_on_server(game);
-                }
+                    rollback_checkpoint_on_server(game)
+                };
                 let cid = with_state(|st| st.head_commit.clone()).unwrap_or_default();
                 let hint = current_client_policy_hint(game, false);
                 apply_client_rollback_with_ui_opts(
@@ -344,6 +356,7 @@ pub fn handle_tick(game: &mut Game<'_>) {
                     !hint.skip_client_ui,
                     !hint.silent_chat,
                 );
+                status_hud_finish(ok);
             }
             return;
         }
@@ -385,7 +398,10 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
 
     if do_save {
         let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Hotkey);
-        create_checkpoint_on_server(game, None);
+        let ok = create_checkpoint_on_server(game, None);
+        if !game.serving() {
+            status_hud_finish(ok);
+        }
     }
     if do_load || dead_rollback.is_some() {
         let _async_guard = game.serving().then(ServerAsyncRollbackGuard::enter);
@@ -430,6 +446,7 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
                 !hint.skip_client_ui,
                 !hint.silent_chat,
             );
+            status_hud_finish(ok);
         } else if ok {
             publish_async_server_rollback_for_owner(
                 game,
@@ -437,6 +454,8 @@ pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {
                 slot,
                 hint.skip_client_ui,
             );
+        } else {
+            status_hud_finish(false);
         }
         api_publish_runtime_status(game, true);
         return;
@@ -536,6 +555,7 @@ pub fn intercept_guest_die(
     if !should_intercept {
         return ControlFlow::Continue(());
     }
+    status_hud_begin(StatusOpKind::DeathRollback);
 
     let Some(host) = game.lan.as_mut() else {
         return ControlFlow::Continue(());

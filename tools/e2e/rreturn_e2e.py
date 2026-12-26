@@ -76,6 +76,7 @@ from tools.e2e.tests.ui.test_settings_ui import (
     test_115_rreturn_menu_icons_and_per_player_overrides,
     test_118_mods_global_vs_world_settings,
     test_127_ui_polish_boss_default_players_heads_and_modes,
+    test_164_operation_status_hud_badge_and_toggle,
 )
 from tools.e2e.tests.ui.test_ui_menus import (
     test_112_scrub_blocks_chat_and_hud_controls,
@@ -503,6 +504,7 @@ def build_test_catalog():
         (161, "Test 161: Mod API Selective Entities and Rollback Overrides", "mod_api", test_161_api_selective_entities_and_overrides),
         (162, "Test 162: Mod API Selective Player Merge and World Globals", "mod_api", test_162_api_selective_player_and_globals),
         (163, "Test 163: Mod API Scrub CLI and Scrub-Only Rules", "mod_api", test_163_api_scrub_cli_and_scrub_only_rules),
+        (164, "Test 164: Operation Status HUD Badge and Settings Toggle", "world_settings", test_164_operation_status_hud_badge_and_toggle),
     ]
 
 

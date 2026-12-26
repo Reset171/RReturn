@@ -453,6 +453,7 @@ impl Default for ScrubSchema {
 #[serde(default)]
 struct UiSchema {
     branch_view: bool,
+    status_hud: bool,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -628,6 +629,7 @@ impl SettingsFileSchema {
             scrub_enabled: None,
             ui: UiSchema {
                 branch_view: st.slots_branch_view,
+                status_hud: st.status_hud,
             },
             debug: DebugSchema {
                 f3_loop_hitboxes: st.f3_loop_hitboxes,
@@ -675,6 +677,7 @@ impl SettingsFileSchema {
         st.scrub_show_hud = self.scrub.show_hud;
         st.scrub_policy = self.scrub.policy.to_policy();
         st.slots_branch_view = self.ui.branch_view;
+        st.status_hud = self.ui.status_hud;
         st.f3_loop_hitboxes = self.debug.f3_loop_hitboxes;
         st.logs = self.debug.logs;
         st.dev_mode = self.debug.dev_mode;
@@ -745,6 +748,8 @@ pub fn copy_configurable_settings(
     dst.scrub_wheel_sensitivity = src.scrub_wheel_sensitivity;
     dst.scrub_reverse_audio = src.scrub_reverse_audio;
     dst.scrub_show_hud = src.scrub_show_hud;
+    dst.slots_branch_view = src.slots_branch_view;
+    dst.status_hud = src.status_hud;
     dst.policy = src.policy;
     dst.scrub_policy = src.scrub_policy;
     dst.anchor.mode = src.anchor.mode;

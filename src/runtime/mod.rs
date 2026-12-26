@@ -92,6 +92,8 @@ pub mod ui;
 pub mod settings_catalog;
 #[path = "settings/settings_ui_draw.rs"]
 pub mod settings_ui_draw;
+#[path = "core/status_hud.rs"]
+pub mod status_hud;
 #[path = "settings/settings_ui_icons.rs"]
 pub mod settings_ui_icons;
 #[path = "settings/slot_thumbs.rs"]
@@ -305,6 +307,7 @@ pub use commands::*;
 pub use ui::*;
 pub use settings_catalog::*;
 pub use settings_ui_draw::*;
+pub use status_hud::*;
 pub use settings_ui_icons::*;
 pub use settings_ui_tabs::*;
 pub use settings_ui_players::*;

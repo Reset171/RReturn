@@ -22,6 +22,7 @@ use super::settings_ui::{
     request_open_settings_tab, request_open_settings_ui, settings_ui_bounds_json,
 };
 use super::snapshots::*;
+use super::status_hud::{clear_status_hud, status_hud_begin, status_hud_finish, StatusOpKind};
 use super::storage::*;
 use super::telemetry::*;
 use super::types::*;
@@ -262,6 +263,32 @@ pub fn execute_rreturn_command(
             };
             tr_args("command.rreturn.dev.status", &[&state_str])
         }
+        "status_hud" | "badge" => {
+            let mode = words.get(2).copied().unwrap_or("status");
+            let next = match mode {
+                "on" | "enable" | "true" | "1" => Some(true),
+                "off" | "disable" | "false" | "0" => Some(false),
+                "toggle" => Some(with_state(|st| !st.status_hud)),
+                _ => None,
+            };
+            let val = if let Some(v) = next {
+                with_state_mut(|st| {
+                    st.status_hud = v;
+                    sync_scrub_atomics_from_state(st);
+                });
+                if !v {
+                    clear_status_hud();
+                }
+                save_current_settings(game);
+                v
+            } else {
+                with_state(|st| st.status_hud)
+            };
+            format!(
+                "[RReturn] Operation Status Badge: {}.",
+                if val { "ON" } else { "OFF" }
+            )
+        }
         "ui" | "settings" | "config" | "menu" => {
             match words.get(2).copied() {
                 Some("bounds") => settings_ui_bounds_json(),
@@ -475,6 +502,11 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
     } else {
         None
     };
+    if is_rollback {
+        status_hud_begin(StatusOpKind::Rollback);
+    } else if ui_save.is_some() {
+        status_hud_begin(StatusOpKind::Save);
+    }
     if let Some(server) = &game.integrated {
         let t_ipc = std::time::Instant::now();
         let ui_disk_opt = ui_save.as_ref().map(DiskUiSnapshot::from_live);
@@ -548,6 +580,7 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
             }
         });
         let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let is_save_op = ui_save.is_some();
         if let Some((
             allowed,
             srv_root,
@@ -560,6 +593,7 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         )) = call_res
         {
             set_active_ui_world_root(&srv_root);
+            let mut save_ok = false;
             if allowed {
                 if let Some(h) = head_now {
                     with_state_mut(|st| {
@@ -604,6 +638,7 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                         });
                     });
                     server.post(|srv| dispatch_pending_disk_persists(srv));
+                    save_ok = true;
                 }
                 if did_rollback {
                     let t_cli = std::time::Instant::now();
@@ -631,6 +666,11 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     });
                 }
             }
+            if is_rollback {
+                status_hud_finish(allowed && did_rollback);
+            } else if is_save_op {
+                status_hud_finish(save_ok);
+            }
             for line in lines {
                 if is_telemetry_output {
                     mark_telemetry_chat_text(&line);
@@ -641,14 +681,20 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
                     mod_chat(game, &line);
                 }
             }
+        } else if is_rollback || is_save_op {
+            status_hud_finish(false);
         }
     } else {
+        let is_save_op = ui_save.is_some();
         let permitted = if needs_level_4 {
             has_level_4_permission(game, None)
         } else {
             has_cheat_permission(game, None)
         };
         if !permitted {
+            if is_rollback || is_save_op {
+                status_hud_finish(false);
+            }
             if is_dev_cmd {
                 game.native_chat(&tr("command.rreturn.no_permission"));
             } else {
@@ -660,9 +706,11 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
             close_client_container_local(game);
             game.screen = super::super::Screen::Playing;
         }
+        let epoch_before = get_rollback_epoch();
         with_state_mut(|st| st.last_created_commit_id = None);
         let lines = execute_rreturn_command(game, None, &cmd_owned);
         let created_cid = with_state_mut(|st| st.last_created_commit_id.take());
+        let mut save_ok = false;
         if let Some(ui_snap) = ui_save
             && let Some(ref cid) = created_cid
             && !lines.iter().any(|l| {
@@ -675,16 +723,23 @@ pub fn handle_client_command(game: &mut Game<'_>, command: &str, ran: &mut bool)
         {
             let root = resolve_ui_world_root(&game.world_root);
             save_client_ui_slot(&root, cid, ui_snap);
+            save_ok = true;
         }
         if is_rollback {
-            let cid = with_state(|st| st.head_commit.clone()).unwrap_or_default();
-            let hint = current_client_policy_hint(game, false);
-            apply_client_rollback_with_ui_opts(
-                game,
-                &cid,
-                !hint.skip_client_ui,
-                !hint.silent_chat,
-            );
+            let did_rb = get_rollback_epoch() != epoch_before;
+            if did_rb {
+                let cid = with_state(|st| st.head_commit.clone()).unwrap_or_default();
+                let hint = current_client_policy_hint(game, false);
+                apply_client_rollback_with_ui_opts(
+                    game,
+                    &cid,
+                    !hint.skip_client_ui,
+                    !hint.silent_chat,
+                );
+            }
+            status_hud_finish(did_rb);
+        } else if is_save_op {
+            status_hud_finish(save_ok);
         }
         for line in lines {
             if is_telemetry_output {

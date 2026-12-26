@@ -51,6 +51,7 @@ const RUNTIME_FILES: &[&str] = &[
     "core/ui.rs",
     "settings/settings_catalog.rs",
     "settings/settings_ui_draw.rs",
+    "core/status_hud.rs",
     "settings/settings_ui_icons.rs",
     "settings/slot_thumbs.rs",
     "settings/settings_ui_tabs.rs",

@@ -12,6 +12,7 @@ use super::restore_client::apply_client_rollback_with_ui_preopened;
 use super::settings_catalog::UiTab;
 use super::settings_ui_draw::{PendingSlotOp, SettingsUiMode, SettingsUiState};
 use super::settings_ui_state::{is_world_settings_ui_open, with_ui_state_cell};
+use super::status_hud::{status_hud_begin, status_hud_finish, StatusOpKind};
 use super::telemetry::mod_chat;
 use super::types::{tr, tr_args, with_state, with_state_mut, SlotUiEntry, MOD_ID};
 use super::ui_snapshot::{
@@ -232,6 +233,7 @@ fn finish_client_rollback_from_ui(
     close_client_container_local(game);
     game.screen = Screen::Playing;
     apply_client_rollback_with_ui_preopened(game, cid, true, true, preopened);
+    status_hud_finish(true);
     mod_chat(game, chat_msg);
 }
 
@@ -255,6 +257,7 @@ fn exec_commit_op(
     }
     let desired_exp = with_ui_state_cell(|cell| cell.borrow().expanded_branch.clone());
     if let Some(ref server) = game.integrated {
+        status_hud_begin(StatusOpKind::Save);
         let ui_disk_srv = DiskUiSnapshot::from_live(&ui_snap);
         let res = server.call(move |srv| {
             if !has_cheat_permission(srv, None) {
@@ -286,6 +289,7 @@ fn exec_commit_op(
                     enqueue_commit_thumbnail(srv_root.clone(), cid.clone(), true);
                 }
                 server.post(|srv| dispatch_pending_disk_persists(srv));
+                status_hud_finish(true);
                 with_ui_state_cell(|cell| {
                     let mut ui = cell.borrow_mut();
                     ui.slot_input.clear();
@@ -298,6 +302,7 @@ fn exec_commit_op(
                     ));
                 });
             } else {
+                status_hud_finish(false);
                 with_ui_state_cell(|cell| {
                     let mut ui = cell.borrow_mut();
                     sync_branches_into_ui(&mut ui, snap);
@@ -587,6 +592,9 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
             let expected_cid = rr_vcs::resolve_commit_id(&ui_root, &branch).ok();
             let preloaded_ui = expected_cid.as_deref().and_then(get_cached_client_ui_slot);
             let local_policy = resolve_local_client_policy(game, false);
+            if expected_cid.is_some() {
+                status_hud_begin(StatusOpKind::Rollback);
+            }
             let res = server.call(move |srv| {
                 let has_tip = rr_vcs::resolve_commit_id(&srv.world_root, &branch).is_ok();
                 if !has_tip {
@@ -630,6 +638,7 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
                 let c = snap.head_commit.clone();
                 with_state_mut(|st| st.sync_head(h, c));
                 if !perm || err_opt.is_some() {
+                    status_hud_finish(false);
                     with_ui_state_cell(|cell| {
                         let mut ui = cell.borrow_mut();
                         sync_branches_into_ui(&mut ui, snap);
@@ -655,6 +664,7 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
             };
             let preloaded_ui = get_cached_client_ui_slot(&cid);
             let local_policy = resolve_local_client_policy(game, false);
+            status_hud_begin(StatusOpKind::Rollback);
             let res = server.call(move |srv| {
                 if !has_level_4_permission(srv, None) {
                     let snap = collect_server_branch_ui_snap(srv, branch_hint.as_deref());
@@ -694,7 +704,10 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
                         };
                         finish_client_rollback_from_ui(game, &actual_cid, preopened, &msg);
                     }
-                    Err(e) => set_branch_feedback(e, true),
+                    Err(e) => {
+                        status_hud_finish(false);
+                        set_branch_feedback(e, true);
+                    }
                 }
             }
         }
@@ -705,6 +718,7 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
             };
             let preloaded_ui = get_cached_client_ui_slot(&cid);
             let local_policy = resolve_local_client_policy(game, false);
+            status_hud_begin(StatusOpKind::Rollback);
             let res = server.call(move |srv| {
                 if !has_level_4_permission(srv, None) {
                     let snap = collect_server_branch_ui_snap(srv, Some(&branch));
@@ -747,7 +761,10 @@ pub fn flush_slot_ui_ops(game: &mut Game<'_>) {
                         );
                         finish_client_rollback_from_ui(game, &actual_cid, preopened, &msg);
                     }
-                    Err(e) => set_branch_feedback(e, true),
+                    Err(e) => {
+                        status_hud_finish(false);
+                        set_branch_feedback(e, true);
+                    }
                 }
             }
         }

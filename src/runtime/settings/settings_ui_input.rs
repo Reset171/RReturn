@@ -307,6 +307,11 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                 write_bool_setting(st, id, next);
                 next
             });
+            if mode == SettingsUiMode::Global {
+                with_state(sync_scrub_atomics_from_state);
+            } else if id == "status_hud" && !next_val {
+                clear_status_hud();
+            }
             mark_dirty(
                 (id == "scrub_enabled").then_some(next_val),
                 (id == "scrub_disk_enabled").then_some(next_val),

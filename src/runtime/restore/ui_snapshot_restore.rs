@@ -9,6 +9,7 @@ use super::scrub_timeline::with_scrub_ring;
 use super::scrub_hud::{
     clamp_virtual_cursor_to_gui, get_scrub_real_cursor, get_scrub_virtual_cursor,
 };
+use super::status_hud::status_hud_state_json;
 use super::storage::slot_dir;
 use super::types::*;
 use horizon_client::{
@@ -467,6 +468,7 @@ pub fn ui_state_json(game: &Game<'_>) -> serde_json::Value {
             "station_merchant_selection_hint".into(),
             serde_json::json!(merch.map(|m| m.selection_hint)),
         );
+        map.insert("status_hud".into(), status_hud_state_json());
     }
     out
 }

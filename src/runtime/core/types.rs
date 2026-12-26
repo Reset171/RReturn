@@ -430,6 +430,7 @@ pub struct RReturnState {
     pub scrub_enabled: bool,
     pub det_tnt_impulse: bool,
     pub slots_branch_view: bool,
+    pub status_hud: bool,
 }
 
 impl Default for RReturnState {
@@ -487,6 +488,7 @@ impl Default for RReturnState {
             dev_mode: std::env::var_os("RRETURN_DEV").is_some_and(|v| v == "1" || v == "true"),
             det_tnt_impulse: true,
             slots_branch_view: false,
+            status_hud: false,
         }
     }
 }
@@ -499,6 +501,7 @@ static SCRUB_SHOW_HUD_ATOMIC: AtomicBool = AtomicBool::new(true);
 static SCRUB_DISK_KB_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static DIAG_LOGS_ATOMIC: AtomicBool = AtomicBool::new(false);
 static DET_TNT_IMPULSE_ATOMIC: AtomicBool = AtomicBool::new(true);
+static STATUS_HUD_ATOMIC: AtomicBool = AtomicBool::new(false);
 
 pub fn set_scrub_disk_limit_kb_override(kb: u64) {
     SCRUB_DISK_KB_OVERRIDE.store(true, Ordering::Relaxed);
@@ -522,6 +525,11 @@ pub fn sync_scrub_atomics_from_state(st: &RReturnState) {
     }
     DIAG_LOGS_ATOMIC.store(st.logs, Ordering::Relaxed);
     DET_TNT_IMPULSE_ATOMIC.store(st.det_tnt_impulse, Ordering::Relaxed);
+    STATUS_HUD_ATOMIC.store(st.status_hud, Ordering::Relaxed);
+}
+
+pub fn status_hud_enabled() -> bool {
+    STATUS_HUD_ATOMIC.load(Ordering::Relaxed)
 }
 
 pub fn det_tnt_impulse_enabled() -> bool {

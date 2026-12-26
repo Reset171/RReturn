@@ -692,8 +692,6 @@ def test_157_slots_ui_management_and_screenshots(h):
         assert b0.get("slots_branch_view") is False, f"Simple Slots view must be the default: {b0}"
         assert b0.get("slot_filter") == "all", b0
         for req in (
-            "slots.mode.simple",
-            "slots.mode.branches",
             "slot.refresh",
             "slot.input",
             "slot.save_moment",
@@ -702,7 +700,8 @@ def test_157_slots_ui_management_and_screenshots(h):
             "slots.filter.autosave",
         ):
             assert req in b0["controls"], f"Missing simple slots control '{req}' in {sorted(b0['controls'].keys())}"
-        assert "branch.create" not in b0["controls"], "Branch controls must be hidden in default Simple Slots mode"
+        for hidden in ("branch.create", "slots.mode.simple", "slots.mode.branches"):
+            assert hidden not in b0["controls"], f"Control '{hidden}' must not be shown in Slots tab"
 
         # Save moment #1 ("Before Boss") from UI and verify fast save + 240x135 PNG thumbnail.
         ix, iy = ui_pt("slot.input")
@@ -893,13 +892,20 @@ def test_157_slots_ui_management_and_screenshots(h):
         loot_thumb = world_dir / "rreturn" / "commits" / cid_loot / "thumb.png"
         assert not loot_thumb.exists(), f"Deleted moment thumb.png still on disk: {loot_thumb}"
 
-        # === PART 2: Switch to Branch View via top switcher & verify persistence + full Git CRUD ===
-        bvx, bvy = ui_pt("slots.mode.branches")
-        h.raw_send(f"click-at {bvx} {bvy}")
+        # === PART 2: Enable Branch View via System tab toggle & verify persistence + full Git CRUD ===
+        sys_x, sys_y = ui_pt("tab.system")
+        h.raw_send(f"click-at {sys_x} {sys_y}")
+        h.wait(2)
+        bvt_x, bvt_y = ui_pt("opt.slots_branch_view")
+        h.raw_send(f"click-at {bvt_x} {bvt_y}")
+        h.wait(2)
+        sx, sy = ui_pt("tab.slots")
+        h.raw_send(f"click-at {sx} {sy}")
         h.wait(3)
         b_br = ui_bounds()
         assert b_br.get("slots_branch_view") is True, f"Branch View did not activate: {b_br}"
-        assert "slot.input" in b_br["controls"] and "branch.commit" in b_br["controls"] and "branch.create" in b_br["controls"], b_br["controls"]
+        assert "slots.mode.simple" not in b_br["controls"] and "slots.mode.branches" not in b_br["controls"], b_br["controls"]
+        assert "slot.input" in b_br["controls"] and "branch.commit" in b_br["controls"] and "branch.create" in b_br["controls"] and "slot.refresh" in b_br["controls"], b_br["controls"]
         assert "branch.delete.main" in b_br["controls"], "main branch must allow deletion like any git branch"
         assert settings_path.is_file(), f"Missing world settings file {settings_path}"
         saved_ui_cfg = json.loads(settings_path.read_text(encoding="utf-8"))

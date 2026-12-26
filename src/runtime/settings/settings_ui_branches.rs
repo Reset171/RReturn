@@ -99,80 +99,6 @@ fn draw_branch_pill_row<C: UiCanvas>(
     }
 }
 
-fn draw_head_banner<C: UiCanvas>(
-    canvas: &C,
-    draw: &mut HudBatch,
-    ui: &SettingsUiState,
-    x: f32,
-    y: f32,
-    w: f32,
-    list_bounds: [f32; 4],
-    mouse: [f32; 2],
-    regions: &mut Vec<HitRegion>,
-) -> f32 {
-    let h = 34.0;
-    let visible = y + h >= list_bounds[1] - 4.0 && y <= list_bounds[1] + list_bounds[3] + 4.0;
-    if !visible {
-        return h;
-    }
-    let is_detached = matches!(ui.head_state, rr_vcs::HeadState::Detached { .. });
-    let is_branch = matches!(ui.head_state, rr_vcs::HeadState::Branch { .. });
-    draw_rounded_rect(canvas, draw, [x, y, w, h], 8.0, UI_CARD_BG);
-    if is_detached {
-        draw_rounded_border(canvas, draw, [x, y, w, h], 8.0, UI_AMBER_SOFT);
-        draw_rounded_rect(canvas, draw, [x + 2.0, y + 6.0, 2.5, h - 12.0], 1.2, UI_AMBER);
-    } else if is_branch {
-        draw_rounded_border(canvas, draw, [x, y, w, h], 8.0, UI_BLUE_SOFT);
-        draw_rounded_rect(canvas, draw, [x + 2.0, y + 6.0, 2.5, h - 12.0], 1.2, UI_BLUE);
-    }
-
-    let _ = (mouse, regions);
-    let (dot_col, title, sub) = match &ui.head_state {
-        rr_vcs::HeadState::Branch { branch } => {
-            let cid_part = ui
-                .head_commit
-                .as_deref()
-                .map(|c| format!(" · #{}", rr_vcs::short_commit_id(c)))
-                .unwrap_or_default();
-            (
-                UI_BLUE,
-                format!("{}{}", tr_args("rreturn.ui.slots.head_branch", &[branch]), cid_part),
-                tr("rreturn.ui.slots.head_branch_sub"),
-            )
-        }
-        rr_vcs::HeadState::Detached { commit } => (
-            UI_AMBER,
-            tr_args(
-                "rreturn.ui.slots.detached_title",
-                &[rr_vcs::short_commit_id(commit)],
-            ),
-            tr("rreturn.ui.slots.detached_sub"),
-        ),
-        rr_vcs::HeadState::None => (
-            UI_TEXT_MUTED,
-            tr("rreturn.ui.slots.none_title"),
-            tr("rreturn.ui.slots.none_sub"),
-        ),
-    };
-    draw_rounded_rect(canvas, draw, [x + 11.0, y + 7.5, 6.5, 6.5], 3.25, dot_col);
-    let tmax = (w - 34.0).max(40.0);
-    canvas.text(
-        draw,
-        &fit_text(canvas, draw, &title, tmax),
-        [x + 22.0, y + 6.5],
-        if is_detached { UI_AMBER } else { UI_TEXT_PRI },
-        false,
-    );
-    canvas.text(
-        draw,
-        &fit_text(canvas, draw, &sub, (w - 24.0).max(40.0)),
-        [x + 11.0, y + 19.5],
-        UI_TEXT_MUTED,
-        false,
-    );
-    h
-}
-
 fn draw_action_card<C: UiCanvas>(
     canvas: &C,
     draw: &mut HudBatch,
@@ -762,10 +688,6 @@ fn draw_branches_view<C: UiCanvas>(
     let mut y = list_bounds[1] - scroll_y;
     let start_y = y;
 
-    y += draw_slots_mode_bar(canvas, draw, true, x, y, w, list_bounds, mouse, regions);
-    y += 6.0;
-    y += draw_head_banner(canvas, draw, ui, x, y, w, list_bounds, mouse, regions);
-    y += 6.0;
     y += draw_action_card(canvas, draw, ui, x, y, w, list_bounds, mouse, regions);
     y += 7.0;
 
@@ -816,10 +738,37 @@ fn draw_branches_view<C: UiCanvas>(
     }
 
     let list_hdr = format!("{} ({})", tr("rreturn.ui.group.slots_list"), ui.branches.len());
-    if y + 14.0 >= list_bounds[1] - 4.0 && y <= list_bounds[1] + list_bounds[3] + 4.0 {
-        canvas.text(draw, &list_hdr, [x + 2.0, y], UI_TEXT_MUTED, false);
+    let hdr_h = 18.0;
+    if y + hdr_h >= list_bounds[1] - 4.0 && y <= list_bounds[1] + list_bounds[3] + 4.0 {
+        canvas.text(draw, &list_hdr, [x + 2.0, y + 4.0], UI_TEXT_MUTED, false);
+        let [mx, my] = mouse;
+        let in_list = hit_in_rect(mx, my, list_bounds);
+        let ref_lbl = tr("rreturn.ui.slots.refresh");
+        let ref_w = (canvas.text_width(draw, &ref_lbl) + 14.0).clamp(46.0, 82.0);
+        let ref_r = [x + w - ref_w, y, ref_w, hdr_h - 1.0];
+        let hdr_w = canvas.text_width(draw, &list_hdr);
+        if ref_r[0] >= x + hdr_w + 8.0 {
+            let ref_hov = in_list && hit_in_rect(mx, my, ref_r);
+            draw_pill(
+                canvas,
+                draw,
+                ref_r,
+                &fit_text(canvas, draw, &ref_lbl, ref_w - 6.0),
+                if ref_hov { UI_PILL_HOV } else { UI_PILL_BG },
+                if ref_hov { UI_TEXT_PRI } else { UI_TEXT_SEC },
+            );
+            push_clipped_region(
+                regions,
+                list_bounds,
+                HitRegion {
+                    tag: "slot.refresh".to_owned(),
+                    rect: ref_r,
+                    action: HitAction::RefreshSlots,
+                },
+            );
+        }
     }
-    y += 14.0;
+    y += hdr_h + 3.0;
 
     if ui.branches.is_empty() {
         let eh = 28.0;

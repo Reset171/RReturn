@@ -117,127 +117,6 @@ pub fn draw_commit_thumb_box<C: UiCanvas>(
     draw_rounded_border(canvas, draw, rect, 2.5, border_col);
 }
 
-/// Top view-mode switcher (`Slots | Branches`) + Refresh button shared by both views.
-pub fn draw_slots_mode_bar<C: UiCanvas>(
-    canvas: &C,
-    draw: &mut HudBatch,
-    branch_view: bool,
-    x: f32,
-    y: f32,
-    w: f32,
-    list_bounds: [f32; 4],
-    mouse: [f32; 2],
-    regions: &mut Vec<HitRegion>,
-) -> f32 {
-    let h = 22.0;
-    let visible = y + h >= list_bounds[1] - 4.0 && y <= list_bounds[1] + list_bounds[3] + 4.0;
-    if !visible {
-        return h;
-    }
-    let [mx, my] = mouse;
-    let in_list = hit_in_rect(mx, my, list_bounds);
-
-    let simple_lbl = tr("rreturn.ui.slots.view.simple");
-    let branch_lbl = tr("rreturn.ui.slots.view.branches");
-    let sw1 = (canvas.text_width(draw, &simple_lbl) + 16.0).clamp(48.0, 96.0);
-    let sw2 = (canvas.text_width(draw, &branch_lbl) + 16.0).clamp(48.0, 96.0);
-    let dock_w = (sw1 + sw2 + 6.0).min((w - 64.0).max(90.0));
-    let half1 = ((dock_w - 6.0) * (sw1 / (sw1 + sw2))).floor().max(38.0);
-    let half2 = (dock_w - 6.0 - half1).max(38.0);
-    let dock_r = [x, y, dock_w, h];
-    draw_rounded_rect(canvas, draw, dock_r, 7.0, UI_SEG_DOCK);
-    draw_rounded_border(canvas, draw, dock_r, 7.0, UI_DIVIDER);
-
-    let r_simple = [x + 2.0, y + 2.0, half1, h - 4.0];
-    let r_branch = [x + 4.0 + half1, y + 2.0, half2, h - 4.0];
-    let s_hov = in_list && hit_in_rect(mx, my, r_simple);
-    let b_hov = in_list && hit_in_rect(mx, my, r_branch);
-
-    draw_pill(
-        canvas,
-        draw,
-        r_simple,
-        &fit_text(canvas, draw, &simple_lbl, r_simple[2] - 4.0),
-        if !branch_view {
-            UI_BLUE_SOFT
-        } else if s_hov {
-            UI_ROW_HOV
-        } else {
-            0x0000_0000
-        },
-        if !branch_view {
-            UI_BLUE
-        } else if s_hov {
-            UI_TEXT_PRI
-        } else {
-            UI_TEXT_SEC
-        },
-    );
-    draw_pill(
-        canvas,
-        draw,
-        r_branch,
-        &fit_text(canvas, draw, &branch_lbl, r_branch[2] - 4.0),
-        if branch_view {
-            UI_BLUE_SOFT
-        } else if b_hov {
-            UI_ROW_HOV
-        } else {
-            0x0000_0000
-        },
-        if branch_view {
-            UI_BLUE
-        } else if b_hov {
-            UI_TEXT_PRI
-        } else {
-            UI_TEXT_SEC
-        },
-    );
-    push_clipped_region(
-        regions,
-        list_bounds,
-        HitRegion {
-            tag: "slots.mode.simple".to_owned(),
-            rect: r_simple,
-            action: HitAction::SetSlotsBranchView(false),
-        },
-    );
-    push_clipped_region(
-        regions,
-        list_bounds,
-        HitRegion {
-            tag: "slots.mode.branches".to_owned(),
-            rect: r_branch,
-            action: HitAction::SetSlotsBranchView(true),
-        },
-    );
-
-    let ref_lbl = tr("rreturn.ui.slots.refresh");
-    let ref_w = (canvas.text_width(draw, &ref_lbl) + 14.0).clamp(48.0, 86.0);
-    let ref_r = [x + w - ref_w, y + 2.0, ref_w, h - 4.0];
-    if ref_r[0] >= x + dock_w + 6.0 {
-        let ref_hov = in_list && hit_in_rect(mx, my, ref_r);
-        draw_pill(
-            canvas,
-            draw,
-            ref_r,
-            &fit_text(canvas, draw, &ref_lbl, ref_w - 6.0),
-            if ref_hov { UI_PILL_HOV } else { UI_PILL_BG },
-            if ref_hov { UI_TEXT_PRI } else { UI_TEXT_SEC },
-        );
-        push_clipped_region(
-            regions,
-            list_bounds,
-            HitRegion {
-                tag: "slot.refresh".to_owned(),
-                rect: ref_r,
-                action: HitAction::RefreshSlots,
-            },
-        );
-    }
-    h
-}
-
 fn draw_simple_save_bar<C: UiCanvas>(
     canvas: &C,
     draw: &mut HudBatch,
@@ -449,10 +328,15 @@ fn draw_simple_filter_bar<C: UiCanvas>(
         ),
     ];
 
+    let ref_lbl = tr("rreturn.ui.slots.refresh");
+    let ref_w = (canvas.text_width(draw, &ref_lbl) + 14.0).clamp(46.0, 80.0);
+    let ref_r = [x + w - ref_w, y + 1.0, ref_w, h - 2.0];
+    let filter_limit = (ref_r[0] - 6.0).max(x + 90.0);
+
     let mut fx = x;
     for (filt, tag, lbl) in tabs {
-        let bw = (canvas.text_width(draw, &lbl) + 14.0).clamp(42.0, (w * 0.38).max(52.0));
-        if fx + bw > x + w + 1.0 {
+        let bw = (canvas.text_width(draw, &lbl) + 12.0).clamp(38.0, (w * 0.34).max(48.0));
+        if fx + bw > filter_limit + 1.0 {
             break;
         }
         let rect = [fx, y, bw, h];
@@ -488,6 +372,27 @@ fn draw_simple_filter_bar<C: UiCanvas>(
             },
         );
         fx += bw + 4.0;
+    }
+
+    if ref_r[0] >= fx + 2.0 {
+        let ref_hov = in_list && hit_in_rect(mx, my, ref_r);
+        draw_pill(
+            canvas,
+            draw,
+            ref_r,
+            &fit_text(canvas, draw, &ref_lbl, ref_w - 6.0),
+            if ref_hov { UI_PILL_HOV } else { UI_PILL_BG },
+            if ref_hov { UI_TEXT_PRI } else { UI_TEXT_SEC },
+        );
+        push_clipped_region(
+            regions,
+            list_bounds,
+            HitRegion {
+                tag: "slot.refresh".to_owned(),
+                rect: ref_r,
+                action: HitAction::RefreshSlots,
+            },
+        );
     }
     h
 }
@@ -697,8 +602,6 @@ pub fn draw_simple_slots_view<C: UiCanvas>(
     let mut y = list_bounds[1] - scroll_y;
     let start_y = y;
 
-    y += draw_slots_mode_bar(canvas, draw, false, x, y, w, list_bounds, mouse, regions);
-    y += 6.0;
     y += draw_simple_save_bar(canvas, draw, ui, x, y, w, list_bounds, mouse, regions);
     y += 6.0;
 

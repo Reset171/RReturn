@@ -128,21 +128,6 @@ pub fn handle_settings_mouse_pressed_core(button: i32, mx: f32, my: f32) {
                 ui.pending_jump_section = Some(sec_id);
             }
         }),
-        HitAction::SetSlotsBranchView(branch_view) => {
-            with_mode_state_mut(mode, |st| st.slots_branch_view = branch_view);
-            with_ui_state_cell(|cell| {
-                let mut ui = cell.borrow_mut();
-                ui.slot_confirm_action = None;
-                ui.renaming_branch = None;
-                ui.renaming_commit = None;
-                ui.slot_input.clear();
-                ui.slot_input_focused = false;
-                ui.slot_feedback = None;
-                ui.scroll_y = 0.0;
-                ui.target_scroll_y = 0.0;
-            });
-            mark_dirty(None, None);
-        }
         HitAction::SetSlotFilter(filt) => with_ui_state_cell(|cell| {
             let mut ui = cell.borrow_mut();
             ui.slot_filter = filt;

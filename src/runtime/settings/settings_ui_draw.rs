@@ -25,6 +25,7 @@ pub const UI_DIVIDER: u32 = 0x16FFFFFF;
 pub const UI_PILL_BG: u32 = 0xFF21232D;
 pub const UI_PILL_HOV: u32 = 0xFF2C2F3D;
 pub const UI_SEARCH_BG: u32 = 0xFF191B23;
+pub const UI_LOGO_BG: u32 = 0xFF000019;
 pub const UI_BLUE: u32 = 0xFF3E8AFF;
 pub const UI_BLUE_SOFT: u32 = 0x2B3E8AFF;
 pub const UI_GREEN: u32 = 0xFF34C759;
@@ -86,7 +87,6 @@ pub enum HitAction {
     ClearSearch,
     SelectTab(UiTab),
     JumpToSection(UiTab, String, Option<bool>),
-    SetSlotsBranchView(bool),
     SetSlotFilter(SlotFilter),
     RefreshSlots,
     FocusSlotInput,

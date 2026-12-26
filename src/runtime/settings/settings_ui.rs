@@ -121,7 +121,7 @@ pub fn render_settings_canvas<C: UiCanvas>(canvas: &C, draw: &mut HudBatch, game
 
     let mut regions: Vec<HitRegion> = Vec::with_capacity(112);
 
-    draw_ui_icon(canvas, draw, UiIcon::RReturnLogo, win_x + 10.0, win_y + 9.5, UI_BLUE);
+    draw_ui_icon(canvas, draw, UiIcon::RReturnLogo, win_x + 10.0, win_y + 9.5, UI_LOGO_BG);
     canvas.text(draw, "RReturn", [win_x + 25.0, win_y + 11.5], UI_TEXT_PRI, false);
 
     let search_rect = [win_x + 8.0, win_y + 28.0, side_w - 16.0, 17.0];

@@ -182,7 +182,8 @@ fn decode_particles_v2_or_v3(raw: &[u8], predict_pos: bool) -> Option<Vec<Vec<Pa
     let f64_vals = rrtl_read_shuffled_u64(raw, &mut pos)?;
     let u32_vals = rrtl_read_shuffled_u32(raw, &mut pos)?;
 
-    let mut out = vec![Vec::new(); frame_count];
+    let avg = (total / frame_count.max(1)).max(8);
+    let mut out = (0..frame_count).map(|_| Vec::with_capacity(avg)).collect::<Vec<_>>();
     let mut pid = 0u32;
     let mut d_i = 0usize;
     let mut f64_i = 0usize;
@@ -543,7 +544,8 @@ fn decode_client_mobs_v2(raw: &[u8]) -> Option<Vec<Vec<MobPoseRecord>>> {
     let u8_len = read_u32(raw, &mut pos)? as usize;
     let u8_vals = raw.get(pos..pos + u8_len)?;
 
-    let mut out = vec![Vec::new(); frame_count];
+    let avg = (total / frame_count.max(1)).max(8);
+    let mut out = (0..frame_count).map(|_| Vec::with_capacity(avg)).collect::<Vec<_>>();
     let mut mid = 0u32;
     let mut d_i = 0usize;
     let mut f64_i = 0usize;
@@ -733,63 +735,179 @@ pub fn rrtl_seal_client_segment(
                 raw_len: m_raw_len,
             },
         });
-        st.maybe_spill_client();
+        st.recompute_client_stats();
+    }
+    let _ = rrtl_prefetch_tx().send(RrtlClientBgJob::CompactOld);
+}
+
+enum RrtlClientBgJob {
+    Prefetch(u64),
+    CompactOld,
+}
+
+enum PrefetchRawBlob {
+    Lz4(Vec<u8>, usize),
+    Zlib(Vec<u8>, usize),
+}
+
+fn decode_prefetch_raw(blob: PrefetchRawBlob) -> Option<Vec<u8>> {
+    match blob {
+        PrefetchRawBlob::Lz4(d, n) => Compression::Lz4.decode(&d, n.saturating_add(64).max(64 * 1024 * 1024)).ok(),
+        PrefetchRawBlob::Zlib(d, n) => Compression::Zlib.decode(&d, n.saturating_add(64).max(64 * 1024 * 1024)).ok(),
+    }
+}
+
+fn extract_prefetch_blob(st: &mut RrtlGlobalStore, blob: &RrtlBlob) -> Option<PrefetchRawBlob> {
+    match blob {
+        RrtlBlob::RamLz4 { data, raw_len } => Some(PrefetchRawBlob::Lz4(data.clone(), *raw_len)),
+        RrtlBlob::RamZlib { data, raw_len } => Some(PrefetchRawBlob::Zlib(data.clone(), *raw_len)),
+        RrtlBlob::DiskZlib { slice, raw_len } => Some(PrefetchRawBlob::Zlib(st.disk.as_mut()?.read_slice(*slice)?, *raw_len)),
+    }
+}
+
+static RRTL_PREFETCH_TX: std::sync::OnceLock<std::sync::mpsc::Sender<RrtlClientBgJob>> = std::sync::OnceLock::new();
+
+fn rrtl_prefetch_tx() -> &'static std::sync::mpsc::Sender<RrtlClientBgJob> {
+    RRTL_PREFETCH_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<RrtlClientBgJob>();
+        let _ = std::thread::Builder::new().name("rreturn-rrtl-client-bg".to_owned()).spawn(move || {
+            while let Ok(job) = rx.recv() {
+                match job {
+                    RrtlClientBgJob::CompactOld => {
+                        rrtl_compact_client_segments_bg();
+                    }
+                    RrtlClientBgJob::Prefetch(seg_id) => {
+                        let (pgen, p_blob, m_blob) = {
+                            let Ok(mut st) = rrtl_store().lock() else { continue; };
+                            let pgen = st.prefetch_gen;
+                            let p_blob = (!st.particle_lru.iter().any(|(id, _)| *id == seg_id)).then(|| {
+                                st.particle_segments.iter().find(|s| s.seg_id == seg_id).map(|s| s.blob.clone())
+                            }).flatten().and_then(|b| extract_prefetch_blob(&mut st, &b));
+                            let m_blob = (!st.client_mob_lru.iter().any(|(id, _)| *id == seg_id)).then(|| {
+                                st.client_mob_segments.iter().find(|s| s.seg_id == seg_id).map(|s| s.blob.clone())
+                            }).flatten().and_then(|b| extract_prefetch_blob(&mut st, &b));
+                            (pgen, p_blob, m_blob)
+                        };
+                        let dec_p = p_blob.and_then(decode_prefetch_raw).and_then(|r| decode_particles_soa_raw(&r)).map(std::sync::Arc::new);
+                        let dec_m = m_blob.and_then(decode_prefetch_raw).and_then(|r| decode_client_mobs_soa_raw(&r)).map(std::sync::Arc::new);
+                        if let Ok(mut st) = rrtl_store().lock() {
+                            st.prefetch_in_flight.remove(&seg_id);
+                            if st.prefetch_gen == pgen {
+                                if let Some(p) = dec_p && !st.particle_lru.iter().any(|(id, _)| *id == seg_id) {
+                                    if st.particle_lru.len() >= PARTICLE_LRU_CAP { st.particle_lru.pop_front(); }
+                                    st.particle_lru.push_back((seg_id, p));
+                                }
+                                if let Some(m) = dec_m && !st.client_mob_lru.iter().any(|(id, _)| *id == seg_id) {
+                                    if st.client_mob_lru.len() >= PARTICLE_LRU_CAP { st.client_mob_lru.pop_front(); }
+                                    st.client_mob_lru.push_back((seg_id, m));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
+fn enqueue_prefetch_locked(st: &mut RrtlGlobalStore, seg_id: u64) {
+    if seg_id == 0 || st.prefetch_in_flight.contains(&seg_id) { return; }
+    if st.particle_lru.iter().any(|(id, _)| *id == seg_id) && st.client_mob_lru.iter().any(|(id, _)| *id == seg_id) { return; }
+    if !st.particle_segments.iter().any(|s| s.seg_id == seg_id) && !st.client_mob_segments.iter().any(|s| s.seg_id == seg_id) { return; }
+    st.prefetch_in_flight.insert(seg_id);
+    let _ = rrtl_prefetch_tx().send(RrtlClientBgJob::Prefetch(seg_id));
+}
+
+pub fn rrtl_prefetch_client_neighbors(seg_id: u64) {
+    if let Ok(mut st) = rrtl_store().lock() {
+        for cand in [
+            seg_id,
+            seg_id.saturating_sub(1),
+            seg_id.saturating_sub(2),
+            seg_id.saturating_add(1),
+            seg_id.saturating_add(2),
+        ] {
+            enqueue_prefetch_locked(&mut st, cand);
+        }
+    }
+}
+
+pub fn rrtl_prefetch_latest_client_segments(count: usize) {
+    if let Ok(mut st) = rrtl_store().lock() {
+        let ids: Vec<u64> = st.particle_segments.iter().rev().take(count).map(|s| s.seg_id).collect();
+        for sid in ids { enqueue_prefetch_locked(&mut st, sid); }
+    }
+}
+
+pub fn rrtl_clear_client_lru() {
+    if let Ok(mut st) = rrtl_store().lock() {
+        st.particle_lru.clear();
+        st.client_mob_lru.clear();
+        st.prefetch_in_flight.clear();
+        st.prefetch_gen = st.prefetch_gen.wrapping_add(1);
     }
 }
 
 pub fn rrtl_load_particle_frame(seg_id: u64, offset: usize) -> Vec<ParticleTickState> {
-    let Ok(mut st) = rrtl_store().lock() else {
-        return Vec::new();
+    let need = {
+        let Ok(mut st) = rrtl_store().lock() else { return Vec::new(); };
+        for cand in [
+            seg_id.saturating_sub(1),
+            seg_id.saturating_sub(2),
+            seg_id.saturating_add(1),
+            seg_id.saturating_add(2),
+        ] {
+            enqueue_prefetch_locked(&mut st, cand);
+        }
+        if let Some(pos) = st.particle_lru.iter().position(|(id, _)| *id == seg_id) {
+            let entry = st.particle_lru.remove(pos).unwrap();
+            let res = entry.1.get(offset).cloned().unwrap_or_default();
+            st.particle_lru.push_back(entry);
+            return res;
+        }
+        st.particle_segments.iter().find(|s| s.seg_id == seg_id).map(|s| s.blob.clone())
+            .and_then(|b| extract_prefetch_blob(&mut st, &b).map(|rb| (st.prefetch_gen, rb)))
     };
-    if let Some(pos) = st.particle_lru.iter().position(|(id, _)| *id == seg_id) {
-        let entry = st.particle_lru.remove(pos).unwrap();
-        let res = entry.1.get(offset).cloned().unwrap_or_default();
-        st.particle_lru.push_back(entry);
-        return res;
-    }
-    let blob = match st.particle_segments.iter().find(|s| s.seg_id == seg_id) {
-        Some(seg) => seg.blob.clone(),
-        None => return Vec::new(),
-    };
-    let Some(raw) = st.decode_blob_raw(&blob) else {
-        return Vec::new();
-    };
-    let Some(decoded) = decode_particles_soa_raw(&raw) else {
-        return Vec::new();
-    };
+    let Some((pgen, rb)) = need else { return Vec::new(); };
+    let Some(decoded) = decode_prefetch_raw(rb).and_then(|r| decode_particles_soa_raw(&r)) else { return Vec::new(); };
     let res = decoded.get(offset).cloned().unwrap_or_default();
-    if st.particle_lru.len() >= PARTICLE_LRU_CAP {
-        st.particle_lru.pop_front();
+    let arc = std::sync::Arc::new(decoded);
+    if let Ok(mut st) = rrtl_store().lock() && st.prefetch_gen == pgen && !st.particle_lru.iter().any(|(id, _)| *id == seg_id) {
+        if st.particle_lru.len() >= PARTICLE_LRU_CAP { st.particle_lru.pop_front(); }
+        st.particle_lru.push_back((seg_id, arc));
     }
-    st.particle_lru.push_back((seg_id, decoded));
     res
 }
 
 pub fn rrtl_load_client_mobs_frame(seg_id: u64, offset: usize) -> Vec<MobPoseRecord> {
-    let Ok(mut st) = rrtl_store().lock() else {
-        return Vec::new();
+    let need = {
+        let Ok(mut st) = rrtl_store().lock() else { return Vec::new(); };
+        for cand in [
+            seg_id.saturating_sub(1),
+            seg_id.saturating_sub(2),
+            seg_id.saturating_add(1),
+            seg_id.saturating_add(2),
+        ] {
+            enqueue_prefetch_locked(&mut st, cand);
+        }
+        if let Some(pos) = st.client_mob_lru.iter().position(|(id, _)| *id == seg_id) {
+            let entry = st.client_mob_lru.remove(pos).unwrap();
+            let res = entry.1.get(offset).cloned().unwrap_or_default();
+            st.client_mob_lru.push_back(entry);
+            return res;
+        }
+        st.client_mob_segments.iter().find(|s| s.seg_id == seg_id).map(|s| s.blob.clone())
+            .and_then(|b| extract_prefetch_blob(&mut st, &b).map(|rb| (st.prefetch_gen, rb)))
     };
-    if let Some(pos) = st.client_mob_lru.iter().position(|(id, _)| *id == seg_id) {
-        let entry = st.client_mob_lru.remove(pos).unwrap();
-        let res = entry.1.get(offset).cloned().unwrap_or_default();
-        st.client_mob_lru.push_back(entry);
-        return res;
-    }
-    let blob = match st.client_mob_segments.iter().find(|s| s.seg_id == seg_id) {
-        Some(seg) => seg.blob.clone(),
-        None => return Vec::new(),
-    };
-    let Some(raw) = st.decode_blob_raw(&blob) else {
-        return Vec::new();
-    };
-    let Some(decoded) = decode_client_mobs_soa_raw(&raw) else {
-        return Vec::new();
-    };
+    let Some((pgen, rb)) = need else { return Vec::new(); };
+    let Some(decoded) = decode_prefetch_raw(rb).and_then(|r| decode_client_mobs_soa_raw(&r)) else { return Vec::new(); };
     let res = decoded.get(offset).cloned().unwrap_or_default();
-    if st.client_mob_lru.len() >= PARTICLE_LRU_CAP {
-        st.client_mob_lru.pop_front();
+    let arc = std::sync::Arc::new(decoded);
+    if let Ok(mut st) = rrtl_store().lock() && st.prefetch_gen == pgen && !st.client_mob_lru.iter().any(|(id, _)| *id == seg_id) {
+        if st.client_mob_lru.len() >= PARTICLE_LRU_CAP { st.client_mob_lru.pop_front(); }
+        st.client_mob_lru.push_back((seg_id, arc));
     }
-    st.client_mob_lru.push_back((seg_id, decoded));
     res
 }
 
@@ -799,6 +917,8 @@ pub fn rrtl_truncate_client_after(max_tick: i64) {
         st.particle_lru.clear();
         st.client_mob_segments.retain(|s| s.start_tick <= max_tick);
         st.client_mob_lru.clear();
+        st.prefetch_in_flight.clear();
+        st.prefetch_gen = st.prefetch_gen.wrapping_add(1);
         st.recompute_client_stats();
     }
 }
@@ -809,6 +929,8 @@ pub fn rrtl_clear_client() {
         st.particle_lru.clear();
         st.client_mob_segments.clear();
         st.client_mob_lru.clear();
+        st.prefetch_in_flight.clear();
+        st.prefetch_gen = st.prefetch_gen.wrapping_add(1);
         st.recompute_client_stats();
     }
 }

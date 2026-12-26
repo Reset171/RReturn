@@ -31,6 +31,12 @@ use super::scrub_interpolate::*;
 thread_local! {
     static LAST_STATIC_ENT_PTRS: std::cell::Cell<(usize, usize, usize, usize)> =
         const { std::cell::Cell::new((0, 0, 0, 0)) };
+    static LAST_LOSSLESS_PARTICLE_KEY: std::cell::Cell<Option<(Dim, i64, i64, u8)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub fn reset_lossless_particle_cache() {
+    LAST_LOSSLESS_PARTICLE_KEY.with(|c| c.set(None));
 }
 
 pub fn apply_interpolated_static_and_fx(
@@ -44,7 +50,7 @@ pub fn apply_interpolated_static_and_fx(
     target_time: f64,
     player_inventory: bool,
     player_motion: bool,
-) {
+) -> u64 {
     let a64 = f64::from(alpha);
     let lr = &left_frame.rare;
     let rr = &right_frame.rare;
@@ -233,6 +239,7 @@ pub fn apply_interpolated_static_and_fx(
         game.heights.old_off = game.heights.off;
     }
 
+    let t_part_0 = std::time::Instant::now();
     if !apply_particle_continuity_to_game(
         game,
         left_frame.game_time,
@@ -242,42 +249,57 @@ pub fn apply_interpolated_static_and_fx(
         target_time.to_bits(),
         false,
     ) {
-        let interpolated_particles =
-            interpolate_lossless_particles(&left_particles, &right_particles, alpha);
-        game.particles.clear();
-        for p in interpolated_particles {
-            game.particles.push(p);
+        let phase = preview_particle_phase(left_frame.game_time, right_frame.game_time, alpha);
+        let pkey = (chosen_frame.dim, left_frame.game_time, right_frame.game_time, phase);
+        let same_lossless = LAST_LOSSLESS_PARTICLE_KEY.with(|c| c.get() == Some(pkey));
+        if !same_lossless {
+            let sub_tick =
+                left_frame.game_time != right_frame.game_time && alpha > 1e-4 && alpha < 1.0 - 1e-4;
+            let interpolated_particles = interpolate_lossless_particles(
+                left_particles,
+                right_particles,
+                alpha,
+                sub_tick,
+            );
+            game.particles.clear();
+            for p in interpolated_particles {
+                game.particles.push(p);
+            }
+            for _ in 0..chosen_frame.elder_guardians().len() {
+                game.particles.elder_guardian();
+            }
+            let world = &game.world;
+            let facts = game.res.facts();
+            let collision = game.res.collision();
+            let player_vel = game
+                .player
+                .as_ref()
+                .map(|p| ([p.position.x, p.position.y, p.position.z], p.velocity.y));
+            let level = horizon_client::particles::ParticleLevel {
+                world,
+                facts,
+                collision,
+                player: player_vel,
+                cached_chunk: std::cell::Cell::new(None),
+            };
+            game.particles.tick(&level);
+            game.particles.sounds.clear();
+            LAST_LOSSLESS_PARTICLE_KEY.with(|c| c.set(Some(pkey)));
         }
-        for _ in 0..chosen_frame.elder_guardians().len() {
-            game.particles.elder_guardian();
-        }
-        let world = &game.world;
-        let facts = game.res.facts();
-        let collision = game.res.collision();
-        let player_vel = game
-            .player
-            .as_ref()
-            .map(|p| ([p.position.x, p.position.y, p.position.z], p.velocity.y));
-        let level = horizon_client::particles::ParticleLevel {
-            world,
-            facts,
-            collision,
-            player: player_vel,
-            cached_chunk: std::cell::Cell::new(None),
-        };
-        game.particles.tick(&level);
-        game.particles.sounds.clear();
     } else {
+        LAST_LOSSLESS_PARTICLE_KEY.with(|c| c.set(None));
         for _ in 0..chosen_frame.elder_guardians().len() {
             game.particles.elder_guardian();
         }
     }
+    t_part_0.elapsed().as_micros() as u64
 }
 
 pub fn interpolate_lossless_particles(
     left_states: &[ParticleTickState],
     right_states: &[ParticleTickState],
     alpha: f32,
+    sub_tick: bool,
 ) -> Vec<Particle> {
     if left_states.is_empty() && right_states.is_empty() {
         return Vec::new();
@@ -299,13 +321,14 @@ pub fn interpolate_lossless_particles(
             seen.insert(l.id);
             let mut p = template.clone();
             if let Some(r) = right_map.get(&l.id) {
-                let pos = [
-                    lerp_f64(l.pos[0], r.pos[0], a64),
-                    lerp_f64(l.pos[1], r.pos[1], a64),
-                    lerp_f64(l.pos[2], r.pos[2], a64),
-                ];
-                p.position = pos;
-                p.previous = pos;
+                if sub_tick {
+                    p.previous = l.pos;
+                    p.position = r.pos;
+                } else {
+                    let pos = if alpha > 0.5 { r.pos } else { l.pos };
+                    p.position = pos;
+                    p.previous = pos;
+                }
                 p.velocity = [
                     lerp_f64(l.vel[0], r.vel[0], a64),
                     lerp_f64(l.vel[1], r.vel[1], a64),
@@ -320,55 +343,42 @@ pub fn interpolate_lossless_particles(
                 ];
                 p.age = if alpha > 0.5 { r.age } else { l.age };
                 out.push(p);
-            } else {
-                let pos = [
-                    l.pos[0] + l.vel[0] * a64,
-                    l.pos[1] + l.vel[1] * a64,
-                    l.pos[2] + l.vel[2] * a64,
-                ];
-                p.position = pos;
-                p.previous = pos;
+            } else if alpha <= 0.5 {
+                if sub_tick {
+                    p.previous = l.pos;
+                    p.position = [l.pos[0] + l.vel[0], l.pos[1] + l.vel[1], l.pos[2] + l.vel[2]];
+                } else {
+                    p.position = l.pos;
+                    p.previous = l.pos;
+                }
                 p.velocity = l.vel;
                 p.size = l.size;
-                p.rgba = [
-                    l.rgba[0],
-                    l.rgba[1],
-                    l.rgba[2],
-                    (l.rgba[3] * (1.0 - alpha)).clamp(0.0, 1.0),
-                ];
+                p.rgba = l.rgba;
                 p.age = l.age;
-                if p.rgba[3] > 0.01 {
-                    out.push(p);
-                }
+                out.push(p);
             }
         }
 
-        for r in right_states {
-            if seen.contains(&r.id) {
-                continue;
-            }
-            let Some(template) = ring.particle_templates.get(r.template_id as usize) else {
-                continue;
-            };
-            let mut p = template.clone();
-            let back = 1.0 - a64;
-            let pos = [
-                r.pos[0] - r.vel[0] * back,
-                r.pos[1] - r.vel[1] * back,
-                r.pos[2] - r.vel[2] * back,
-            ];
-            p.position = pos;
-            p.previous = pos;
-            p.velocity = r.vel;
-            p.size = r.size;
-            p.rgba = [
-                r.rgba[0],
-                r.rgba[1],
-                r.rgba[2],
-                (r.rgba[3] * alpha).clamp(0.0, 1.0),
-            ];
-            p.age = r.age;
-            if p.rgba[3] > 0.01 {
+        if alpha > 0.5 {
+            for r in right_states {
+                if seen.contains(&r.id) {
+                    continue;
+                }
+                let Some(template) = ring.particle_templates.get(r.template_id as usize) else {
+                    continue;
+                };
+                let mut p = template.clone();
+                if sub_tick {
+                    p.previous = [r.pos[0] - r.vel[0], r.pos[1] - r.vel[1], r.pos[2] - r.vel[2]];
+                    p.position = r.pos;
+                } else {
+                    p.position = r.pos;
+                    p.previous = r.pos;
+                }
+                p.velocity = r.vel;
+                p.size = r.size;
+                p.rgba = r.rgba;
+                p.age = r.age;
                 out.push(p);
             }
         }

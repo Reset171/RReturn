@@ -215,17 +215,80 @@ impl ScrubHistoryRing {
         Some(decoded.continuity[idx].clone())
     }
 
+    fn nearest_ram_frame(&self, target_tick: i64) -> Option<&TickHistoryFrame> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        match self.frames.binary_search_by_key(&target_tick, |f| f.game_time) {
+            Ok(i) => self.frames.get(i),
+            Err(0) => self.frames.front(),
+            Err(i) if i >= self.frames.len() => self.frames.back(),
+            Err(i) => {
+                let a = &self.frames[i - 1];
+                let b = &self.frames[i];
+                if (target_tick - a.game_time).abs() <= (b.game_time - target_tick).abs() {
+                    Some(a)
+                } else {
+                    Some(b)
+                }
+            }
+        }
+    }
+
+    pub fn hud_context_for_tick(&self, target_tick: i64) -> Option<(UiScreenKind, bool, bool)> {
+        let extract = |f: &TickHistoryFrame| {
+            let ui = &f.rare.ui;
+            (
+                ui.screen,
+                ui.container.is_some()
+                    || ui.ender_open.is_some()
+                    || ui.craft_table.is_some(),
+                ui.station.is_some(),
+            )
+        };
+        let ram_first = self.frames.front().map(|f| f.game_time);
+        if let Some(rf) = ram_first
+            && target_tick >= rf
+            && let Some(f) = self.nearest_ram_frame(target_tick)
+        {
+            return Some(extract(f));
+        }
+        if !self.disk_client_segs.is_empty() {
+            let seg = self
+                .disk_client_segs
+                .iter()
+                .find(|s| s.min_tick <= target_tick && target_tick <= s.max_tick);
+            if let Some(s) = seg
+                && let Some(decoded) = scrub_disk_get_client_decoded(s.seg_id)
+                && !decoded.frames.is_empty()
+            {
+                let idx = match decoded.frames.binary_search_by_key(&target_tick, |f| f.game_time) {
+                    Ok(i) => i,
+                    Err(0) => 0,
+                    Err(i) if i >= decoded.frames.len() => decoded.frames.len() - 1,
+                    Err(i) => {
+                        if (target_tick - decoded.frames[i - 1].game_time).abs()
+                            <= (decoded.frames[i].game_time - target_tick).abs()
+                        {
+                            i - 1
+                        } else {
+                            i
+                        }
+                    }
+                };
+                return Some(extract(&decoded.frames[idx]));
+            }
+        }
+        self.nearest_ram_frame(target_tick).map(extract)
+    }
+
     pub fn find_frame_clone(&self, target_tick: i64) -> Option<TickHistoryFrame> {
         let ram_first = self.frames.front().map(|f| f.game_time);
         if let Some(rf) = ram_first
             && target_tick >= rf
             && !self.frames.is_empty()
         {
-            return self
-                .frames
-                .iter()
-                .min_by_key(|f| (f.game_time - target_tick).abs())
-                .cloned();
+            return self.nearest_ram_frame(target_tick).cloned();
         }
         if !self.disk_client_segs.is_empty() {
             let seg = self
@@ -243,18 +306,26 @@ impl ScrubHistoryRing {
                 });
             if let Some(s) = seg
                 && let Some(decoded) = scrub_disk_get_client_decoded(s.seg_id)
-                && let Some(found) = decoded
-                    .frames
-                    .iter()
-                    .min_by_key(|f| (f.game_time - target_tick).abs())
+                && !decoded.frames.is_empty()
             {
-                return Some(found.clone());
+                let idx = match decoded.frames.binary_search_by_key(&target_tick, |f| f.game_time) {
+                    Ok(i) => i,
+                    Err(0) => 0,
+                    Err(i) if i >= decoded.frames.len() => decoded.frames.len() - 1,
+                    Err(i) => {
+                        if (target_tick - decoded.frames[i - 1].game_time).abs()
+                            <= (decoded.frames[i].game_time - target_tick).abs()
+                        {
+                            i - 1
+                        } else {
+                            i
+                        }
+                    }
+                };
+                return Some(decoded.frames[idx].clone());
             }
         }
-        self.frames
-            .iter()
-            .min_by_key(|f| (f.game_time - target_tick).abs())
-            .cloned()
+        self.nearest_ram_frame(target_tick).cloned()
     }
 
     pub fn find_last_dim_tick(&self, target_dim: Dim) -> Option<i64> {
@@ -297,12 +368,13 @@ impl ScrubHistoryRing {
         ),
     ) {
         let ram_first = self.frames.front().map(|fr| fr.game_time).unwrap_or(i64::MAX);
-        for frame in self.frames.iter().rev() {
+        let end_idx = self.frames.partition_point(|fr| fr.game_time <= from_tick_inclusive);
+        for idx in (0..end_idx).rev() {
+            let frame = &self.frames[idx];
             if frame.game_time <= to_tick_exclusive {
                 break;
             }
-            if frame.game_time <= from_tick_inclusive
-                && dim_filter.is_none_or(|d| d == frame.dim)
+            if dim_filter.is_none_or(|d| d == frame.dim)
                 && frame.has_world_deltas()
             {
                 self.with_resolved_world_deltas(&frame.world_deltas, |wd| {
@@ -413,12 +485,12 @@ impl ScrubHistoryRing {
                 }
             }
         }
-        for frame in &self.frames {
+        let start_idx = self.frames.partition_point(|fr| fr.game_time <= from_tick_exclusive);
+        for frame in self.frames.iter().skip(start_idx) {
             if frame.game_time > to_tick_inclusive {
                 break;
             }
-            if frame.game_time > from_tick_exclusive
-                && dim_filter.is_none_or(|d| d == frame.dim)
+            if dim_filter.is_none_or(|d| d == frame.dim)
                 && frame.has_world_deltas()
             {
                 self.with_resolved_world_deltas(&frame.world_deltas, |wd| {

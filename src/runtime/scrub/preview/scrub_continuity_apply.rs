@@ -408,6 +408,32 @@ fn build_subtick_exact_particles(left: &[Particle], right: &[Particle], alpha: f
     out
 }
 
+#[inline]
+pub fn preview_particle_phase(left_tick: i64, right_tick: i64, alpha: f32) -> u8 {
+    let sub_tick = left_tick != right_tick && alpha > 1e-4 && alpha < 1.0 - 1e-4;
+    if !sub_tick {
+        if alpha > 0.5 { 3 } else { 0 }
+    } else if alpha > 0.5 {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn has_particle_continuity_for(
+    left_tick: i64,
+    right_tick: i64,
+    alpha: f32,
+    target_dim: Dim,
+) -> bool {
+    with_continuity_cell(|cell| {
+        let ring = cell.borrow();
+        let l = find_particle_frame(&ring.particle_frames, left_tick, target_dim).is_some();
+        let r = find_particle_frame(&ring.particle_frames, right_tick, target_dim).is_some();
+        (l && r) || (l && alpha <= 0.5) || (r && alpha > 0.5)
+    })
+}
+
 /// Restores or interpolates exact `Particle` instances. Returns `true` if handled from exact snapshots.
 pub fn apply_particle_continuity_to_game(
     game: &mut Game<'_>,
@@ -415,13 +441,15 @@ pub fn apply_particle_continuity_to_game(
     right_tick: i64,
     alpha: f32,
     target_dim: Dim,
-    target_time_bits: u64,
+    _target_time_bits: u64,
     is_commit: bool,
 ) -> bool {
+    let phase = preview_particle_phase(left_tick, right_tick, alpha);
+    let cache_key = (target_dim, left_tick, right_tick, phase);
     if !is_commit {
         let same_frame = with_continuity_cell(|cell| {
             let ring = cell.borrow();
-            ring.last_preview_particle_key == Some((target_dim, target_time_bits))
+            ring.last_preview_particle_key == Some(cache_key)
         });
         if same_frame {
             return true;
@@ -528,7 +556,7 @@ pub fn apply_particle_continuity_to_game(
 
     if handled {
         with_continuity_cell(|cell| {
-            cell.borrow_mut().last_preview_particle_key = Some((target_dim, target_time_bits));
+            cell.borrow_mut().last_preview_particle_key = Some(cache_key);
         });
     }
     handled

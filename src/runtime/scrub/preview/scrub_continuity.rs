@@ -105,7 +105,7 @@ pub struct ClientContinuityRing {
     pub particle_bytes: usize,
     pub particle_keyframes: VecDeque<ParticleContinuityTick>,
     pub particle_kf_bytes: usize,
-    pub last_preview_particle_key: Option<(Dim, u64)>,
+    pub last_preview_particle_key: Option<(Dim, i64, i64, u8)>,
     pub post_commit_mobs: HashMap<u32, PostCommitMobState>,
 }
 

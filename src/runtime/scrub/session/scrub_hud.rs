@@ -350,16 +350,10 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
 
         let target_tick = curr.round() as i64;
         let frame_ctx = with_scrub_ring(|ring| {
-            ring.find_frame_clone(target_tick).and_then(|f| {
-                let ui = &f.rare.ui;
-                hud_context_label(
-                    ui.screen,
-                    ui.container.is_some()
-                        || ui.ender_open.is_some()
-                        || ui.craft_table.is_some(),
-                    ui.station.is_some(),
-                )
-            })
+            ring.hud_context_for_tick(target_tick)
+                .and_then(|(screen, has_container, has_station)| {
+                    hud_context_label(screen, has_container, has_station)
+                })
         });
         let avail_all = (cancel_rect[0] - 8.0) - cursor_x;
         if avail_all >= transport_w + 4.0 {

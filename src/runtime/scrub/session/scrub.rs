@@ -269,6 +269,7 @@ pub fn start_scrub(game: &mut Game<'_>) {
     }
 
     apply_interpolated_poses_to_game(game, start_t);
+    rrtl_prefetch_latest_client_segments(3);
     ensure_scrub_pointer_free(game);
 }
 
@@ -525,6 +526,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
         with_scrub_ring_mut(|r| {
             r.frames.retain(|f| f.game_time <= final_tick);
             r.prune_sealed_world_deltas();
+            r.sealed_wd_lru.borrow_mut().clear();
             r.spilled_until_tick = r.spilled_until_tick.min(final_tick);
             r.sync_disk_segs_if_changed();
             r.unsealed_inline_frames = r
@@ -596,12 +598,14 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             });
         }
         with_scrub_ring_mut(|r| {
+            r.sealed_wd_lru.borrow_mut().clear();
             r.reference_chunks = (&*game.world.chunks).clone();
             r.last_world_revision = game.world.revision;
             r.last_chunks_membership_rev = game.world.chunks.membership_revision();
             r.last_chunks_touch_cursor = game.world.chunks.touch_cursor();
             r.last_rollback_epoch = get_rollback_epoch();
         });
+        rrtl_clear_client_lru();
     }
     game.reset_inventory_clicks();
     clear_sprint_on_commit(game);
@@ -669,12 +673,14 @@ pub fn cancel_scrub(game: &mut Game<'_>) {
     game.reset_inventory_clicks();
 
     with_scrub_ring_mut(|r| {
+        r.sealed_wd_lru.borrow_mut().clear();
         r.reference_chunks = (&*game.world.chunks).clone();
         r.last_world_revision = game.world.revision;
         r.last_chunks_membership_rev = game.world.chunks.membership_revision();
         r.last_chunks_touch_cursor = game.world.chunks.touch_cursor();
         r.last_rollback_epoch = get_rollback_epoch();
     });
+    rrtl_clear_client_lru();
 
     game.clock.set_frozen(was_frozen);
     if let Some(server) = &game.integrated {

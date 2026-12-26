@@ -1,9 +1,38 @@
+#[derive(Clone, Copy, Default)]
+pub struct PreviewRenderTimings {
+    pub lookup_us: u64,
+    pub clone_us: u64,
+    pub be_anims_us: u64,
+    pub mob_lerp_us: u64,
+    pub particles_us: u64,
+}
+
+struct CachedPreviewWindow {
+    prev_tick: i64,
+    left_tick: i64,
+    right_tick: i64,
+    next_tick: i64,
+    dim: Dim,
+    sub_tick: bool,
+    left_frame: TickHistoryFrame,
+    right_frame: TickHistoryFrame,
+    left_mobs: Vec<MobPoseRecord>,
+    right_mobs: Vec<MobPoseRecord>,
+    prev_nb: Option<NeighborSplineData>,
+    next_nb: Option<NeighborSplineData>,
+    left_particles: Vec<ParticleTickState>,
+    right_particles: Vec<ParticleTickState>,
+    particles_resolved: bool,
+}
+
 thread_local! {
     static LAST_PREVIEW_UI: RefCell<Option<Arc<ClientUiSnapshot>>> = const { RefCell::new(None) };
     static LAST_PREVIEW_BES: RefCell<Option<Arc<Vec<((i32, i32, i32), BlockEntity)>>>> = const { RefCell::new(None) };
     static PREVIEW_TEMP_CHUNKS: RefCell<HashSet<(i32, i32)>> = RefCell::new(HashSet::new());
     static LAST_APPLIED_PREVIEW_STATE: Cell<Option<(Dim, u64, f32)>> = const { Cell::new(None) };
     static PREVIEW_CACHE_HITS: Cell<u64> = const { Cell::new(0) };
+    static CACHED_PREVIEW_WINDOW: RefCell<Option<Arc<CachedPreviewWindow>>> = const { RefCell::new(None) };
+    static LAST_PREFETCHED_SEG: Cell<u64> = const { Cell::new(0) };
 }
 
 pub fn preview_temp_chunks_count() -> usize {
@@ -30,6 +59,10 @@ pub fn reset_scrub_ui_preview_cache() {
     LAST_PREVIEW_BES.with(|c| *c.borrow_mut() = None);
     PREVIEW_TEMP_CHUNKS.with(|c| c.borrow_mut().clear());
     LAST_APPLIED_PREVIEW_STATE.with(|c| c.set(None));
+    CACHED_PREVIEW_WINDOW.with(|c| *c.borrow_mut() = None);
+    LAST_PREFETCHED_SEG.with(|c| c.set(0));
+    reset_lossless_particle_cache();
+    invalidate_preview_particle_cache();
     reset_chat_restore_cache();
 }
 
@@ -341,7 +374,8 @@ pub struct NeighborSplineData {
     pub dyn_entities: Option<Arc<TickDynEntities>>,
 }
 
-pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
+pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) -> PreviewRenderTimings {
+    let mut timings = PreviewRenderTimings::default();
     let target_bits = target_time.to_bits();
     if let Some((cached_dim, cached_bits, cached_alpha)) = LAST_APPLIED_PREVIEW_STATE.with(|c| c.get())
         && cached_dim == game.dim
@@ -349,26 +383,52 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
     {
         game.extras.frame_partial_ticks = Some((cached_alpha, cached_alpha));
         PREVIEW_CACHE_HITS.with(|c| c.set(c.get().saturating_add(1)));
-        return;
+        return timings;
     }
 
-    let Some((
-        left_frame,
-        right_frame,
-        alpha,
-        left_particles,
-        right_particles,
-        left_mobs,
-        right_mobs,
-        prev_nb,
-        next_nb,
-    )) = with_scrub_ring(|ring| {
+    let t_lookup_0 = std::time::Instant::now();
+    let Some((win, alpha, clone_us)) = with_scrub_ring(|ring| {
         ring.with_frame_window_resolved(target_time, |p, l, r, n, a| {
-            let lp = ring.resolve_particles(&l.particles);
-            let rp = ring.resolve_particles(&r.particles);
+            let sub_tick = a > 1e-4 && a < 1.0 - 1e-4 && l.game_time != r.game_time;
+            let chosen_dim = if a > 0.5 { r.dim } else { l.dim };
+            let need_particles = !has_particle_continuity_for(l.game_time, r.game_time, a, chosen_dim);
+            let cached_hit = CACHED_PREVIEW_WINDOW.with(|cell| {
+                let guard = cell.borrow();
+                let w = guard.as_ref()?;
+                if w.prev_tick == p.game_time
+                    && w.left_tick == l.game_time
+                    && w.right_tick == r.game_time
+                    && w.next_tick == n.game_time
+                    && w.dim == chosen_dim
+                    && w.sub_tick == sub_tick
+                    && (!need_particles || w.particles_resolved)
+                {
+                    Some(Arc::clone(w))
+                } else {
+                    None
+                }
+            });
+            if let Some(w) = cached_hit {
+                return Some((w, a, 0u64));
+            }
+            for seg_opt in [
+                match l.particles { ParticleFrameRef::RrtlSealed { segment_id, .. } => Some(segment_id), _ => None },
+                match r.particles { ParticleFrameRef::RrtlSealed { segment_id, .. } => Some(segment_id), _ => None },
+            ] {
+                if let Some(seg_id) = seg_opt
+                    && LAST_PREFETCHED_SEG.with(|c| c.get() != seg_id)
+                {
+                    LAST_PREFETCHED_SEG.with(|c| c.set(seg_id));
+                    rrtl_prefetch_client_neighbors(seg_id);
+                }
+            }
+            let (lp, rp) = if need_particles {
+                (ring.resolve_particles(&l.particles), ring.resolve_particles(&r.particles))
+            } else {
+                (Vec::new(), Vec::new())
+            };
             let lm = ring.resolve_mobs(&l.mobs);
             let rm = ring.resolve_mobs(&r.mobs);
-            let sub_tick = a > 1e-4 && a < 1.0 - 1e-4 && l.game_time != r.game_time;
             let (pnb, nnb) = if sub_tick {
                 (
                     Some(NeighborSplineData {
@@ -397,18 +457,47 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
             } else {
                 (None, None)
             };
-            Some((l.clone(), r.clone(), a, lp, rp, lm, rm, pnb, nnb))
+            let t_clone_0 = std::time::Instant::now();
+            let arc = Arc::new(CachedPreviewWindow {
+                prev_tick: p.game_time,
+                left_tick: l.game_time,
+                right_tick: r.game_time,
+                next_tick: n.game_time,
+                dim: chosen_dim,
+                sub_tick,
+                left_frame: l.clone(),
+                right_frame: r.clone(),
+                left_mobs: lm,
+                right_mobs: rm,
+                prev_nb: pnb,
+                next_nb: nnb,
+                left_particles: lp,
+                right_particles: rp,
+                particles_resolved: need_particles,
+            });
+            let c_us = t_clone_0.elapsed().as_micros() as u64;
+            CACHED_PREVIEW_WINDOW.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&arc)));
+            Some((arc, a, c_us))
         })
-    })
-    else {
-        return;
+    }) else {
+        return timings;
     };
+    timings.clone_us = clone_us;
+    timings.lookup_us = t_lookup_0.elapsed().as_micros() as u64;
+    let left_frame = &win.left_frame;
+    let right_frame = &win.right_frame;
+    let left_particles = &win.left_particles;
+    let right_particles = &win.right_particles;
+    let left_mobs = &win.left_mobs;
+    let right_mobs = &win.right_mobs;
+    let prev_nb = &win.prev_nb;
+    let next_nb = &win.next_nb;
 
     let a64 = f64::from(alpha);
     let chosen_frame = if alpha > 0.5 {
-        &right_frame
+        right_frame
     } else {
-        &left_frame
+        left_frame
     };
 
     if chosen_frame.dim != game.dim {
@@ -464,6 +553,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
     );
     game.flash = cr.flash;
 
+    let t_be_0 = std::time::Instant::now();
     apply_interpolated_be_anims(game, &lr.be_anims, &rr.be_anims, alpha);
 
     let mut right_spawners = FxHashMap::default();
@@ -490,6 +580,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         right_frame.moving_pistons(),
         alpha,
     );
+    timings.be_anims_us = t_be_0.elapsed().as_micros() as u64;
 
     let scrub_policy = resolve_local_client_policy(game, true);
     apply_client_visual_fx_preview(
@@ -719,32 +810,35 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         game.snap_player_model_rotation();
     }
 
+    let t_mob_0 = std::time::Instant::now();
     apply_interpolated_mobile_entities(
         game,
-        &left_frame,
-        &right_frame,
+        left_frame,
+        right_frame,
         chosen_frame,
-        &left_mobs,
-        &right_mobs,
+        left_mobs,
+        right_mobs,
         prev_nb.as_ref(),
         next_nb.as_ref(),
         alpha,
         target_time,
         scrub_policy.entities_presence,
     );
-    apply_interpolated_static_and_fx(
+    timings.mob_lerp_us = t_mob_0.elapsed().as_micros() as u64;
+    timings.particles_us = apply_interpolated_static_and_fx(
         game,
-        &left_frame,
-        &right_frame,
+        left_frame,
+        right_frame,
         chosen_frame,
-        &left_particles,
-        &right_particles,
+        left_particles,
+        right_particles,
         alpha,
         target_time,
         scrub_policy.player_inventory,
         scrub_policy.player_motion,
     );
     LAST_APPLIED_PREVIEW_STATE.with(|c| c.set(Some((game.dim, target_bits, alpha))));
+    timings
 }
 
 pub fn apply_mob_pose(live_mob: &mut super::super::Mob, pose: &InterpolatedMobPose) {

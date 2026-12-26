@@ -10,7 +10,7 @@ use horizon_world::compression::Compression;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-const SEALED_CLI_WD_LRU_CAP: usize = 8;
+const SEALED_CLI_WD_LRU_CAP: usize = 16;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SealedClientWdTick {

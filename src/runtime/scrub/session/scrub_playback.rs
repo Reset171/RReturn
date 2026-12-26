@@ -431,7 +431,7 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
 
     let prev_dim = game.dim;
     let t_frame_start = std::time::Instant::now();
-    apply_interpolated_poses_to_game(game, target_t);
+    let p_timings = apply_interpolated_poses_to_game(game, target_t);
     let new_dim = game.dim;
     let mut block_rewind_us = 0;
     if old_applied != new_applied || prev_dim != new_dim {
@@ -504,11 +504,11 @@ pub fn on_frame_render_pre(game: &mut Game<'_>, _world_partial: f32, _partial: f
     let total_render_us = t_frame_start.elapsed().as_micros() as u64;
     record_frame_render_perf(
         total_render_us,
-        0,
-        0,
-        0,
-        0,
+        p_timings.lookup_us,
+        p_timings.clone_us,
+        p_timings.mob_lerp_us,
+        p_timings.particles_us,
         block_rewind_us,
-        0,
+        p_timings.be_anims_us,
     );
 }

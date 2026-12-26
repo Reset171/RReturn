@@ -91,9 +91,8 @@ pub fn apply_interpolated_mobile_entities(
         for rm in right_mobs {
             let _ = ring.entity_pool.resolve_mob_template(rm.template_idx, game);
         }
-        for (id, pose) in interpolated_mobs.iter_mut() {
-            if let Some(lm) = left_mobs.iter().find(|m| m.id == *id)
-                && let Some(rm) = right_mobs_by_id.get(id)
+        for lm in left_mobs {
+            if let Some(rm) = right_mobs_by_id.get(&lm.id)
                 && lm.template_idx != rm.template_idx
                 && let (Some(lt), Some(rt)) = (
                     ring.entity_pool.get_mob_template(lm.template_idx),
@@ -101,6 +100,7 @@ pub fn apply_interpolated_mobile_entities(
                 )
                 && !Arc::ptr_eq(&lt.kind, &rt.kind)
                 && lt.kind.id != rt.kind.id
+                && let Some(pose) = interpolated_mobs.get_mut(&lm.id)
             {
                 *pose = interpolated_pose_from_record(if alpha > 0.5 { rm } else { lm });
             }

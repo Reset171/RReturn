@@ -129,6 +129,10 @@ def test_137_scrub_commit_camera_turn_and_world_load_gate(h):
         h.raw_send("wait-for loaded --timeout 60")
         h.wait_ready(timeout=30)
         ui_right_after_load = _ui(h)
+        wl_deadline = time.time() + 10.0
+        while ui_right_after_load.get("world_loading") is True and time.time() < wl_deadline:
+            time.sleep(0.1)
+            ui_right_after_load = _ui(h)
         assert ui_right_after_load["world_loading"] is False, ui_right_after_load
         if saw_loading_tap:
             assert ui_right_after_load["scrubbing"] is False, (

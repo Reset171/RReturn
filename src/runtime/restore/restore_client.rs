@@ -688,20 +688,7 @@ fn apply_client_level_rollback_inner(
     let candidate_chunks: Option<HashSet<(i32, i32)>> = if slot == "scrub" && !crossed_dim {
         let mut touched = HashSet::new();
         with_scrub_ring(|ring| {
-            for frame in ring.frames.iter() {
-                for delta in &frame.block_deltas {
-                    touched.insert((delta.x >> 4, delta.z >> 4));
-                }
-                for swap in &frame.section_swaps {
-                    touched.insert((swap.cx, swap.cz));
-                }
-                for b in &frame.biome_deltas {
-                    touched.insert((b.cx, b.cz));
-                }
-                for l in &frame.light_deltas {
-                    touched.insert((l.cx, l.cz));
-                }
-            }
+            ring.collect_touched_delta_chunks(&mut touched);
         });
         for &c in game.world.modified.iter() {
             touched.insert(c);

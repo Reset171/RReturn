@@ -136,6 +136,8 @@ pub mod scrub_timeline_record;
 pub mod scrub_timeline_record_entities;
 #[path = "scrub/timeline/scrub_timeline_seek.rs"]
 pub mod scrub_timeline_seek;
+#[path = "scrub/timeline/scrub_timeline_seal.rs"]
+pub mod scrub_timeline_seal;
 #[path = "scrub/server/scrub_server_types.rs"]
 pub mod scrub_server_types;
 #[path = "scrub/server/scrub_server_journal.rs"]

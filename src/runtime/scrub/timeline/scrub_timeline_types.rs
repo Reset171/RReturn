@@ -91,8 +91,8 @@ pub struct BiomeDeltaRecord {
     pub cx: i32,
     pub cz: i32,
     pub s_idx: usize,
-    pub old_section: Arc<Section>,
-    pub new_section: Arc<Section>,
+    pub old_biomes: PalettedContainer,
+    pub new_biomes: PalettedContainer,
 }
 
 #[derive(Clone)]
@@ -100,8 +100,8 @@ pub struct LightDeltaRecord {
     pub cx: i32,
     pub cz: i32,
     pub s_idx: usize,
-    pub old_section: Arc<Section>,
-    pub new_section: Arc<Section>,
+    pub old_light: Light,
+    pub new_light: Light,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -176,21 +176,13 @@ pub enum ParticleFrameRef {
 }
 
 #[derive(Clone)]
-pub struct TickHistoryFrame {
-    pub game_time: i64,
-    pub dim: Dim,
-    pub day_time: i64,
+pub struct TickFrameRare {
     pub weather: Weather,
     pub border: Arc<WorldBorder>,
-    pub boss_overlay: BossOverlay,
+    pub boss_overlay: Arc<BossOverlay>,
     pub sculk_darkness: (f32, f32),
     pub flash: u32,
     pub be_anims: Arc<BlockEntityAnims>,
-    pub spawner_spins: Vec<SpawnerSpinRecord>,
-    pub moving_pistons: Vec<([i32; 3], MovingPistonState)>,
-    pub player_pos: [f64; 3],
-    pub player_yaw: f32,
-    pub player_pitch: f32,
     pub player_selected: usize,
     pub player_inventory: Arc<Vec<Option<ItemStack>>>,
     pub player_armor: Arc<[Option<ItemStack>; 4]>,
@@ -205,49 +197,24 @@ pub struct TickHistoryFrame {
     pub player_ticks_frozen: i32,
     pub player_sneaking: bool,
     pub player_fall_flying: bool,
+    pub player_sprinting: bool,
+    pub player_hurt_time: i32,
+    pub player_hurt_dir: f32,
     pub player_game_mode: i32,
     pub player_previous_game_mode: Option<i32>,
     pub player_experience: Experience,
     pub player_acting_abilities: Option<PlayerAbilities>,
     pub player_abilities: (bool, bool, bool, bool, f32),
-    pub mobs: MobPoseFrameRef,
-    pub items: Vec<EntityPoseRecord>,
-    pub orbs: Vec<EntityPoseRecord>,
-    pub tnts: Vec<EntityPoseRecord>,
-    pub falling: Vec<EntityPoseRecord>,
-    pub boats: Vec<EntityPoseRecord>,
-    pub carts: Vec<EntityPoseRecord>,
-    pub projectiles: Vec<EntityPoseRecord>,
-    pub tridents: Vec<EntityPoseRecord>,
-    pub rockets: Vec<EntityPoseRecord>,
-    pub crystals: Vec<EntityPoseRecord>,
     pub paintings: Arc<Vec<Painting>>,
     pub item_frames: Arc<Vec<ItemFrame>>,
     pub armor_stands: Arc<Vec<ArmorStand>>,
     pub cushions: Arc<Vec<Cushion>>,
     pub others: Arc<Vec<OtherEntity>>,
-    pub dragon: Option<DragonSnapshot>,
     pub breath_clouds: Arc<Vec<BreathSnapshot>>,
     pub fangs: Arc<Vec<super::super::fangs::Fangs>>,
-    pub thrown_potions: Vec<(u32, [f64; 3], [f64; 3], u32)>,
-    pub hook: Option<HookVisualRecord>,
-    pub block_deltas: Vec<BlockDeltaRecord>,
-    pub section_swaps: Vec<SectionSwapDelta>,
-    pub biome_deltas: Vec<BiomeDeltaRecord>,
-    pub light_deltas: Vec<LightDeltaRecord>,
-    pub break_progress: Vec<BreakProgressRecord>,
     pub arm_swing: ArmSwingRecord,
-    pub particles: ParticleFrameRef,
-    pub elder_guardians: Vec<i32>,
-    pub sounds: Vec<SoundRecord>,
     pub fov_modifier: f32,
-    pub avatar_walk_dist: f32,
-    pub avatar_bob: f32,
-    pub player_sprinting: bool,
-    pub player_hurt_time: i32,
-    pub player_hurt_dir: f32,
     pub carried: Arc<Option<ItemStack>>,
-    pub inv_drag: Option<(i32, Vec<usize>)>,
     pub craft_grid: Arc<Vec<Option<ItemStack>>>,
     pub ender_items: Arc<Vec<Option<ItemStack>>>,
     pub visible_hands: Arc<[(usize, Option<ItemStack>); 2]>,
@@ -257,6 +224,141 @@ pub struct TickHistoryFrame {
     pub ui: Arc<ClientUiSnapshot>,
     pub open_container_bes: Option<Arc<Vec<((i32, i32, i32), BlockEntity)>>>,
     pub visual_fx: Arc<ClientVisualFxSnapshot>,
+}
+
+#[derive(Clone)]
+pub struct TickDynEntities {
+    pub items: Arc<[EntityPoseRecord]>,
+    pub orbs: Box<[EntityPoseRecord]>,
+    pub tnts: Box<[EntityPoseRecord]>,
+    pub falling: Box<[EntityPoseRecord]>,
+    pub boats: Arc<[EntityPoseRecord]>,
+    pub carts: Arc<[EntityPoseRecord]>,
+    pub projectiles: Box<[EntityPoseRecord]>,
+    pub tridents: Box<[EntityPoseRecord]>,
+    pub rockets: Box<[EntityPoseRecord]>,
+    pub crystals: Box<[EntityPoseRecord]>,
+}
+
+impl TickDynEntities {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+            && self.orbs.is_empty()
+            && self.tnts.is_empty()
+            && self.falling.is_empty()
+            && self.boats.is_empty()
+            && self.carts.is_empty()
+            && self.projectiles.is_empty()
+            && self.tridents.is_empty()
+            && self.rockets.is_empty()
+            && self.crystals.is_empty()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct TickWorldDeltas {
+    pub block_deltas: Vec<BlockDeltaRecord>,
+    pub section_swaps: Vec<SectionSwapDelta>,
+    pub biome_deltas: Vec<BiomeDeltaRecord>,
+    pub light_deltas: Vec<LightDeltaRecord>,
+}
+
+impl TickWorldDeltas {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.block_deltas.is_empty()
+            && self.section_swaps.is_empty()
+            && self.biome_deltas.is_empty()
+            && self.light_deltas.is_empty()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct TickFrameMisc {
+    pub spawner_spins: Box<[SpawnerSpinRecord]>,
+    pub moving_pistons: Box<[([i32; 3], MovingPistonState)]>,
+    pub thrown_potions: Box<[(u32, [f64; 3], [f64; 3], u32)]>,
+    pub hook: Option<Box<HookVisualRecord>>,
+    pub break_progress: Box<[BreakProgressRecord]>,
+    pub elder_guardians: Box<[i32]>,
+    pub sounds: Box<[SoundRecord]>,
+    pub inv_drag: Option<Box<(i32, Vec<usize>)>>,
+    pub dragon: Option<Box<DragonSnapshot>>,
+}
+
+impl TickFrameMisc {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.spawner_spins.is_empty()
+            && self.moving_pistons.is_empty()
+            && self.thrown_potions.is_empty()
+            && self.hook.is_none()
+            && self.break_progress.is_empty()
+            && self.elder_guardians.is_empty()
+            && self.sounds.is_empty()
+            && self.inv_drag.is_none()
+            && self.dragon.is_none()
+    }
+}
+
+#[derive(Clone)]
+pub enum WorldDeltasRef {
+    None,
+    Inline(Box<TickWorldDeltas>),
+    Sealed { segment_id: u64, offset: usize },
+}
+
+#[derive(Clone)]
+pub struct TickHistoryFrame {
+    pub game_time: i64,
+    pub dim: Dim,
+    pub day_time: i64,
+    pub player_pos: [f64; 3],
+    pub player_yaw: f32,
+    pub player_pitch: f32,
+    pub avatar_walk_dist: f32,
+    pub avatar_bob: f32,
+    pub vignette_brightness: f32,
+    pub mobs: MobPoseFrameRef,
+    pub particles: ParticleFrameRef,
+    pub rare: Arc<TickFrameRare>,
+    pub dyn_entities: Option<Arc<TickDynEntities>>,
+    pub world_deltas: WorldDeltasRef,
+    pub misc: Option<Box<TickFrameMisc>>,
+}
+
+impl TickHistoryFrame {
+    #[inline] pub fn items(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.items) }
+    #[inline] pub fn orbs(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.orbs) }
+    #[inline] pub fn tnts(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.tnts) }
+    #[inline] pub fn falling(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.falling) }
+    #[inline] pub fn boats(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.boats) }
+    #[inline] pub fn carts(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.carts) }
+    #[inline] pub fn projectiles(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.projectiles) }
+    #[inline] pub fn tridents(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.tridents) }
+    #[inline] pub fn rockets(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.rockets) }
+    #[inline] pub fn crystals(&self) -> &[EntityPoseRecord] { self.dyn_entities.as_deref().map_or(&[], |d| &d.crystals) }
+    #[inline] pub fn has_world_deltas(&self) -> bool { !matches!(self.world_deltas, WorldDeltasRef::None) }
+    #[inline] pub fn spawner_spins(&self) -> &[SpawnerSpinRecord] { self.misc.as_deref().map_or(&[], |m| &m.spawner_spins) }
+    #[inline] pub fn moving_pistons(&self) -> &[([i32; 3], MovingPistonState)] { self.misc.as_deref().map_or(&[], |m| &m.moving_pistons) }
+    #[inline] pub fn thrown_potions(&self) -> &[(u32, [f64; 3], [f64; 3], u32)] { self.misc.as_deref().map_or(&[], |m| &m.thrown_potions) }
+    #[inline] pub fn hook(&self) -> Option<&HookVisualRecord> { self.misc.as_deref().and_then(|m| m.hook.as_deref()) }
+    #[inline] pub fn break_progress(&self) -> &[BreakProgressRecord] { self.misc.as_deref().map_or(&[], |m| &m.break_progress) }
+    #[inline] pub fn elder_guardians(&self) -> &[i32] { self.misc.as_deref().map_or(&[], |m| &m.elder_guardians) }
+    #[inline] pub fn sounds(&self) -> &[SoundRecord] { self.misc.as_deref().map_or(&[], |m| &m.sounds) }
+    #[inline] pub fn inv_drag(&self) -> Option<&(i32, Vec<usize>)> { self.misc.as_deref().and_then(|m| m.inv_drag.as_deref()) }
+    #[inline] pub fn dragon(&self) -> Option<&DragonSnapshot> { self.misc.as_deref().and_then(|m| m.dragon.as_deref()) }
+}
+
+pub fn empty_entity_poses() -> Arc<[EntityPoseRecord]> {
+    static E: std::sync::OnceLock<Arc<[EntityPoseRecord]>> = std::sync::OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::from(Vec::new())))
+}
+
+pub fn empty_boss_overlay() -> Arc<BossOverlay> {
+    static E: std::sync::OnceLock<Arc<BossOverlay>> = std::sync::OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(BossOverlay::default())))
 }
 
 fn opt_arc_ptr_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
@@ -278,9 +380,6 @@ pub fn mob_template_visuals_match(a: &Mob, b: &Mob) -> bool {
         && a.name_visible == b.name_visible
         && a.custom_name_text.as_ref().map(|t| t.plain())
             == b.custom_name_text.as_ref().map(|t| t.plain())
-        && a.invisible == b.invisible
-        && a.glowing == b.glowing
-        && (a.fire_ticks > 0) == (b.fire_ticks > 0)
         && (a.ticks_frozen > 0) == (b.ticks_frozen > 0)
         && a.extra.model_scale.to_bits() == b.extra.model_scale.to_bits()
         && a.extra.crouching == b.extra.crouching
@@ -289,27 +388,16 @@ pub fn mob_template_visuals_match(a: &Mob, b: &Mob) -> bool {
         && a.extra.synced_pose == b.extra.synced_pose
         && a.extra.sprinting == b.extra.sprinting
         && a.extra.passenger == b.extra.passenger
-        && (a.extra.age < 0) == (b.extra.age < 0)
         && a.extra.age_locked == b.extra.age_locked
-        && a.extra.variant == b.extra.variant
-        && a.extra.variant2 == b.extra.variant2
-        && a.extra.variant3 == b.extra.variant3
         && a.extra.profession == b.extra.profession
-        && a.extra.villager_level == b.extra.villager_level
-        && a.extra.color == b.extra.color
-        && a.extra.sheared == b.extra.sheared
         && a.extra.equipment == b.extra.equipment
         && a.extra.gear == b.extra.gear
         && a.extra.chested == b.extra.chested
         && a.extra.tame == b.extra.tame
-        && a.extra.sitting == b.extra.sitting
-        && a.extra.sitting_pose == b.extra.sitting_pose
         && a.extra.owner == b.extra.owner
-        && a.extra.size == b.extra.size
         && a.extra.carried == b.extra.carried
-        && a.extra.charged == b.extra.charged
         && a.extra.adopted_body == b.extra.adopted_body
-        && a.extra.using_item == b.extra.using_item
+        && (a.extra.using_item > 0) == (b.extra.using_item > 0)
         && a.extra.using_off_hand == b.extra.using_off_hand
         && a.extra.use_animation == b.extra.use_animation
         && a.extra.held_arm_pose == b.extra.held_arm_pose
@@ -422,6 +510,7 @@ pub struct PreviewEntityPool {
     pub mob_templates: Vec<Option<MobTemplateSlot>>,
     pub mob_template_ticks: Vec<(i64, i64)>,
     pub mob_latest: FxHashMap<u32, u32>,
+    pub mob_templates_by_kind: FxHashMap<String, Vec<u32>>,
     pub dropped: FxHashMap<u32, ItemEntity>,
     pub orbs: FxHashMap<u32, ExperienceOrb>,
     pub tnts: FxHashMap<u32, PrimedTnt>,
@@ -441,6 +530,7 @@ impl PreviewEntityPool {
         self.mob_templates.clear();
         self.mob_template_ticks.clear();
         self.mob_latest.clear();
+        self.mob_templates_by_kind.clear();
         self.dropped.clear();
         self.orbs.clear();
         self.tnts.clear();
@@ -516,6 +606,10 @@ impl PreviewEntityPool {
         let templates = &self.mob_templates;
         self.mob_latest
             .retain(|_, idx| templates.get(*idx as usize).and_then(|o| o.as_ref()).is_some());
+        for list in self.mob_templates_by_kind.values_mut() {
+            list.retain(|&idx| templates.get(idx as usize).and_then(|o| o.as_ref()).is_some());
+        }
+        self.mob_templates_by_kind.retain(|_, v| !v.is_empty());
 
         let mut live_items = HashSet::new();
         let mut live_orbs = HashSet::new();
@@ -527,35 +621,44 @@ impl PreviewEntityPool {
         let mut live_crystals = HashSet::new();
         let mut live_tridents = HashSet::new();
         let mut live_rockets = HashSet::new();
+        let mut last_dyn_ptr: usize = 0;
         for f in frames {
-            for e in &f.items {
+            let Some(d) = f.dyn_entities.as_ref() else {
+                continue;
+            };
+            let ptr = Arc::as_ptr(d) as usize;
+            if ptr == last_dyn_ptr {
+                continue;
+            }
+            last_dyn_ptr = ptr;
+            for e in d.items.iter() {
                 live_items.insert(e.id);
             }
-            for e in &f.orbs {
+            for e in d.orbs.iter() {
                 live_orbs.insert(e.id);
             }
-            for e in &f.tnts {
+            for e in d.tnts.iter() {
                 live_tnts.insert(e.id);
             }
-            for e in &f.falling {
+            for e in d.falling.iter() {
                 live_falling.insert(e.id);
             }
-            for e in &f.boats {
+            for e in d.boats.iter() {
                 live_boats.insert(e.id);
             }
-            for e in &f.carts {
+            for e in d.carts.iter() {
                 live_carts.insert(e.id);
             }
-            for e in &f.projectiles {
+            for e in d.projectiles.iter() {
                 live_proj.insert(e.id);
             }
-            for e in &f.crystals {
+            for e in d.crystals.iter() {
                 live_crystals.insert(e.id);
             }
-            for e in &f.tridents {
+            for e in d.tridents.iter() {
                 live_tridents.insert(e.id);
             }
-            for e in &f.rockets {
+            for e in d.rockets.iter() {
                 live_rockets.insert(e.id);
             }
         }
@@ -604,11 +707,34 @@ impl PreviewEntityPool {
                 return idx;
             }
         }
+        if let Some(candidates) = self.mob_templates_by_kind.get(&m.kind.id) {
+            for &idx in candidates {
+                if let Some(Some(MobTemplateSlot::Live(existing))) =
+                    self.mob_templates.get(idx as usize)
+                    && mob_template_visuals_match(existing, m)
+                {
+                    if let Some(span) = self.mob_template_ticks.get_mut(idx as usize) {
+                        if now_tick < span.0 {
+                            span.0 = now_tick;
+                        }
+                        if now_tick > span.1 {
+                            span.1 = now_tick;
+                        }
+                    }
+                    self.mob_latest.insert(m.id, idx);
+                    return idx;
+                }
+            }
+        }
         let idx = self.mob_templates.len() as u32;
         self.mob_templates
             .push(Some(MobTemplateSlot::Live(m.clone())));
         self.mob_template_ticks.push((now_tick, now_tick));
         self.mob_latest.insert(m.id, idx);
+        self.mob_templates_by_kind
+            .entry(m.kind.id.clone())
+            .or_default()
+            .push(idx);
         idx
     }
 

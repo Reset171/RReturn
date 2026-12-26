@@ -124,6 +124,7 @@ impl ScrubHistoryRing {
             if now < back.game_time {
                 if current_epoch != self.last_rollback_epoch {
                     self.frames.retain(|f| f.game_time < now);
+                    self.prune_sealed_world_deltas();
                     truncate_client_continuity_after(now - 1);
                     self.unsealed_inline_frames = self
                         .frames
@@ -147,6 +148,7 @@ impl ScrubHistoryRing {
                 } else {
                     self.rewind_reference_for_dropped_future(game.dim, now);
                     self.frames.retain(|f| f.game_time < now);
+                    self.prune_sealed_world_deltas();
                     truncate_client_continuity_after(now - 1);
                     self.unsealed_inline_frames = self
                         .frames
@@ -334,7 +336,9 @@ impl ScrubHistoryRing {
             self.last_ui = Some(Arc::clone(&arc));
             arc
         };
-        let live_vfx = capture_client_visual_fx(game);
+        let vignette_brightness = game.screen_fx.vignette_brightness;
+        let mut live_vfx = capture_client_visual_fx(game);
+        live_vfx.screen_fx.vignette_brightness = 1.0;
         let visual_fx = if let Some(prev) = &self.last_visual_fx
             && visual_fx_eq(prev, &live_vfx)
         {
@@ -468,17 +472,8 @@ impl ScrubHistoryRing {
             });
         }
 
-        let ent_poses = self.capture_ring_entity_poses(game);
-        let items = ent_poses.items;
-        let orbs = ent_poses.orbs;
-        let tnts = ent_poses.tnts;
-        let falling = ent_poses.falling;
-        let boats = ent_poses.boats;
-        let carts = ent_poses.carts;
-        let projectiles = ent_poses.projectiles;
-        let tridents = ent_poses.tridents;
-        let rockets = ent_poses.rockets;
-        let crystals = ent_poses.crystals;
+        let ent_poses = self.capture_ring_entity_poses(game, now);
+        let dyn_entities = ent_poses.dyn_entities;
         let paintings = ent_poses.paintings;
         let item_frames = ent_poses.item_frames;
         let armor_stands = ent_poses.armor_stands;
@@ -550,8 +545,11 @@ impl ScrubHistoryRing {
                 }
             }
         }
-        if evicted_any && self.evictions_since_gc >= 120 {
-            self.gc_entity_pool();
+        if evicted_any {
+            self.prune_sealed_world_deltas();
+            if self.evictions_since_gc >= 120 {
+                self.gc_entity_pool();
+            }
         }
 
         let b_tag = game.border.pack();
@@ -566,8 +564,20 @@ impl ScrubHistoryRing {
             arc
         };
 
-        let boss_overlay = game.boss_overlay.clone();
-        let saved_kinds = std::mem::take(&mut game.be_anims.kinds);
+        let boss_overlay = if let Some(prev) = &self.last_boss_overlay
+            && cli_boss_overlay_eq(prev, &game.boss_overlay)
+        {
+            Arc::clone(prev)
+        } else {
+            let empty_bo = empty_boss_overlay();
+            let arc = if cli_boss_overlay_eq(&empty_bo, &game.boss_overlay) {
+                empty_bo
+            } else {
+                Arc::new(game.boss_overlay.clone())
+            };
+            self.last_boss_overlay = Some(Arc::clone(&arc));
+            arc
+        };
         let be_anims = if game.be_anims.chests.is_empty()
             && game.be_anims.books.is_empty()
             && game.be_anims.shulkers.is_empty()
@@ -577,27 +587,41 @@ impl ScrubHistoryRing {
             && game.be_anims.pots.is_empty()
             && game.be_anims.gateways.is_empty()
         {
+            self.last_be_anims = None;
             empty_client_be_anims()
+        } else if let Some(prev) = &self.last_be_anims
+            && prev.chests == game.be_anims.chests
+            && prev.books == game.be_anims.books
+            && prev.shulkers == game.be_anims.shulkers
+            && prev.bells == game.be_anims.bells
+            && prev.conduits == game.be_anims.conduits
+            && prev.skulls == game.be_anims.skulls
+            && prev.pots == game.be_anims.pots
+            && prev.gateways == game.be_anims.gateways
+        {
+            Arc::clone(prev)
         } else {
-            Arc::new(game.be_anims.clone())
+            let mut snap = BlockEntityAnims::default();
+            snap.chests = game.be_anims.chests.clone();
+            snap.books = game.be_anims.books.clone();
+            snap.shulkers = game.be_anims.shulkers.clone();
+            snap.bells = game.be_anims.bells.clone();
+            snap.conduits = game.be_anims.conduits.clone();
+            snap.skulls = game.be_anims.skulls.clone();
+            snap.pots = game.be_anims.pots.clone();
+            snap.gateways = game.be_anims.gateways.clone();
+            let arc = Arc::new(snap);
+            self.last_be_anims = Some(Arc::clone(&arc));
+            arc
         };
-        game.be_anims.kinds = saved_kinds;
 
-        self.frames.push_back(TickHistoryFrame {
-            game_time: now,
-            dim: game.dim,
-            day_time: game.world.day_time,
+        let rare_cand = TickFrameRare {
             weather: game.world.weather,
             border,
             boss_overlay,
             sculk_darkness: game.sculk.darkness,
             flash: game.flash,
             be_anims,
-            spawner_spins,
-            moving_pistons: game.world.moving_pistons.clone(),
-            player_pos: p_pos,
-            player_yaw: p_yaw,
-            player_pitch: p_pitch,
             player_selected: game.selected,
             player_inventory,
             player_armor,
@@ -612,49 +636,24 @@ impl ScrubHistoryRing {
             player_ticks_frozen,
             player_sneaking,
             player_fall_flying,
+            player_sprinting,
+            player_hurt_time,
+            player_hurt_dir,
             player_game_mode,
             player_previous_game_mode,
             player_experience,
             player_acting_abilities,
             player_abilities,
-            mobs: MobPoseFrameRef::Inline(mobs),
-            items,
-            orbs,
-            tnts,
-            falling,
-            boats,
-            carts,
-            projectiles,
-            tridents,
-            rockets,
-            crystals,
             paintings,
             item_frames,
             armor_stands,
             cushions,
             others,
-            dragon,
             breath_clouds,
             fangs,
-            thrown_potions,
-            hook,
-            block_deltas,
-            section_swaps,
-            biome_deltas,
-            light_deltas,
-            break_progress,
             arm_swing,
-            particles: ParticleFrameRef::Inline(particle_states),
-            elder_guardians,
-            sounds,
             fov_modifier,
-            avatar_walk_dist,
-            avatar_bob,
-            player_sprinting,
-            player_hurt_time,
-            player_hurt_dir,
             carried,
-            inv_drag: game.inv_drag.clone(),
             craft_grid,
             ender_items,
             visible_hands,
@@ -664,6 +663,74 @@ impl ScrubHistoryRing {
             ui,
             open_container_bes,
             visual_fx,
+        };
+        let rare = if let Some(prev) = &self.last_rare
+            && tick_frame_rare_eq(prev, &rare_cand)
+        {
+            Arc::clone(prev)
+        } else {
+            let arc = Arc::new(rare_cand);
+            self.last_rare = Some(Arc::clone(&arc));
+            arc
+        };
+
+        let world_deltas = if block_deltas.is_empty()
+            && section_swaps.is_empty()
+            && biome_deltas.is_empty()
+            && light_deltas.is_empty()
+        {
+            WorldDeltasRef::None
+        } else {
+            WorldDeltasRef::Inline(Box::new(TickWorldDeltas {
+                block_deltas,
+                section_swaps,
+                biome_deltas,
+                light_deltas,
+            }))
+        };
+
+        let moving_pistons = &game.world.moving_pistons;
+        let misc = if spawner_spins.is_empty()
+            && moving_pistons.is_empty()
+            && thrown_potions.is_empty()
+            && hook.is_none()
+            && break_progress.is_empty()
+            && elder_guardians.is_empty()
+            && sounds.is_empty()
+            && game.inv_drag.is_none()
+            && dragon.is_none()
+        {
+            None
+        } else {
+            Some(Box::new(TickFrameMisc {
+                spawner_spins: spawner_spins.into_boxed_slice(),
+                moving_pistons: moving_pistons.clone().into_boxed_slice(),
+                thrown_potions: thrown_potions.into_boxed_slice(),
+                hook: hook.map(Box::new),
+                break_progress: break_progress.into_boxed_slice(),
+                elder_guardians: elder_guardians.into_boxed_slice(),
+                sounds: sounds.into_boxed_slice(),
+                inv_drag: game.inv_drag.clone().map(Box::new),
+                dragon: dragon.map(Box::new),
+            }))
+        };
+
+        self.frames.push_back(TickHistoryFrame {
+            game_time: now,
+            dim: game.dim,
+            day_time: game.world.day_time,
+            player_pos: p_pos,
+            player_yaw: p_yaw,
+            player_pitch: p_pitch,
+            avatar_walk_dist,
+            avatar_bob,
+            vignette_brightness,
+            mobs: MobPoseFrameRef::Inline(mobs),
+            particles: ParticleFrameRef::Inline(particle_states),
+            rare,
+            dyn_entities,
+            world_deltas,
+            misc,
         });
         if let Some(first_t) = self.frames.front().map(|f| f.game_time) {
             trim_client_continuity_before(first_t);

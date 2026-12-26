@@ -68,11 +68,12 @@ use super::scrub_timeline::*;
 
 impl ScrubHistoryRing {
     pub fn maybe_seal_client_segment(&mut self) {
-        if !self.startup_pools_resolved || self.unsealed_inline_frames < RRTL_SEGMENT_TICKS {
+        if !self.startup_pools_resolved || self.unsealed_inline_frames <= RRTL_SEGMENT_TICKS {
             return;
         }
         let mut indices = Vec::with_capacity(RRTL_SEGMENT_TICKS);
-        for (i, f) in self.frames.iter().enumerate() {
+        let limit = self.frames.len().saturating_sub(1);
+        for (i, f) in self.frames.iter().take(limit).enumerate() {
             if matches!(f.particles, ParticleFrameRef::Inline(_)) {
                 indices.push(i);
                 if indices.len() >= RRTL_SEGMENT_TICKS {
@@ -89,6 +90,7 @@ impl ScrubHistoryRing {
         let end_tick = self.frames[*indices.last().unwrap()].game_time;
         let mut p_batch = Vec::with_capacity(RRTL_SEGMENT_TICKS);
         let mut m_batch = Vec::with_capacity(RRTL_SEGMENT_TICKS);
+        let mut wd_batch: Vec<(usize, TickWorldDeltas)> = Vec::new();
         for (offset, &frame_idx) in indices.iter().enumerate() {
             let old_p = std::mem::replace(
                 &mut self.frames[frame_idx].particles,
@@ -114,9 +116,26 @@ impl ScrubHistoryRing {
             } else {
                 m_batch.push(Vec::new());
             }
+            if matches!(self.frames[frame_idx].world_deltas, WorldDeltasRef::Inline(_)) {
+                let old_wd = std::mem::replace(
+                    &mut self.frames[frame_idx].world_deltas,
+                    WorldDeltasRef::Sealed {
+                        segment_id: seg_id,
+                        offset,
+                    },
+                );
+                if let WorldDeltasRef::Inline(wd) = old_wd {
+                    if wd.is_empty() {
+                        self.frames[frame_idx].world_deltas = WorldDeltasRef::None;
+                    } else {
+                        wd_batch.push((offset, *wd));
+                    }
+                }
+            }
         }
         self.unsealed_inline_frames = self.unsealed_inline_frames.saturating_sub(indices.len());
         rrtl_seal_client_segment(seg_id, start_tick, end_tick, p_batch, m_batch);
+        self.seal_client_world_deltas(seg_id, wd_batch);
         let (pm, pe) = self.entity_pool.pool_live_counts();
         let (mob_b, mob_kf_b, part_b, part_kf_b, hand_n) = with_continuity_cell(|c| {
             let r = c.borrow();
@@ -128,13 +147,51 @@ impl ScrubHistoryRing {
                 r.hand_frames.len(),
             )
         });
+        let mut rare_ptrs: horizon_client::fast_hash::FxHashSet<usize> = Default::default();
+        let mut dyn_ptrs: horizon_client::fast_hash::FxHashSet<usize> = Default::default();
+        let mut inline_sec_ptrs: horizon_client::fast_hash::FxHashSet<usize> = Default::default();
+        let mut wd_frames = 0usize;
+        let mut misc_frames = 0usize;
+        for f in &self.frames {
+            rare_ptrs.insert(Arc::as_ptr(&f.rare) as usize);
+            if let Some(d) = f.dyn_entities.as_ref() {
+                dyn_ptrs.insert(Arc::as_ptr(d) as usize);
+            }
+            match &f.world_deltas {
+                WorldDeltasRef::None => {}
+                WorldDeltasRef::Sealed { .. } => {
+                    wd_frames += 1;
+                }
+                WorldDeltasRef::Inline(wd) => {
+                    wd_frames += 1;
+                    for s in &wd.section_swaps {
+                        inline_sec_ptrs.insert(Arc::as_ptr(&s.old_section) as usize);
+                        inline_sec_ptrs.insert(Arc::as_ptr(&s.new_section) as usize);
+                    }
+                }
+            }
+            if f.misc.is_some() {
+                misc_frames += 1;
+            }
+        }
+        let (wd_segs, wd_z, wd_raw) = self.sealed_wd_stats();
+        let audio_mb = scrub_audio_cache_bytes() as f64 / 1_048_576.0;
         let cli_line = format!(
-            "└── Client Ring: frames={} pool(mobs={}, ents={}) ref_ch={} unl_ch={} cont(hand={}, mob={:.2}MB+kf={:.2}MB, part={:.2}MB+kf={:.2}MB)\n",
+            "└── Client Ring: frames={} uniq(rare={}, dyn={}) wd={}(z={:.2}MB/raw={:.2}MB segs={} inl_secs={}) misc={} pool(mobs={}, ents={}) ref_ch={} unl_ch={} audio={:.2}MB cont(hand={}, mob={:.2}MB+kf={:.2}MB, part={:.2}MB+kf={:.2}MB)\n",
             self.frames.len(),
+            rare_ptrs.len(),
+            dyn_ptrs.len(),
+            wd_frames,
+            wd_z as f64 / 1_048_576.0,
+            wd_raw as f64 / 1_048_576.0,
+            wd_segs,
+            inline_sec_ptrs.len(),
+            misc_frames,
             pm,
             pe,
             self.reference_chunks.len(),
             self.unloaded_chunks.len(),
+            audio_mb,
             hand_n,
             mob_b as f64 / 1_048_576.0,
             mob_kf_b as f64 / 1_048_576.0,
@@ -148,8 +205,9 @@ impl ScrubHistoryRing {
         let mut section_swaps: FxHashMap<(Dim, i32, i32, usize), Arc<Section>> =
             FxHashMap::default();
         let mut swap_ticks: FxHashMap<(Dim, i32, i32, usize), i64> = FxHashMap::default();
-        let mut biome_swaps: FxHashMap<(Dim, i32, i32, usize), Arc<Section>> = FxHashMap::default();
-        let mut light_swaps: FxHashMap<(Dim, i32, i32, usize), Arc<Section>> = FxHashMap::default();
+        let mut biome_swaps: FxHashMap<(Dim, i32, i32, usize), PalettedContainer> =
+            FxHashMap::default();
+        let mut light_swaps: FxHashMap<(Dim, i32, i32, usize), Light> = FxHashMap::default();
         let mut coalesced_blocks: FxHashMap<(Dim, i32, i32, i32), (u32, i64)> =
             FxHashMap::default();
 
@@ -174,10 +232,10 @@ impl ScrubHistoryRing {
                     swap_ticks.insert(key, gt);
                 }
                 for b in bms.iter().rev() {
-                    biome_swaps.insert((dim, b.cx, b.cz, b.s_idx), Arc::clone(&b.old_section));
+                    biome_swaps.insert((dim, b.cx, b.cz, b.s_idx), b.old_biomes.clone());
                 }
                 for l in lds.iter().rev() {
-                    light_swaps.insert((dim, l.cx, l.cz, l.s_idx), Arc::clone(&l.old_section));
+                    light_swaps.insert((dim, l.cx, l.cz, l.s_idx), l.old_light.clone());
                 }
                 for d in bds.iter().rev() {
                     coalesced_blocks.insert((dim, d.x, d.y, d.z), (d.old_state, gt));
@@ -244,7 +302,7 @@ impl ScrubHistoryRing {
             }
         }
 
-        for ((dim, cx, cz, s_idx), target_sec) in biome_swaps {
+        for ((dim, cx, cz, s_idx), target_biomes) in biome_swaps {
             if dim != active_dim {
                 self.hydrate_disk_dim_snapshot(dim);
             }
@@ -258,11 +316,11 @@ impl ScrubHistoryRing {
             {
                 let chunk = Arc::make_mut(chunk_arc);
                 if let Some(sec_arc) = chunk.sections.get_mut(s_idx) {
-                    Arc::make_mut(sec_arc).biomes = target_sec.biomes.clone();
+                    Arc::make_mut(sec_arc).biomes = target_biomes;
                 }
             }
         }
-        for ((dim, cx, cz, s_idx), target_sec) in light_swaps {
+        for ((dim, cx, cz, s_idx), target_light) in light_swaps {
             if dim != active_dim {
                 self.hydrate_disk_dim_snapshot(dim);
             }
@@ -276,7 +334,7 @@ impl ScrubHistoryRing {
             {
                 let chunk = Arc::make_mut(chunk_arc);
                 if let Some(sec_arc) = chunk.sections.get_mut(s_idx) {
-                    Arc::make_mut(sec_arc).light = target_sec.light.clone();
+                    Arc::make_mut(sec_arc).light = target_light;
                 }
             }
         }
@@ -337,11 +395,33 @@ impl ScrubHistoryRing {
         biome_deltas: Vec<BiomeDeltaRecord>,
         light_deltas: Vec<LightDeltaRecord>,
     ) {
+        if deltas.is_empty()
+            && swaps.is_empty()
+            && biome_deltas.is_empty()
+            && light_deltas.is_empty()
+        {
+            return;
+        }
+        let unpacked_back = if let Some(back) = self.frames.back()
+            && matches!(back.world_deltas, WorldDeltasRef::Sealed { .. })
+        {
+            self.with_resolved_world_deltas(&back.world_deltas, |wd| wd.clone())
+        } else {
+            None
+        };
         let Some(back) = self.frames.back_mut() else {
             return;
         };
+        if let Some(unpacked) = unpacked_back {
+            back.world_deltas = WorldDeltasRef::Inline(Box::new(unpacked));
+        } else if matches!(back.world_deltas, WorldDeltasRef::None | WorldDeltasRef::Sealed { .. }) {
+            back.world_deltas = WorldDeltasRef::Inline(Box::new(TickWorldDeltas::default()));
+        }
+        let WorldDeltasRef::Inline(wd) = &mut back.world_deltas else {
+            return;
+        };
         for swap in swaps {
-            if let Some(existing) = back
+            if let Some(existing) = wd
                 .section_swaps
                 .iter_mut()
                 .find(|s| s.cx == swap.cx && s.cz == swap.cz && s.s_idx == swap.s_idx)
@@ -350,7 +430,7 @@ impl ScrubHistoryRing {
             } else {
                 let mut pre_frame_sec = (*swap.old_section).clone();
                 let mut had_block_deltas = false;
-                back.block_deltas.retain(|d| {
+                wd.block_deltas.retain(|d| {
                     let in_sec = (d.x >> 4) == swap.cx
                         && (d.z >> 4) == swap.cz
                         && ((d.y - min_y) >> 4) as usize == swap.s_idx;
@@ -368,7 +448,7 @@ impl ScrubHistoryRing {
                 } else {
                     swap.old_section
                 };
-                back.section_swaps.push(SectionSwapDelta {
+                wd.section_swaps.push(SectionSwapDelta {
                     cx: swap.cx,
                     cz: swap.cz,
                     s_idx: swap.s_idx,
@@ -381,43 +461,43 @@ impl ScrubHistoryRing {
             let cx = d.x >> 4;
             let cz = d.z >> 4;
             let s_idx = ((d.y - min_y) >> 4) as usize;
-            if let Some(swap) = back
+            if let Some(swap) = wd
                 .section_swaps
                 .iter_mut()
                 .find(|s| s.cx == cx && s.cz == cz && s.s_idx == s_idx)
             {
                 let b_idx = (((d.y & 15) << 8) | ((d.z & 15) << 4) | (d.x & 15)) as usize;
                 Arc::make_mut(&mut swap.new_section).set(b_idx, d.new_state);
-            } else if let Some(existing) = back
+            } else if let Some(existing) = wd
                 .block_deltas
                 .iter_mut()
                 .find(|e| e.x == d.x && e.y == d.y && e.z == d.z)
             {
                 existing.new_state = d.new_state;
             } else {
-                back.block_deltas.push(d);
+                wd.block_deltas.push(d);
             }
         }
         for b in biome_deltas {
-            if let Some(existing) = back
+            if let Some(existing) = wd
                 .biome_deltas
                 .iter_mut()
                 .find(|s| s.cx == b.cx && s.cz == b.cz && s.s_idx == b.s_idx)
             {
-                existing.new_section = b.new_section;
+                existing.new_biomes = b.new_biomes;
             } else {
-                back.biome_deltas.push(b);
+                wd.biome_deltas.push(b);
             }
         }
         for l in light_deltas {
-            if let Some(existing) = back
+            if let Some(existing) = wd
                 .light_deltas
                 .iter_mut()
                 .find(|s| s.cx == l.cx && s.cz == l.cz && s.s_idx == l.s_idx)
             {
-                existing.new_section = l.new_section;
+                existing.new_light = l.new_light;
             } else {
-                back.light_deltas.push(l);
+                wd.light_deltas.push(l);
             }
         }
     }
@@ -462,11 +542,20 @@ impl ScrubHistoryRing {
             return;
         };
         delta_frame.game_time = game.world.game_time.max(delta_frame.game_time + 1);
-        delta_frame.block_deltas = deltas;
-        delta_frame.section_swaps = swaps;
-        delta_frame.biome_deltas = biome_deltas;
-        delta_frame.light_deltas = light_deltas;
-        delta_frame.sounds.clear();
+        delta_frame.world_deltas = WorldDeltasRef::Inline(Box::new(TickWorldDeltas {
+            block_deltas: deltas,
+            section_swaps: swaps,
+            biome_deltas,
+            light_deltas,
+        }));
+        if let Some(m) = delta_frame.misc.as_deref_mut() {
+            if !m.sounds.is_empty() {
+                m.sounds = Box::new([]);
+            }
+            if m.is_empty() {
+                delta_frame.misc = None;
+            }
+        }
         let max_ticks = scrub_max_history_ticks();
         self.maybe_incremental_spill(game, delta_frame.game_time);
         if self.frames.len() >= max_ticks
@@ -485,8 +574,11 @@ impl ScrubHistoryRing {
                 }
             }
         }
-        if evicted_any && self.evictions_since_gc >= 120 {
-            self.gc_entity_pool();
+        if evicted_any {
+            self.prune_sealed_world_deltas();
+            if self.evictions_since_gc >= 120 {
+                self.gc_entity_pool();
+            }
         }
         if matches!(delta_frame.particles, ParticleFrameRef::Inline(_)) {
             self.unsealed_inline_frames += 1;

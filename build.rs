@@ -73,6 +73,7 @@ const RUNTIME_FILES: &[&str] = &[
     "scrub/timeline/scrub_timeline_record.rs",
     "scrub/timeline/scrub_timeline_record_entities.rs",
     "scrub/timeline/scrub_timeline_seek.rs",
+    "scrub/timeline/scrub_timeline_seal.rs",
     "scrub/server/scrub_server_types.rs",
     "scrub/server/scrub_server_journal.rs",
     "scrub/server/scrub_server_cow.rs",

@@ -15,6 +15,7 @@ pub struct ParticleTickState {
 }
 
 const PV2_MAGIC: [u8; 4] = *b"PV2\0";
+const PV3_MAGIC: [u8; 4] = *b"PV3\0";
 const CMV2_MAGIC: [u8; 4] = *b"CMV2";
 
 fn encode_particles_soa_raw(frames: &[Vec<ParticleTickState>]) -> Vec<u8> {
@@ -30,7 +31,7 @@ fn encode_particles_soa_raw(frames: &[Vec<ParticleTickState>]) -> Vec<u8> {
     let tc = tracks.len();
     let dc = total.saturating_sub(tc);
     let mut raw = Vec::with_capacity(tc * 64 + dc * 16);
-    raw.extend_from_slice(&PV2_MAGIC);
+    raw.extend_from_slice(&PV3_MAGIC);
     raw.extend_from_slice(&(frames.len() as u32).to_le_bytes());
     raw.extend_from_slice(&(tc as u32).to_le_bytes());
     raw.extend_from_slice(&(total as u32).to_le_bytes());
@@ -81,10 +82,19 @@ fn encode_particles_soa_raw(frames: &[Vec<ParticleTickState>]) -> Vec<u8> {
                 m |= 1 << 13;
                 u32_vals.push(u32::from(dt));
             }
+            let exp_pos = if dt == 1 {
+                [
+                    prev.pos[0] + prev.vel[0],
+                    prev.pos[1] + prev.vel[1],
+                    prev.pos[2] + prev.vel[2],
+                ]
+            } else {
+                prev.pos
+            };
             for ax in 0..3 {
-                if cur.pos[ax].to_bits() != prev.pos[ax].to_bits() {
+                if cur.pos[ax].to_bits() != exp_pos[ax].to_bits() {
                     m |= 1 << ax;
-                    f64_vals.push(cur.pos[ax].to_bits() ^ prev.pos[ax].to_bits());
+                    f64_vals.push(cur.pos[ax].to_bits() ^ exp_pos[ax].to_bits());
                 }
             }
             for ax in 0..3 {
@@ -132,7 +142,7 @@ fn encode_particles_soa_raw(frames: &[Vec<ParticleTickState>]) -> Vec<u8> {
     raw
 }
 
-fn decode_particles_v2(raw: &[u8]) -> Option<Vec<Vec<ParticleTickState>>> {
+fn decode_particles_v2_or_v3(raw: &[u8], predict_pos: bool) -> Option<Vec<Vec<ParticleTickState>>> {
     let mut pos = 4usize;
     let read_u32 = |buf: &[u8], idx: &mut usize| -> Option<u32> {
         let s = buf.get(*idx..*idx + 4)?;
@@ -224,10 +234,21 @@ fn decode_particles_v2(raw: &[u8]) -> Option<Vec<Vec<ParticleTickState>>> {
                 usize::from(dt_b)
             };
             fi += dt;
+            let exp_pos = if predict_pos && dt == 1 {
+                [
+                    cur.pos[0] + cur.vel[0],
+                    cur.pos[1] + cur.vel[1],
+                    cur.pos[2] + cur.vel[2],
+                ]
+            } else {
+                cur.pos
+            };
             for ax in 0..3 {
                 if m & (1 << ax) != 0 {
-                    cur.pos[ax] = f64::from_bits(cur.pos[ax].to_bits() ^ *f64_vals.get(f64_i)?);
+                    cur.pos[ax] = f64::from_bits(exp_pos[ax].to_bits() ^ *f64_vals.get(f64_i)?);
                     f64_i += 1;
+                } else {
+                    cur.pos[ax] = exp_pos[ax];
                 }
             }
             for ax in 0..3 {
@@ -267,8 +288,11 @@ fn decode_particles_v2(raw: &[u8]) -> Option<Vec<Vec<ParticleTickState>>> {
 }
 
 fn decode_particles_soa_raw(raw: &[u8]) -> Option<Vec<Vec<ParticleTickState>>> {
+    if raw.get(0..4) == Some(&PV3_MAGIC) {
+        return decode_particles_v2_or_v3(raw, true);
+    }
     if raw.get(0..4) == Some(&PV2_MAGIC) {
-        return decode_particles_v2(raw);
+        return decode_particles_v2_or_v3(raw, false);
     }
     decode_particles_v1(raw)
 }

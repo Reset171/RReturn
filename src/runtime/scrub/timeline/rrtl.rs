@@ -326,7 +326,7 @@ impl RrtlGlobalStore {
     }
 
     fn maybe_spill_client(&mut self) {
-        let keep_lz4 = 4usize;
+        let keep_lz4 = 1usize;
         let plen = self.particle_segments.len();
         if plen > keep_lz4 {
             for i in 0..(plen - keep_lz4) {

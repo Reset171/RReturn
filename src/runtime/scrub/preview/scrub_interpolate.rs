@@ -208,6 +208,7 @@ fn interpolate_entity_poses_spline(
     right: &[EntityPoseRecord],
     next: &[EntityPoseRecord],
     alpha: f32,
+    rel_tick_offset: Option<(i64, i64)>,
 ) -> FxHashMap<u32, EntityPoseRecord> {
     let a64 = f64::from(alpha);
     let sub_tick = alpha > 1e-4 && alpha < 1.0 - 1e-4;
@@ -234,6 +235,13 @@ fn interpolate_entity_poses_spline(
             let y3 = next_map.get(&l.id).map_or(r.yaw, |n| n.yaw);
             let pt0 = prev_map.get(&l.id).map_or(l.pitch, |p| p.pitch);
             let pt3 = next_map.get(&l.id).map_or(r.pitch, |n| n.pitch);
+            let (l_extra, r_extra) = match rel_tick_offset {
+                Some((lt, rt)) => (
+                    l.extra_i32.wrapping_add(lt as i32),
+                    r.extra_i32.wrapping_add(rt as i32),
+                ),
+                None => (l.extra_i32, r.extra_i32),
+            };
             out.insert(
                 l.id,
                 EntityPoseRecord {
@@ -262,18 +270,25 @@ fn interpolate_entity_poses_spline(
                     } else {
                         lerp_f32(l.pitch, r.pitch, alpha)
                     },
-                    extra_i32: lerp_f32(l.extra_i32 as f32, r.extra_i32 as f32, alpha).round()
-                        as i32,
+                    extra_i32: lerp_f32(l_extra as f32, r_extra as f32, alpha).round() as i32,
                     extra_u16: if alpha > 0.5 { r.extra_u16 } else { l.extra_u16 },
                 },
             );
         } else if alpha <= 0.5 {
-            out.insert(l.id, *l);
+            let mut rec = *l;
+            if let Some((lt, _)) = rel_tick_offset {
+                rec.extra_i32 = rec.extra_i32.wrapping_add(lt as i32);
+            }
+            out.insert(l.id, rec);
         }
     }
     if alpha > 0.5 {
         for r in right {
-            out.entry(r.id).or_insert(*r);
+            let mut rec = *r;
+            if let Some((_, rt)) = rel_tick_offset {
+                rec.extra_i32 = rec.extra_i32.wrapping_add(rt as i32);
+            }
+            out.entry(r.id).or_insert(rec);
         }
     }
     out
@@ -323,15 +338,7 @@ pub struct NeighborSplineData {
     pub player_yaw: f32,
     pub player_pitch: f32,
     pub mobs: Vec<MobPoseRecord>,
-    pub items: Vec<EntityPoseRecord>,
-    pub orbs: Vec<EntityPoseRecord>,
-    pub tnts: Vec<EntityPoseRecord>,
-    pub falling: Vec<EntityPoseRecord>,
-    pub boats: Vec<EntityPoseRecord>,
-    pub carts: Vec<EntityPoseRecord>,
-    pub projectiles: Vec<EntityPoseRecord>,
-    pub tridents: Vec<EntityPoseRecord>,
-    pub rockets: Vec<EntityPoseRecord>,
+    pub dyn_entities: Option<Arc<TickDynEntities>>,
 }
 
 pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
@@ -373,15 +380,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
                         } else {
                             ring.resolve_mobs(&p.mobs)
                         },
-                        items: p.items.clone(),
-                        orbs: p.orbs.clone(),
-                        tnts: p.tnts.clone(),
-                        falling: p.falling.clone(),
-                        boats: p.boats.clone(),
-                        carts: p.carts.clone(),
-                        projectiles: p.projectiles.clone(),
-                        tridents: p.tridents.clone(),
-                        rockets: p.rockets.clone(),
+                        dyn_entities: p.dyn_entities.clone(),
                     }),
                     Some(NeighborSplineData {
                         player_pos: n.player_pos,
@@ -392,15 +391,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
                         } else {
                             ring.resolve_mobs(&n.mobs)
                         },
-                        items: n.items.clone(),
-                        orbs: n.orbs.clone(),
-                        tnts: n.tnts.clone(),
-                        falling: n.falling.clone(),
-                        boats: n.boats.clone(),
-                        carts: n.carts.clone(),
-                        projectiles: n.projectiles.clone(),
-                        tridents: n.tridents.clone(),
-                        rockets: n.rockets.clone(),
+                        dyn_entities: n.dyn_entities.clone(),
                     }),
                 )
             } else {
@@ -453,29 +444,33 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         chosen_frame.day_time
     };
 
-    let l_rain = left_frame.weather.rain_level.1;
-    let r_rain = right_frame.weather.rain_level.1;
-    let l_thunder = left_frame.weather.thunder_level.1;
-    let r_thunder = right_frame.weather.thunder_level.1;
-    game.world.weather = left_frame.weather;
+    let lr = &left_frame.rare;
+    let rr = &right_frame.rare;
+    let cr = &chosen_frame.rare;
+
+    let l_rain = lr.weather.rain_level.1;
+    let r_rain = rr.weather.rain_level.1;
+    let l_thunder = lr.weather.thunder_level.1;
+    let r_thunder = rr.weather.thunder_level.1;
+    game.world.weather = lr.weather;
     game.world.weather.rain_level = (l_rain, r_rain);
     game.world.weather.thunder_level = (l_thunder, r_thunder);
 
-    game.border = (*chosen_frame.border).clone();
-    game.boss_overlay = chosen_frame.boss_overlay.clone();
+    game.border = (*cr.border).clone();
+    game.boss_overlay = (*cr.boss_overlay).clone();
     game.sculk.darkness = (
-        lerp_f32(left_frame.sculk_darkness.0, right_frame.sculk_darkness.0, alpha),
-        lerp_f32(left_frame.sculk_darkness.1, right_frame.sculk_darkness.1, alpha),
+        lerp_f32(lr.sculk_darkness.0, rr.sculk_darkness.0, alpha),
+        lerp_f32(lr.sculk_darkness.1, rr.sculk_darkness.1, alpha),
     );
-    game.flash = chosen_frame.flash;
+    game.flash = cr.flash;
 
-    apply_interpolated_be_anims(game, &left_frame.be_anims, &right_frame.be_anims, alpha);
+    apply_interpolated_be_anims(game, &lr.be_anims, &rr.be_anims, alpha);
 
     let mut right_spawners = FxHashMap::default();
-    for sp in &right_frame.spawner_spins {
+    for sp in right_frame.spawner_spins() {
         right_spawners.insert(sp.pos, *sp);
     }
-    for lsp in &left_frame.spawner_spins {
+    for lsp in left_frame.spawner_spins() {
         if let Some(BlockEntity::Spawner(sp)) =
             game.world
                 .block_entities
@@ -491,20 +486,22 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
 
     apply_interpolated_moving_pistons(
         game,
-        &left_frame.moving_pistons,
-        &right_frame.moving_pistons,
+        left_frame.moving_pistons(),
+        right_frame.moving_pistons(),
         alpha,
     );
 
     let scrub_policy = resolve_local_client_policy(game, true);
     apply_client_visual_fx_preview(
         game,
-        &left_frame.visual_fx,
-        &right_frame.visual_fx,
+        &lr.visual_fx,
+        &rr.visual_fx,
         alpha,
         scrub_policy.player_motion,
         scrub_policy.player_potion_effects,
     );
+    game.screen_fx.vignette_brightness =
+        lerp_f32(left_frame.vignette_brightness, right_frame.vignette_brightness, alpha);
 
     let (interp_p_pos, interp_p_yaw, interp_p_pitch) = if let (Some(pnb), Some(nnb)) =
         (&prev_nb, &next_nb)
@@ -546,7 +543,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         )
     };
 
-    let interp_fov = lerp_f32(left_frame.fov_modifier, right_frame.fov_modifier, alpha);
+    let interp_fov = lerp_f32(lr.fov_modifier, rr.fov_modifier, alpha);
     if scrub_policy.player_motion && interp_fov > 0.05 {
         game.view.fov_modifier = interp_fov;
         game.view.old_fov_modifier = interp_fov;
@@ -565,49 +562,49 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         game.avatar.bob_o = interp_bob;
     }
     if scrub_policy.player_inventory {
-        game.selected = chosen_frame.player_selected;
-        game.inventory = (*chosen_frame.player_inventory).clone();
-        game.armor = (*chosen_frame.player_armor).clone();
-        game.offhand = (*chosen_frame.player_offhand).clone();
+        game.selected = cr.player_selected;
+        game.inventory = (*cr.player_inventory).clone();
+        game.armor = (*cr.player_armor).clone();
+        game.offhand = (*cr.player_offhand).clone();
         game.rreturn_set_hand_visual_state(
-            (*chosen_frame.visible_hands).clone(),
-            chosen_frame.hands_replaced,
+            (*cr.visible_hands).clone(),
+            cr.hands_replaced,
         );
     }
     if scrub_policy.player_ender_chest {
-        game.ender_items = (*chosen_frame.ender_items).clone();
+        game.ender_items = (*cr.ender_items).clone();
     }
     if scrub_policy.player_abilities {
-        if chosen_frame.player_game_mode != game.mode_id() {
-            game.set_mode_id(chosen_frame.player_game_mode);
+        if cr.player_game_mode != game.mode_id() {
+            game.set_mode_id(cr.player_game_mode);
         }
-        game.previous_mode = chosen_frame
+        game.previous_mode = cr
             .player_previous_game_mode
             .map(mode_from_id);
-        game.acting_abilities = chosen_frame.player_acting_abilities;
+        game.acting_abilities = cr.player_acting_abilities;
     }
     if scrub_policy.player_experience {
-        game.experience = chosen_frame.player_experience;
+        game.experience = cr.player_experience;
     }
     let ui_changed = LAST_PREVIEW_UI.with(|c| {
         let mut cur = c.borrow_mut();
         if let Some(prev) = cur.as_ref()
-            && (Arc::ptr_eq(prev, &chosen_frame.ui) || **prev == *chosen_frame.ui)
+            && (Arc::ptr_eq(prev, &cr.ui) || **prev == *cr.ui)
         {
             false
         } else {
-            *cur = Some(Arc::clone(&chosen_frame.ui));
+            *cur = Some(Arc::clone(&cr.ui));
             true
         }
     });
-    if !chosen_frame.pointer_captured {
-        let vc = if !left_frame.pointer_captured && !right_frame.pointer_captured {
+    if !cr.pointer_captured {
+        let vc = if !lr.pointer_captured && !rr.pointer_captured {
             [
-                lerp_f32(left_frame.cursor_pos[0], right_frame.cursor_pos[0], alpha),
-                lerp_f32(left_frame.cursor_pos[1], right_frame.cursor_pos[1], alpha),
+                lerp_f32(lr.cursor_pos[0], rr.cursor_pos[0], alpha),
+                lerp_f32(lr.cursor_pos[1], rr.cursor_pos[1], alpha),
             ]
         } else {
-            chosen_frame.cursor_pos
+            cr.cursor_pos
         };
         set_scrub_virtual_cursor(Some(vc));
     } else {
@@ -617,40 +614,40 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         if scrub_policy.player_inventory || scrub_policy.player_recipe_book || scrub_policy.player_abilities {
             apply_client_ui_exact(
                 game,
-                &chosen_frame.ui,
+                &cr.ui,
                 scrub_policy.player_inventory,
                 scrub_policy.player_recipe_book,
                 true,
             );
         } else {
-            apply_chat_history_from_snapshot(game, &chosen_frame.ui, false);
+            apply_chat_history_from_snapshot(game, &cr.ui, false);
         }
     } else if scrub_policy.player_inventory {
-        game.carried = (*chosen_frame.carried).clone();
-        if chosen_frame.ui.craft_table.is_none()
-            && chosen_frame.ui.craft_size < 3
-            && chosen_frame.ui.station.is_none()
+        game.carried = (*cr.carried).clone();
+        if cr.ui.craft_table.is_none()
+            && cr.ui.craft_size < 3
+            && cr.ui.station.is_none()
         {
-            let need = chosen_frame.craft_grid.len();
+            let need = cr.craft_grid.len();
             if game.craft_grid.len() < need {
                 game.craft_grid.resize(need, None);
             }
-            for (dst, src) in game.craft_grid.iter_mut().zip(chosen_frame.craft_grid.iter()) {
+            for (dst, src) in game.craft_grid.iter_mut().zip(cr.craft_grid.iter()) {
                 *dst = src.clone();
             }
         }
     }
     if scrub_policy.player_inventory {
-        game.inv_drag = chosen_frame.inv_drag.clone();
+        game.inv_drag = chosen_frame.inv_drag().cloned();
     } else {
         game.inv_drag = None;
     }
-    if game.rreturn_camera_type() != chosen_frame.ui.perspective {
-        game.rreturn_set_camera_type(chosen_frame.ui.perspective);
+    if game.rreturn_camera_type() != cr.ui.perspective {
+        game.rreturn_set_camera_type(cr.ui.perspective);
     }
     ensure_scrub_pointer_free(game);
     if scrub_policy.block_entities {
-        if let Some(bes) = &chosen_frame.open_container_bes {
+        if let Some(bes) = &cr.open_container_bes {
             let changed = LAST_PREVIEW_BES.with(|c| {
                 let mut cur = c.borrow_mut();
                 if cur.as_ref().is_some_and(|p| Arc::ptr_eq(p, bes)) {
@@ -670,8 +667,8 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
     }
     if scrub_policy.player_motion {
-        game.using = chosen_frame.player_using;
-        game.use_duration = chosen_frame.player_use_duration;
+        game.using = cr.player_using;
+        game.use_duration = cr.player_use_duration;
     }
 
     ensure_preview_unloaded_chunks(game, chosen_frame.dim, interp_p_pos, left_frame.game_time);
@@ -690,7 +687,7 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
             game.previous_position = p.position;
         }
         if scrub_policy.player_abilities {
-            let (invuln, may_fly, spec, flying, fly_speed) = chosen_frame.player_abilities;
+            let (invuln, may_fly, spec, flying, fly_speed) = cr.player_abilities;
             p.invulnerable = invuln;
             p.may_fly = may_fly;
             p.spectator = spec;
@@ -699,21 +696,21 @@ pub fn apply_interpolated_poses_to_game(game: &mut Game<'_>, target_time: f64) {
         }
         if scrub_policy.player_motion {
             p.velocity = Default::default();
-            p.sprinting = chosen_frame.player_sprinting;
-            p.local_crouching = chosen_frame.player_sneaking;
-            p.fall_flying = chosen_frame.player_fall_flying;
-            p.fire_ticks = chosen_frame.player_fire_ticks;
+            p.sprinting = cr.player_sprinting;
+            p.local_crouching = cr.player_sneaking;
+            p.fall_flying = cr.player_fall_flying;
+            p.fire_ticks = cr.player_fire_ticks;
         }
         if scrub_policy.player_health {
-            p.air = chosen_frame.player_air;
-            p.ticks_frozen = chosen_frame.player_ticks_frozen;
-            let _ = p.set_health(chosen_frame.player_health.max(0.0), false);
-            let _ = p.internal_set_absorption(chosen_frame.player_absorption);
-            p.health.hurt_animation_time = chosen_frame.player_hurt_time;
-            p.health.hurt_dir = chosen_frame.player_hurt_dir;
+            p.air = cr.player_air;
+            p.ticks_frozen = cr.player_ticks_frozen;
+            let _ = p.set_health(cr.player_health.max(0.0), false);
+            let _ = p.internal_set_absorption(cr.player_absorption);
+            p.health.hurt_animation_time = cr.player_hurt_time;
+            p.health.hurt_dir = cr.player_hurt_dir;
         }
         if scrub_policy.player_hunger {
-            p.health.food.food = chosen_frame.player_food;
+            p.health.food.food = cr.player_food;
         }
     }
     if scrub_policy.player_position {

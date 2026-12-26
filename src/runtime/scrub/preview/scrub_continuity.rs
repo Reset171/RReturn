@@ -8,11 +8,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 const MAX_HAND_CONTINUITY_TICKS: usize = 24_000;
-const MOB_CONTINUITY_BUDGET_BYTES: usize = 24 * 1024 * 1024;
-const MOB_KEYFRAME_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+const MOB_CONTINUITY_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+const MOB_KEYFRAME_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 const MOB_KEYFRAME_STRIDE: i64 = 8;
-pub const PARTICLE_CONTINUITY_BUDGET_BYTES: usize = 24 * 1024 * 1024;
-const PARTICLE_KEYFRAME_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+pub const PARTICLE_CONTINUITY_BUDGET_BYTES: usize = 6 * 1024 * 1024;
+const PARTICLE_KEYFRAME_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 const PARTICLE_KEYFRAME_STRIDE: i64 = 16;
 const POST_COMMIT_MOB_TTL_TICKS: u8 = 4;
 
@@ -32,7 +32,7 @@ pub struct ClientContinuityTick {
 #[derive(Clone)]
 pub struct MobVisualEntry {
     pub id: u32,
-    pub kind_id: String,
+    pub kind: Arc<horizon_client::mobs::MobType>,
     pub pos: [f64; 3],
     pub vel: Vec3,
     pub prev_vel: Vec3,
@@ -45,14 +45,12 @@ pub struct MobVisualEntry {
     pub hurt_time: i32,
     pub death_time: i32,
     pub swell: i32,
-    pub age: u32,
     pub on_ground: bool,
     pub ai_swinging: bool,
     pub ai_swing_time: i32,
     pub ai_swing_duration: i32,
     pub ai_body: horizon_client::mobs::control::BodyRotation,
     pub anim: horizon_client::mobs::anim::AnimState,
-    pub anim_ticks: i32,
     pub swing_right_arm: Option<bool>,
     pub swing_stab: bool,
     pub flag: bool,
@@ -67,10 +65,17 @@ pub struct MobVisualEntry {
 }
 
 #[derive(Clone)]
+pub struct MobContinuitySample {
+    pub entry: Arc<MobVisualEntry>,
+    pub age: u32,
+    pub anim_ticks: i32,
+}
+
+#[derive(Clone)]
 pub struct MobContinuityTick {
     pub game_time: i64,
     pub dim: Dim,
-    pub entries: Vec<Arc<MobVisualEntry>>,
+    pub entries: Vec<MobContinuitySample>,
     pub approx_bytes: usize,
 }
 
@@ -84,7 +89,7 @@ pub struct ParticleContinuityTick {
 
 #[derive(Clone)]
 pub struct PostCommitMobState {
-    pub entry: Arc<MobVisualEntry>,
+    pub sample: MobContinuitySample,
     pub ttl_ticks: u8,
 }
 
@@ -153,7 +158,7 @@ fn anim_state_eq(
 pub fn mob_visual_entry_from_live(m: &Mob) -> MobVisualEntry {
     MobVisualEntry {
         id: m.id,
-        kind_id: m.kind.id.clone(),
+        kind: Arc::clone(&m.kind),
         pos: [m.position.x, m.position.y, m.position.z],
         vel: m.velocity,
         prev_vel: m.extra.previous_velocity,
@@ -166,14 +171,12 @@ pub fn mob_visual_entry_from_live(m: &Mob) -> MobVisualEntry {
         hurt_time: m.hurt_time,
         death_time: m.death_time,
         swell: m.swell,
-        age: m.age,
         on_ground: m.on_ground,
         ai_swinging: m.ai.swinging,
         ai_swing_time: m.ai.swing_time,
         ai_swing_duration: m.ai.swing_duration,
         ai_body: m.ai.body.clone(),
         anim: m.anim.clone(),
-        anim_ticks: m.extra.anim_ticks,
         swing_right_arm: m.extra.swing_right_arm,
         swing_stab: m.extra.swing_stab,
         flag: m.extra.flag,
@@ -190,11 +193,16 @@ pub fn mob_visual_entry_from_live(m: &Mob) -> MobVisualEntry {
 
 pub fn mob_visual_entry_eq(a: &MobVisualEntry, b: &MobVisualEntry) -> bool {
     a.id == b.id
-        && a.age == b.age
         && a.on_ground == b.on_ground
-        && a.pos == b.pos
-        && a.vel == b.vel
-        && a.prev_vel == b.prev_vel
+        && a.pos[0].to_bits() == b.pos[0].to_bits()
+        && a.pos[1].to_bits() == b.pos[1].to_bits()
+        && a.pos[2].to_bits() == b.pos[2].to_bits()
+        && a.vel.x.to_bits() == b.vel.x.to_bits()
+        && a.vel.y.to_bits() == b.vel.y.to_bits()
+        && a.vel.z.to_bits() == b.vel.z.to_bits()
+        && a.prev_vel.x.to_bits() == b.prev_vel.x.to_bits()
+        && a.prev_vel.y.to_bits() == b.prev_vel.y.to_bits()
+        && a.prev_vel.z.to_bits() == b.prev_vel.z.to_bits()
         && a.yaw.to_bits() == b.yaw.to_bits()
         && a.body_yaw.to_bits() == b.body_yaw.to_bits()
         && a.head_yaw.to_bits() == b.head_yaw.to_bits()
@@ -207,7 +215,7 @@ pub fn mob_visual_entry_eq(a: &MobVisualEntry, b: &MobVisualEntry) -> bool {
         && a.ai_swinging == b.ai_swinging
         && a.ai_swing_time == b.ai_swing_time
         && a.ai_swing_duration == b.ai_swing_duration
-        && a.anim_ticks == b.anim_ticks
+        && a.ai_body.mob_passenger == b.ai_body.mob_passenger
         && a.swing_right_arm == b.swing_right_arm
         && a.swing_stab == b.swing_stab
         && a.flag == b.flag
@@ -219,7 +227,7 @@ pub fn mob_visual_entry_eq(a: &MobVisualEntry, b: &MobVisualEntry) -> bool {
         && a.synced_pose == b.synced_pose
         && a.crouching == b.crouching
         && a.sprinting == b.sprinting
-        && a.kind_id == b.kind_id
+        && (Arc::ptr_eq(&a.kind, &b.kind) || a.kind.id == b.kind.id)
         && anim_state_eq(&a.anim, &b.anim)
 }
 
@@ -232,14 +240,15 @@ pub fn lerp_vec3(a: Vec3, b: Vec3, alpha: f32) -> Vec3 {
     )
 }
 
-pub fn apply_mob_entry_common(mob: &mut Mob, e: &MobVisualEntry) {
-    mob.age = e.age;
+pub fn apply_mob_entry_common(mob: &mut Mob, s: &MobContinuitySample) {
+    let e = &s.entry;
+    mob.age = s.age;
     mob.on_ground = e.on_ground;
     mob.ai.swinging = e.ai_swinging;
     mob.ai.swing_time = e.ai_swing_time;
     mob.ai.swing_duration = e.ai_swing_duration;
     mob.ai.body = e.ai_body.clone();
-    mob.extra.anim_ticks = e.anim_ticks;
+    mob.extra.anim_ticks = s.anim_ticks;
     mob.extra.previous_velocity = e.prev_vel;
     mob.extra.swing_right_arm = e.swing_right_arm;
     mob.extra.swing_stab = e.swing_stab;
@@ -323,10 +332,15 @@ pub fn capture_client_continuity_tick(game: &Game<'_>, game_time: i64) {
                 Arc::new(candidate)
             };
             seen_ids.insert(m.id, Arc::clone(&arc));
-            entries.push(arc);
+            entries.push(MobContinuitySample {
+                entry: arc,
+                age: m.age,
+                anim_ticks: m.extra.anim_ticks,
+            });
         }
         ring.last_mobs_by_id = seen_ids;
-        let approx_mob_bytes = new_bytes + entries.len() * std::mem::size_of::<Arc<MobVisualEntry>>() + 64;
+        let approx_mob_bytes =
+            new_bytes + entries.len() * std::mem::size_of::<MobContinuitySample>() + 64;
         ring.mob_bytes = ring.mob_bytes.saturating_add(approx_mob_bytes);
         let kf_entries = if game_time.rem_euclid(MOB_KEYFRAME_STRIDE) == 0 && !entries.is_empty() {
             Some(entries.clone())
@@ -352,7 +366,9 @@ pub fn capture_client_continuity_tick(game: &Game<'_>, game_time: i64) {
                     ring.mob_kf_bytes = ring.mob_kf_bytes.saturating_sub(old.approx_bytes);
                 }
             }
-            let kf_bytes = kf_vec.len() * std::mem::size_of::<MobVisualEntry>() + 64;
+            let kf_bytes = new_bytes
+                + kf_vec.len() * (std::mem::size_of::<MobContinuitySample>() + 64)
+                + 64;
             ring.mob_kf_bytes = ring.mob_kf_bytes.saturating_add(kf_bytes);
             ring.mob_keyframes.push_back(MobContinuityTick {
                 game_time,
@@ -446,7 +462,7 @@ pub fn truncate_client_continuity_after(max_tick: i64) {
             .map(|last| {
                 last.entries
                     .iter()
-                    .map(|e| (e.id, Arc::clone(e)))
+                    .map(|s| (s.entry.id, Arc::clone(&s.entry)))
                     .collect()
             })
             .unwrap_or_default();

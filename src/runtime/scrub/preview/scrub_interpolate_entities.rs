@@ -133,6 +133,7 @@ pub fn apply_interpolated_mobile_entities(
                 && let Some(tpl) = ring.entity_pool.get_mob_template(pose.template_idx)
             {
                 let mut resurrected = tpl.clone();
+                resurrected.id = id;
                 resurrected.removed = false;
                 apply_mob_pose(&mut resurrected, pose);
                 game.mobs.push(resurrected);
@@ -156,12 +157,16 @@ pub fn apply_interpolated_mobile_entities(
     }
 
     let empty_ents: &[EntityPoseRecord] = &[];
+    let rel_ticks = Some((left_frame.game_time, right_frame.game_time));
+    let p_dyn = prev_nb.and_then(|p| p.dyn_entities.as_deref());
+    let n_dyn = next_nb.and_then(|n| n.dyn_entities.as_deref());
     let interp_items = interpolate_entity_poses_spline(
-        prev_nb.as_ref().map_or(empty_ents, |p| &p.items),
-        &left_frame.items,
-        &right_frame.items,
-        next_nb.as_ref().map_or(empty_ents, |n| &n.items),
+        p_dyn.map_or(empty_ents, |p| &p.items),
+        left_frame.items(),
+        right_frame.items(),
+        n_dyn.map_or(empty_ents, |n| &n.items),
         alpha,
+        rel_ticks,
     );
     let mut present_items = HashSet::new();
     game.dropped.retain_mut(|item| {
@@ -199,11 +204,12 @@ pub fn apply_interpolated_mobile_entities(
     game.dropped_index = Default::default();
 
     let interp_orbs = interpolate_entity_poses_spline(
-        prev_nb.as_ref().map_or(empty_ents, |p| &p.orbs),
-        &left_frame.orbs,
-        &right_frame.orbs,
-        next_nb.as_ref().map_or(empty_ents, |n| &n.orbs),
+        p_dyn.map_or(empty_ents, |p| &p.orbs),
+        left_frame.orbs(),
+        right_frame.orbs(),
+        n_dyn.map_or(empty_ents, |n| &n.orbs),
         alpha,
+        rel_ticks,
     );
     let mut present_orbs = HashSet::new();
     game.orbs.retain_mut(|orb| {
@@ -241,11 +247,12 @@ pub fn apply_interpolated_mobile_entities(
     game.orb_index = Default::default();
 
     let interp_tnts = interpolate_entity_poses_spline(
-        prev_nb.as_ref().map_or(empty_ents, |p| &p.tnts),
-        &left_frame.tnts,
-        &right_frame.tnts,
-        next_nb.as_ref().map_or(empty_ents, |n| &n.tnts),
+        p_dyn.map_or(empty_ents, |p| &p.tnts),
+        left_frame.tnts(),
+        right_frame.tnts(),
+        n_dyn.map_or(empty_ents, |n| &n.tnts),
         alpha,
+        None,
     );
     let mut present_tnts = HashSet::new();
     game.tnts.retain_mut(|tnt| {
@@ -277,11 +284,12 @@ pub fn apply_interpolated_mobile_entities(
     game.tnt_index = Default::default();
 
     let interp_falling = interpolate_entity_poses_spline(
-        prev_nb.as_ref().map_or(empty_ents, |p| &p.falling),
-        &left_frame.falling,
-        &right_frame.falling,
-        next_nb.as_ref().map_or(empty_ents, |n| &n.falling),
+        p_dyn.map_or(empty_ents, |p| &p.falling),
+        left_frame.falling(),
+        right_frame.falling(),
+        n_dyn.map_or(empty_ents, |n| &n.falling),
         alpha,
+        None,
     );
     let mut present_falling = HashSet::new();
     game.falling.retain(|f| interp_falling.contains_key(&f.id));
@@ -311,11 +319,12 @@ pub fn apply_interpolated_mobile_entities(
     game.falling_index = Default::default();
 
     let interp_boats = interpolate_entity_poses_spline(
-        prev_nb.as_ref().map_or(empty_ents, |p| &p.boats),
-        &left_frame.boats,
-        &right_frame.boats,
-        next_nb.as_ref().map_or(empty_ents, |n| &n.boats),
+        p_dyn.map_or(empty_ents, |p| &p.boats),
+        left_frame.boats(),
+        right_frame.boats(),
+        n_dyn.map_or(empty_ents, |n| &n.boats),
         alpha,
+        None,
     );
     let mut present_boats = HashSet::new();
     game.boats.retain(|b| interp_boats.contains_key(&b.id));
@@ -348,11 +357,12 @@ pub fn apply_interpolated_mobile_entities(
     });
 
     let interp_carts = interpolate_entity_poses_spline(
-        prev_nb.as_ref().map_or(empty_ents, |p| &p.carts),
-        &left_frame.carts,
-        &right_frame.carts,
-        next_nb.as_ref().map_or(empty_ents, |n| &n.carts),
+        p_dyn.map_or(empty_ents, |p| &p.carts),
+        left_frame.carts(),
+        right_frame.carts(),
+        n_dyn.map_or(empty_ents, |n| &n.carts),
         alpha,
+        None,
     );
     let mut present_carts = HashSet::new();
     game.carts.retain(|c| interp_carts.contains_key(&c.id));
@@ -389,11 +399,12 @@ pub fn apply_interpolated_mobile_entities(
     });
 
     let interp_proj = interpolate_entity_poses_spline(
-        prev_nb.as_ref().map_or(empty_ents, |p| &p.projectiles),
-        &left_frame.projectiles,
-        &right_frame.projectiles,
-        next_nb.as_ref().map_or(empty_ents, |n| &n.projectiles),
+        p_dyn.map_or(empty_ents, |p| &p.projectiles),
+        left_frame.projectiles(),
+        right_frame.projectiles(),
+        n_dyn.map_or(empty_ents, |n| &n.projectiles),
         alpha,
+        None,
     );
     let mut present_proj = HashSet::new();
     game.creatures
@@ -432,11 +443,12 @@ pub fn apply_interpolated_mobile_entities(
     });
 
     let interp_tridents = interpolate_entity_poses_spline(
-        prev_nb.as_ref().map_or(empty_ents, |p| &p.tridents),
-        &left_frame.tridents,
-        &right_frame.tridents,
-        next_nb.as_ref().map_or(empty_ents, |n| &n.tridents),
+        p_dyn.map_or(empty_ents, |p| &p.tridents),
+        left_frame.tridents(),
+        right_frame.tridents(),
+        n_dyn.map_or(empty_ents, |n| &n.tridents),
         alpha,
+        rel_ticks,
     );
     let mut present_tridents = HashSet::new();
     game.tridents.retain_mut(|tr| {
@@ -477,11 +489,12 @@ pub fn apply_interpolated_mobile_entities(
     }
 
     let interp_rockets = interpolate_entity_poses_spline(
-        prev_nb.as_ref().map_or(empty_ents, |p| &p.rockets),
-        &left_frame.rockets,
-        &right_frame.rockets,
-        next_nb.as_ref().map_or(empty_ents, |n| &n.rockets),
+        p_dyn.map_or(empty_ents, |p| &p.rockets),
+        left_frame.rockets(),
+        right_frame.rockets(),
+        n_dyn.map_or(empty_ents, |n| &n.rockets),
         alpha,
+        None,
     );
     let mut present_rockets = HashSet::new();
     game.rockets.retain_mut(|r| {
@@ -520,10 +533,11 @@ pub fn apply_interpolated_mobile_entities(
 
     let interp_crystals = interpolate_entity_poses_spline(
         empty_ents,
-        &left_frame.crystals,
-        &right_frame.crystals,
+        left_frame.crystals(),
+        right_frame.crystals(),
         empty_ents,
         alpha,
+        None,
     );
     let mut present_crystals = HashSet::new();
     game.crystals.retain_mut(|c| {

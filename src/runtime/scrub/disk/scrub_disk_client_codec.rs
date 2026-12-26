@@ -46,8 +46,15 @@ use horizon_core::{
 use horizon_world::{ground_support::GroundState, level::MovingPistonState, registry::BlockStateId};
 use std::sync::Arc;
 
-pub fn client_blocks_from_frame(frame: &TickHistoryFrame) -> DiskClientTickBlocks {
-    let section_to_disk_delta = |cx: i32, cz: i32, s_idx: usize, old_s: &horizon_client::chunk::Section, new_s: &horizon_client::chunk::Section| {
+pub fn client_blocks_from_frame(
+    ring: &ScrubHistoryRing,
+    frame: &TickHistoryFrame,
+) -> DiskClientTickBlocks {
+    let section_to_disk_delta = |cx: i32,
+                                 cz: i32,
+                                 s_idx: usize,
+                                 old_s: &horizon_client::chunk::Section,
+                                 new_s: &horizon_client::chunk::Section| {
         DiskSectionDelta {
             cx,
             cz,
@@ -56,10 +63,16 @@ pub fn client_blocks_from_frame(frame: &TickHistoryFrame) -> DiskClientTickBlock
             new_section: section_to_disk(new_s),
         }
     };
-    DiskClientTickBlocks {
+    let mut out = DiskClientTickBlocks {
         game_time: frame.game_time,
         dim: frame.dim.id().to_owned(),
-        block_deltas: frame
+        block_deltas: Vec::new(),
+        section_swaps: Vec::new(),
+        biome_deltas: Vec::new(),
+        light_deltas: Vec::new(),
+    };
+    ring.with_resolved_world_deltas(&frame.world_deltas, |wd| {
+        out.block_deltas = wd
             .block_deltas
             .iter()
             .map(|d| DiskBlockDelta {
@@ -69,23 +82,52 @@ pub fn client_blocks_from_frame(frame: &TickHistoryFrame) -> DiskClientTickBlock
                 old_state: d.old_state,
                 new_state: d.new_state,
             })
-            .collect(),
-        section_swaps: frame
+            .collect();
+        out.section_swaps = wd
             .section_swaps
             .iter()
             .map(|s| section_to_disk_delta(s.cx, s.cz, s.s_idx, &s.old_section, &s.new_section))
-            .collect(),
-        biome_deltas: frame
+            .collect();
+        out.biome_deltas = wd
             .biome_deltas
             .iter()
-            .map(|b| section_to_disk_delta(b.cx, b.cz, b.s_idx, &b.old_section, &b.new_section))
-            .collect(),
-        light_deltas: frame
+            .map(|b| DiskSectionDelta {
+                cx: b.cx,
+                cz: b.cz,
+                s_idx: b.s_idx,
+                old_section: DiskSectionData {
+                    blocks: DiskBlocksData::Uniform(0),
+                    biomes: biomes_to_disk(&b.old_biomes),
+                    light: DiskLightData::Uniform(0),
+                },
+                new_section: DiskSectionData {
+                    blocks: DiskBlocksData::Uniform(0),
+                    biomes: biomes_to_disk(&b.new_biomes),
+                    light: DiskLightData::Uniform(0),
+                },
+            })
+            .collect();
+        out.light_deltas = wd
             .light_deltas
             .iter()
-            .map(|l| section_to_disk_delta(l.cx, l.cz, l.s_idx, &l.old_section, &l.new_section))
-            .collect(),
-    }
+            .map(|l| DiskSectionDelta {
+                cx: l.cx,
+                cz: l.cz,
+                s_idx: l.s_idx,
+                old_section: DiskSectionData {
+                    blocks: DiskBlocksData::Uniform(0),
+                    biomes: DiskBiomesData::Uniform(0),
+                    light: light_to_disk(&l.old_light),
+                },
+                new_section: DiskSectionData {
+                    blocks: DiskBlocksData::Uniform(0),
+                    biomes: DiskBiomesData::Uniform(0),
+                    light: light_to_disk(&l.new_light),
+                },
+            })
+            .collect();
+    });
+    out
 }
 
 pub fn disk_blocks_to_live(
@@ -128,8 +170,8 @@ pub fn disk_blocks_to_live(
                 cx: s.cx,
                 cz: s.cz,
                 s_idx: s.s_idx,
-                old_section: Arc::new(disk_to_section(&s.old_section)?),
-                new_section: Arc::new(disk_to_section(&s.new_section)?),
+                old_biomes: disk_to_biomes(&s.old_section.biomes)?,
+                new_biomes: disk_to_biomes(&s.new_section.biomes)?,
             })
         })
         .collect();
@@ -141,8 +183,8 @@ pub fn disk_blocks_to_live(
                 cx: s.cx,
                 cz: s.cz,
                 s_idx: s.s_idx,
-                old_section: Arc::new(disk_to_section(&s.old_section)?),
-                new_section: Arc::new(disk_to_section(&s.new_section)?),
+                old_light: disk_to_light(&s.old_section.light)?,
+                new_light: disk_to_light(&s.new_section.light)?,
             })
         })
         .collect();
@@ -233,6 +275,21 @@ pub fn entity_poses_to_disk(v: &[EntityPoseRecord]) -> Vec<DiskEntityPose> {
         .collect()
 }
 
+pub fn entity_poses_rel_to_disk(v: &[EntityPoseRecord], game_time: i64) -> Vec<DiskEntityPose> {
+    let t = game_time as i32;
+    v.iter()
+        .map(|e| DiskEntityPose {
+            id: e.id,
+            pos: e.pos,
+            vel: e.vel,
+            yaw: e.yaw,
+            pitch: e.pitch,
+            extra_i32: e.extra_i32.wrapping_add(t),
+            extra_u16: e.extra_u16,
+        })
+        .collect()
+}
+
 pub fn disk_to_entity_poses(v: &[DiskEntityPose]) -> Vec<EntityPoseRecord> {
     v.iter()
         .map(|e| EntityPoseRecord {
@@ -242,6 +299,21 @@ pub fn disk_to_entity_poses(v: &[DiskEntityPose]) -> Vec<EntityPoseRecord> {
             yaw: e.yaw,
             pitch: e.pitch,
             extra_i32: e.extra_i32,
+            extra_u16: e.extra_u16,
+        })
+        .collect()
+}
+
+pub fn disk_to_entity_poses_rel(v: &[DiskEntityPose], game_time: i64) -> Vec<EntityPoseRecord> {
+    let t = game_time as i32;
+    v.iter()
+        .map(|e| EntityPoseRecord {
+            id: e.id,
+            pos: e.pos,
+            vel: e.vel,
+            yaw: e.yaw,
+            pitch: e.pitch,
+            extra_i32: e.extra_i32.wrapping_sub(t),
             extra_u16: e.extra_u16,
         })
         .collect()

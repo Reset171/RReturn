@@ -239,20 +239,9 @@ fn unpack_paletted_u32(palette: &[u32], data: &[u8], expected_len: usize) -> Opt
     Some(out)
 }
 
-pub fn section_to_disk(sec: &Section) -> DiskSectionData {
-    let blocks = if let Some(u) = sec.blocks.uniform() {
-        DiskBlocksData::Uniform(u)
-    } else {
-        let mut arr = [0u32; 4096];
-        sec.unpack(&mut arr);
-        if let Some((palette, data)) = pack_paletted_u32(&arr) {
-            DiskBlocksData::Paletted { palette, data }
-        } else {
-            DiskBlocksData::Array(arr.to_vec())
-        }
-    };
-    let biome_entries = sec.biomes.strategy().entries();
-    let biomes = if let Some(u) = sec.biomes.uniform() {
+pub fn biomes_to_disk(biomes: &PalettedContainer) -> DiskBiomesData {
+    let biome_entries = biomes.strategy().entries();
+    if let Some(u) = biomes.uniform() {
         if biome_entries == 4096 {
             DiskBiomesData::BlockUniform(u)
         } else {
@@ -260,47 +249,30 @@ pub fn section_to_disk(sec: &Section) -> DiskSectionData {
         }
     } else {
         let mut arr = vec![0u32; biome_entries];
-        sec.biomes.unpack(&mut arr);
+        biomes.unpack(&mut arr);
         if let Some((palette, data)) = pack_paletted_u32(&arr) {
             DiskBiomesData::Paletted { palette, data }
         } else {
             DiskBiomesData::Array(arr)
         }
-    };
-    let light = match &sec.light {
+    }
+}
+
+pub fn light_to_disk(light: &Light) -> DiskLightData {
+    match light {
         Light::Uniform(v) => DiskLightData::Uniform(*v),
         Light::Sky(layer, b) => DiskLightData::Sky(layer.to_layer().to_vec(), *b),
         Light::Block(layer, s) => DiskLightData::Block(layer.to_layer().to_vec(), *s),
         Light::Full(_) => {
             let mut buf = vec![0u8; 4096];
-            sec.light.copy_run(0, &mut buf);
+            light.copy_run(0, &mut buf);
             DiskLightData::Full(buf)
         }
-    };
-    DiskSectionData {
-        blocks,
-        biomes,
-        light,
     }
 }
 
-pub fn disk_to_section(d: &DiskSectionData) -> Option<Section> {
-    let blocks = match &d.blocks {
-        DiskBlocksData::Uniform(u) => PalettedContainer::new(block_strategy(), *u),
-        DiskBlocksData::Paletted { palette, data } => {
-            let unpacked = unpack_paletted_u32(palette, data, 4096)?;
-            let arr: &[u32; 4096] = unpacked.as_slice().try_into().ok()?;
-            Section::from_blocks(arr)
-        }
-        DiskBlocksData::Array(v) => {
-            if v.len() != 4096 {
-                return None;
-            }
-            let arr: &[u32; 4096] = v.as_slice().try_into().ok()?;
-            Section::from_blocks(arr)
-        }
-    };
-    let biomes = match &d.biomes {
+pub fn disk_to_biomes(d: &DiskBiomesData) -> Option<PalettedContainer> {
+    Some(match d {
         DiskBiomesData::Uniform(u) => PalettedContainer::new(BIOME_STRATEGY, *u),
         DiskBiomesData::BlockUniform(u) => {
             PalettedContainer::new(horizon_client::chunk::BLOCK_BIOME_STRATEGY, *u)
@@ -333,8 +305,11 @@ pub fn disk_to_section(d: &DiskSectionData) -> Option<Section> {
             };
             PalettedContainer::from_values(strategy, v)
         }
-    };
-    let light = match &d.light {
+    })
+}
+
+pub fn disk_to_light(d: &DiskLightData) -> Option<Light> {
+    Some(match d {
         DiskLightData::Uniform(v) => Light::Uniform(*v),
         DiskLightData::Sky(v, b) => {
             let arr: [u8; 2048] = v.as_slice().try_into().ok()?;
@@ -348,7 +323,48 @@ pub fn disk_to_section(d: &DiskSectionData) -> Option<Section> {
             let arr: [u8; 4096] = v.as_slice().try_into().ok()?;
             Light::from_slice(&arr)
         }
+    })
+}
+
+pub fn section_to_disk(sec: &Section) -> DiskSectionData {
+    let blocks = if let Some(u) = sec.blocks.uniform() {
+        DiskBlocksData::Uniform(u)
+    } else {
+        let mut arr = [0u32; 4096];
+        sec.unpack(&mut arr);
+        if let Some((palette, data)) = pack_paletted_u32(&arr) {
+            DiskBlocksData::Paletted { palette, data }
+        } else {
+            DiskBlocksData::Array(arr.to_vec())
+        }
     };
+    let biomes = biomes_to_disk(&sec.biomes);
+    let light = light_to_disk(&sec.light);
+    DiskSectionData {
+        blocks,
+        biomes,
+        light,
+    }
+}
+
+pub fn disk_to_section(d: &DiskSectionData) -> Option<Section> {
+    let blocks = match &d.blocks {
+        DiskBlocksData::Uniform(u) => PalettedContainer::new(block_strategy(), *u),
+        DiskBlocksData::Paletted { palette, data } => {
+            let unpacked = unpack_paletted_u32(palette, data, 4096)?;
+            let arr: &[u32; 4096] = unpacked.as_slice().try_into().ok()?;
+            Section::from_blocks(arr)
+        }
+        DiskBlocksData::Array(v) => {
+            if v.len() != 4096 {
+                return None;
+            }
+            let arr: &[u32; 4096] = v.as_slice().try_into().ok()?;
+            Section::from_blocks(arr)
+        }
+    };
+    let biomes = disk_to_biomes(&d.biomes)?;
+    let light = disk_to_light(&d.light)?;
     let needs_compact = matches!(d.blocks, DiskBlocksData::Array(_))
         || matches!(d.biomes, DiskBiomesData::Array(_))
         || matches!(d.light, DiskLightData::Full(_));

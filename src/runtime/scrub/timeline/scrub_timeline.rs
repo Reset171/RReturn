@@ -91,6 +91,8 @@ pub struct ScrubHistoryRing {
     pub next_particle_id: u32,
     pub next_client_seg_id: u64,
     pub unsealed_inline_frames: usize,
+    pub sealed_world_deltas: HashMap<u64, SealedClientWdSeg>,
+    pub sealed_wd_lru: RefCell<VecDeque<(u64, Arc<HashMap<usize, TickWorldDeltas>>)>>,
     pub checkpoint_markers: Vec<i64>,
     pub dim_markers: Vec<(i64, Dim)>,
     pub damage_markers: Vec<i64>,
@@ -110,6 +112,13 @@ pub struct ScrubHistoryRing {
     pub spilled_until_tick: i64,
     last_border_tag: Option<Tag>,
     last_border: Option<Arc<WorldBorder>>,
+    last_boss_overlay: Option<Arc<BossOverlay>>,
+    last_be_anims: Option<Arc<BlockEntityAnims>>,
+    last_rare: Option<Arc<TickFrameRare>>,
+    last_items: Arc<[EntityPoseRecord]>,
+    last_boats: Arc<[EntityPoseRecord]>,
+    last_carts: Arc<[EntityPoseRecord]>,
+    last_dyn_entities: Option<Arc<TickDynEntities>>,
     last_inventory: Option<Arc<Vec<Option<ItemStack>>>>,
     last_armor: Option<Arc<[Option<ItemStack>; 4]>>,
     last_offhand: Option<Arc<Option<ItemStack>>>,
@@ -166,8 +175,8 @@ pub fn extract_chunk_deltas(
                     cx,
                     cz,
                     s_idx,
-                    old_section: Arc::clone(old_sec),
-                    new_section: Arc::clone(live_sec),
+                    old_biomes: old_sec.biomes.clone(),
+                    new_biomes: live_sec.biomes.clone(),
                 });
             }
             if !old_sec.light.same_as(&live_sec.light) {
@@ -175,8 +184,8 @@ pub fn extract_chunk_deltas(
                     cx,
                     cz,
                     s_idx,
-                    old_section: Arc::clone(old_sec),
-                    new_section: Arc::clone(live_sec),
+                    old_light: old_sec.light.clone(),
+                    new_light: live_sec.light.clone(),
                 });
             }
             if let (Some(u1), Some(u2)) = (old_sec.blocks.uniform(), live_sec.blocks.uniform()) {
@@ -297,6 +306,8 @@ impl ScrubHistoryRing {
             next_particle_id: 1,
             next_client_seg_id: 1,
             unsealed_inline_frames: 0,
+            sealed_world_deltas: HashMap::new(),
+            sealed_wd_lru: RefCell::new(VecDeque::new()),
             checkpoint_markers: Vec::new(),
             dim_markers: Vec::new(),
             damage_markers: Vec::new(),
@@ -316,6 +327,13 @@ impl ScrubHistoryRing {
             spilled_until_tick: i64::MIN,
             last_border_tag: None,
             last_border: None,
+            last_boss_overlay: None,
+            last_be_anims: None,
+            last_rare: None,
+            last_items: empty_entity_poses(),
+            last_boats: empty_entity_poses(),
+            last_carts: empty_entity_poses(),
+            last_dyn_entities: None,
             last_inventory: None,
             last_armor: None,
             last_offhand: None,
@@ -363,6 +381,8 @@ impl ScrubHistoryRing {
         self.next_particle_id = 1;
         self.next_client_seg_id = 1;
         self.unsealed_inline_frames = 0;
+        self.sealed_world_deltas.clear();
+        self.sealed_wd_lru.borrow_mut().clear();
         rrtl_clear_client();
         self.checkpoint_markers.clear();
         self.dim_markers.clear();
@@ -383,6 +403,13 @@ impl ScrubHistoryRing {
         self.spilled_until_tick = i64::MIN;
         self.last_border_tag = None;
         self.last_border = None;
+        self.last_boss_overlay = None;
+        self.last_be_anims = None;
+        self.last_rare = None;
+        self.last_items = empty_entity_poses();
+        self.last_boats = empty_entity_poses();
+        self.last_carts = empty_entity_poses();
+        self.last_dyn_entities = None;
         self.last_inventory = None;
         self.last_armor = None;
         self.last_offhand = None;
@@ -525,6 +552,7 @@ impl ScrubHistoryRing {
             {
                 let cutoff = self.spilled_until_tick;
                 self.frames.retain(|f| f.game_time > cutoff);
+                self.prune_sealed_world_deltas();
                 self.unsealed_inline_frames = self
                     .frames
                     .iter()
@@ -616,6 +644,16 @@ impl ScrubHistoryRing {
             let mob_offset = self.entity_pool.mob_templates.len() as u32;
             self.entity_pool.mob_templates.extend(live_mobs);
             self.entity_pool.mob_template_ticks.extend(live_mob_ticks);
+            self.entity_pool.mob_templates_by_kind.clear();
+            for (i, slot) in self.entity_pool.mob_templates.iter().enumerate() {
+                if let Some(MobTemplateSlot::Live(m)) = slot {
+                    self.entity_pool
+                        .mob_templates_by_kind
+                        .entry(m.kind.id.clone())
+                        .or_default()
+                        .push(i as u32);
+                }
+            }
             for (mob_id, idx) in live_mob_latest {
                 self.entity_pool.mob_latest.insert(mob_id, idx + mob_offset);
             }

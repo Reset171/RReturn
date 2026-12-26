@@ -46,42 +46,45 @@ pub fn apply_interpolated_static_and_fx(
     player_motion: bool,
 ) {
     let a64 = f64::from(alpha);
+    let lr = &left_frame.rare;
+    let rr = &right_frame.rare;
+    let cr = &chosen_frame.rare;
     let cur_ptrs = (
-        Arc::as_ptr(&chosen_frame.paintings) as usize,
-        Arc::as_ptr(&chosen_frame.item_frames) as usize,
-        Arc::as_ptr(&chosen_frame.cushions) as usize,
-        Arc::as_ptr(&chosen_frame.others) as usize,
+        Arc::as_ptr(&cr.paintings) as usize,
+        Arc::as_ptr(&cr.item_frames) as usize,
+        Arc::as_ptr(&cr.cushions) as usize,
+        Arc::as_ptr(&cr.others) as usize,
     );
     let prev_ptrs = LAST_STATIC_ENT_PTRS.with(|c| c.get());
     if cur_ptrs.0 != prev_ptrs.0 {
         game.paintings.clear();
-        for p in chosen_frame.paintings.iter() {
+        for p in cr.paintings.iter() {
             game.paintings.push(p.clone());
         }
     }
     if cur_ptrs.1 != prev_ptrs.1 {
         game.item_frames.clear();
-        for f in chosen_frame.item_frames.iter() {
+        for f in cr.item_frames.iter() {
             game.item_frames.push(f.clone());
         }
     }
 
     apply_interpolated_armor_stands(
         game,
-        &left_frame.armor_stands,
-        &right_frame.armor_stands,
+        &lr.armor_stands,
+        &rr.armor_stands,
         alpha,
     );
 
     if cur_ptrs.2 != prev_ptrs.2 {
         game.cushions.clear();
-        for c in chosen_frame.cushions.iter() {
+        for c in cr.cushions.iter() {
             game.cushions.push(c.clone());
         }
     }
     if cur_ptrs.3 != prev_ptrs.3 {
         game.others.clear();
-        for o in chosen_frame.others.iter() {
+        for o in cr.others.iter() {
             game.others.push(o.clone());
         }
     }
@@ -89,22 +92,22 @@ pub fn apply_interpolated_static_and_fx(
 
     apply_interpolated_dragon_preview(
         game,
-        left_frame.dragon.as_ref(),
-        right_frame.dragon.as_ref(),
+        left_frame.dragon(),
+        right_frame.dragon(),
         alpha,
     );
     apply_interpolated_breath_and_fangs(
         game,
-        &left_frame.breath_clouds,
-        &right_frame.breath_clouds,
-        &left_frame.fangs,
-        &right_frame.fangs,
+        &lr.breath_clouds,
+        &rr.breath_clouds,
+        &lr.fangs,
+        &rr.fangs,
         alpha,
     );
 
     let potion_poses = interpolate_thrown_potions(
-        &left_frame.thrown_potions,
-        &right_frame.thrown_potions,
+        left_frame.thrown_potions(),
+        right_frame.thrown_potions(),
         alpha,
     );
     with_scrub_ring(|ring| {
@@ -112,7 +115,7 @@ pub fn apply_interpolated_static_and_fx(
             .rreturn_apply_thrown_preview(&ring.entity_pool.thrown_potions, &potion_poses);
     });
 
-    match (&left_frame.hook, &right_frame.hook) {
+    match (left_frame.hook(), right_frame.hook()) {
         (Some(lh), Some(rh)) if lh.id == rh.id => {
             let hpos = [
                 lerp_f64(lh.pos[0], rh.pos[0], a64),
@@ -176,7 +179,7 @@ pub fn apply_interpolated_static_and_fx(
     }
 
     game.destroying.clear();
-    for bp in &chosen_frame.break_progress {
+    for bp in chosen_frame.break_progress() {
         game.destroying
             .insert(bp.breaker, (bp.pos, bp.stage, left_frame.game_time));
     }
@@ -190,11 +193,11 @@ pub fn apply_interpolated_static_and_fx(
         player_motion,
     );
     if !handled_hand && player_motion {
-        let chosen_swing = &chosen_frame.arm_swing;
+        let chosen_swing = &cr.arm_swing;
         if chosen_swing.swinging {
             let anim = lerp_f32(
-                left_frame.arm_swing.animation,
-                right_frame.arm_swing.animation,
+                lr.arm_swing.animation,
+                rr.arm_swing.animation,
                 alpha,
             );
             let duration = chosen_swing.duration.max(1);
@@ -217,14 +220,14 @@ pub fn apply_interpolated_static_and_fx(
             game.swing.ticks = 0;
         }
         game.heights.main = lerp_f32(
-            left_frame.arm_swing.height_main,
-            right_frame.arm_swing.height_main,
+            lr.arm_swing.height_main,
+            rr.arm_swing.height_main,
             alpha,
         );
         game.heights.old_main = game.heights.main;
         game.heights.off = lerp_f32(
-            left_frame.arm_swing.height_off,
-            right_frame.arm_swing.height_off,
+            lr.arm_swing.height_off,
+            rr.arm_swing.height_off,
             alpha,
         );
         game.heights.old_off = game.heights.off;
@@ -245,7 +248,7 @@ pub fn apply_interpolated_static_and_fx(
         for p in interpolated_particles {
             game.particles.push(p);
         }
-        for _ in 0..chosen_frame.elder_guardians.len() {
+        for _ in 0..chosen_frame.elder_guardians().len() {
             game.particles.elder_guardian();
         }
         let world = &game.world;
@@ -265,7 +268,7 @@ pub fn apply_interpolated_static_and_fx(
         game.particles.tick(&level);
         game.particles.sounds.clear();
     } else {
-        for _ in 0..chosen_frame.elder_guardians.len() {
+        for _ in 0..chosen_frame.elder_guardians().len() {
             game.particles.elder_guardian();
         }
     }
@@ -425,13 +428,13 @@ fn ensure_preview_unloaded_chunks(
                         for b in bms.iter().rev() {
                             if b.cx == cx && b.cz == cz && b.s_idx < chunk.sections.len() {
                                 Arc::make_mut(&mut chunk.sections[b.s_idx]).biomes =
-                                    b.old_section.biomes.clone();
+                                    b.old_biomes.clone();
                             }
                         }
                         for l in lds.iter().rev() {
                             if l.cx == cx && l.cz == cz && l.s_idx < chunk.sections.len() {
                                 Arc::make_mut(&mut chunk.sections[l.s_idx]).light =
-                                    l.old_section.light.clone();
+                                    l.old_light.clone();
                             }
                         }
                         for d in bds.iter().rev() {
@@ -479,10 +482,9 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
     let mut section_swaps: FxHashMap<(i32, i32, usize), Arc<horizon_client::chunk::Section>> =
         FxHashMap::default();
     let mut swap_ticks: FxHashMap<(i32, i32, usize), i64> = FxHashMap::default();
-    let mut biome_swaps: FxHashMap<(i32, i32, usize), Arc<horizon_client::chunk::Section>> =
+    let mut biome_swaps: FxHashMap<(i32, i32, usize), PalettedContainer> =
         FxHashMap::default();
-    let mut light_swaps: FxHashMap<(i32, i32, usize), Arc<horizon_client::chunk::Section>> =
-        FxHashMap::default();
+    let mut light_swaps: FxHashMap<(i32, i32, usize), Light> = FxHashMap::default();
 
     with_scrub_ring(|ring| {
         if ring.time_range().is_none() {
@@ -500,10 +502,10 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
                         swap_ticks.insert(key, gt);
                     }
                     for b in bms.iter().rev() {
-                        biome_swaps.insert((b.cx, b.cz, b.s_idx), Arc::clone(&b.old_section));
+                        biome_swaps.insert((b.cx, b.cz, b.s_idx), b.old_biomes.clone());
                     }
                     for l in lds.iter().rev() {
-                        light_swaps.insert((l.cx, l.cz, l.s_idx), Arc::clone(&l.old_section));
+                        light_swaps.insert((l.cx, l.cz, l.s_idx), l.old_light.clone());
                     }
                     for delta in bds.iter().rev() {
                         coalesced_blocks.insert(
@@ -525,10 +527,10 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
                         swap_ticks.insert(key, gt);
                     }
                     for b in bms.iter() {
-                        biome_swaps.insert((b.cx, b.cz, b.s_idx), Arc::clone(&b.new_section));
+                        biome_swaps.insert((b.cx, b.cz, b.s_idx), b.new_biomes.clone());
                     }
                     for l in lds.iter() {
-                        light_swaps.insert((l.cx, l.cz, l.s_idx), Arc::clone(&l.new_section));
+                        light_swaps.insert((l.cx, l.cz, l.s_idx), l.new_light.clone());
                     }
                     for delta in bds.iter() {
                         coalesced_blocks.insert(
@@ -604,11 +606,11 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
     }
 
     if !biome_swaps.is_empty() {
-        for ((cx, cz, s_idx), target_sec) in biome_swaps {
+        for ((cx, cz, s_idx), target_biomes) in biome_swaps {
             if let Some(live_chunk) = game.world.chunks.get(&(cx, cz)).cloned() {
                 let mut chunk = (*live_chunk).clone();
                 if let Some(sec_arc) = chunk.sections.get_mut(s_idx) {
-                    Arc::make_mut(sec_arc).biomes = target_sec.biomes.clone();
+                    Arc::make_mut(sec_arc).biomes = target_biomes;
                 }
                 game.world.chunks.insert((cx, cz), Arc::new(chunk));
                 mark_section_dirty_3x3(game, cx, s_idx, cz);
@@ -619,14 +621,14 @@ pub fn apply_block_rewind_to_game(game: &mut Game<'_>, from_tick: i64, to_tick: 
     }
 
     if !light_swaps.is_empty() {
-        for ((cx, cz, s_idx), target_sec) in light_swaps {
+        for ((cx, cz, s_idx), target_light) in light_swaps {
             if let Some(live_chunk) = game.world.chunks.get(&(cx, cz)).cloned() {
                 let mut chunk = (*live_chunk).clone();
                 let mut changed = false;
                 if let Some(sec_arc) = chunk.sections.get_mut(s_idx)
-                    && !sec_arc.light.same_as(&target_sec.light)
+                    && !sec_arc.light.same_as(&target_light)
                 {
-                    Arc::make_mut(sec_arc).light = target_sec.light.clone();
+                    Arc::make_mut(sec_arc).light = target_light;
                     changed = true;
                 }
                 if changed {

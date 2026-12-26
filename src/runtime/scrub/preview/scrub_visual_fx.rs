@@ -291,8 +291,16 @@ pub fn apply_interpolated_be_anims(
         }
     }
     let preserved_kinds = std::mem::take(&mut game.be_anims.kinds);
+    let preserved_present = std::mem::take(&mut game.be_anims.present);
+    let preserved_present_rev = game.be_anims.present_revision;
+    let preserved_gw_srv = std::mem::take(&mut game.be_anims.gateway_servers);
+    let preserved_cond_srv = std::mem::take(&mut game.be_anims.conduit_servers);
     game.be_anims = be_anims;
     game.be_anims.kinds = preserved_kinds;
+    game.be_anims.present = preserved_present;
+    game.be_anims.present_revision = preserved_present_rev;
+    game.be_anims.gateway_servers = preserved_gw_srv;
+    game.be_anims.conduit_servers = preserved_cond_srv;
 }
 
 pub fn apply_interpolated_armor_stands(

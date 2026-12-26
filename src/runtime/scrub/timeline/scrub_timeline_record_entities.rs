@@ -67,17 +67,152 @@ use super::super::fangs::Fangs;
 use super::scrub_timeline_types::*;
 use super::scrub_timeline::*;
 
+pub fn cli_boss_overlay_eq(a: &BossOverlay, b: &BossOverlay) -> bool {
+    if a.should_darken() != b.should_darken()
+        || a.should_play_music() != b.should_play_music()
+        || a.should_create_world_fog() != b.should_create_world_fog()
+        || a.darken_amount(0.0).to_bits() != b.darken_amount(0.0).to_bits()
+        || a.darken_amount(1.0).to_bits() != b.darken_amount(1.0).to_bits()
+    {
+        return false;
+    }
+    let now = horizon_client::boss_overlay::now_millis();
+    let ab = a.bars(now);
+    let bb = b.bars(now);
+    ab.len() == bb.len()
+        && ab.iter().zip(bb.iter()).all(|(x, y)| {
+            x.progress.to_bits() == y.progress.to_bits()
+                && x.color == y.color
+                && x.overlay == y.overlay
+                && x.name.plain() == y.name.plain()
+        })
+}
+
+#[inline]
+pub fn entity_pose_eq(a: &EntityPoseRecord, b: &EntityPoseRecord) -> bool {
+    a.id == b.id
+        && a.pos[0].to_bits() == b.pos[0].to_bits()
+        && a.pos[1].to_bits() == b.pos[1].to_bits()
+        && a.pos[2].to_bits() == b.pos[2].to_bits()
+        && a.vel[0].to_bits() == b.vel[0].to_bits()
+        && a.vel[1].to_bits() == b.vel[1].to_bits()
+        && a.vel[2].to_bits() == b.vel[2].to_bits()
+        && a.yaw.to_bits() == b.yaw.to_bits()
+        && a.pitch.to_bits() == b.pitch.to_bits()
+        && a.extra_i32 == b.extra_i32
+        && a.extra_u16 == b.extra_u16
+}
+
+#[inline]
+pub fn entity_poses_eq(a: &[EntityPoseRecord], b: &[EntityPoseRecord]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| entity_pose_eq(x, y))
+}
+
+pub fn tick_dyn_entities_eq(a: &TickDynEntities, b: &TickDynEntities) -> bool {
+    (Arc::ptr_eq(&a.items, &b.items) || entity_poses_eq(&a.items, &b.items))
+        && (Arc::ptr_eq(&a.boats, &b.boats) || entity_poses_eq(&a.boats, &b.boats))
+        && (Arc::ptr_eq(&a.carts, &b.carts) || entity_poses_eq(&a.carts, &b.carts))
+        && entity_poses_eq(&a.orbs, &b.orbs)
+        && entity_poses_eq(&a.tnts, &b.tnts)
+        && entity_poses_eq(&a.falling, &b.falling)
+        && entity_poses_eq(&a.projectiles, &b.projectiles)
+        && entity_poses_eq(&a.tridents, &b.tridents)
+        && entity_poses_eq(&a.rockets, &b.rockets)
+        && entity_poses_eq(&a.crystals, &b.crystals)
+}
+
+fn opt_player_abilities_eq(a: Option<PlayerAbilities>, b: Option<PlayerAbilities>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x.invulnerable == y.invulnerable
+                && x.flying == y.flying
+                && x.may_fly == y.may_fly
+                && x.instabuild == y.instabuild
+                && x.may_build == y.may_build
+                && x.flying_speed.to_bits() == y.flying_speed.to_bits()
+                && x.walking_speed.to_bits() == y.walking_speed.to_bits()
+        }
+        _ => false,
+    }
+}
+
+pub fn tick_frame_rare_eq(a: &TickFrameRare, b: &TickFrameRare) -> bool {
+    a.weather.clear_time == b.weather.clear_time
+        && a.weather.rain_time == b.weather.rain_time
+        && a.weather.thunder_time == b.weather.thunder_time
+        && a.weather.raining == b.weather.raining
+        && a.weather.thundering == b.weather.thundering
+        && a.weather.rain_level.0.to_bits() == b.weather.rain_level.0.to_bits()
+        && a.weather.rain_level.1.to_bits() == b.weather.rain_level.1.to_bits()
+        && a.weather.thunder_level.0.to_bits() == b.weather.thunder_level.0.to_bits()
+        && a.weather.thunder_level.1.to_bits() == b.weather.thunder_level.1.to_bits()
+        && Arc::ptr_eq(&a.border, &b.border)
+        && Arc::ptr_eq(&a.boss_overlay, &b.boss_overlay)
+        && a.sculk_darkness.0.to_bits() == b.sculk_darkness.0.to_bits()
+        && a.sculk_darkness.1.to_bits() == b.sculk_darkness.1.to_bits()
+        && a.flash == b.flash
+        && Arc::ptr_eq(&a.be_anims, &b.be_anims)
+        && a.player_selected == b.player_selected
+        && Arc::ptr_eq(&a.player_inventory, &b.player_inventory)
+        && Arc::ptr_eq(&a.player_armor, &b.player_armor)
+        && Arc::ptr_eq(&a.player_offhand, &b.player_offhand)
+        && a.player_using == b.player_using
+        && a.player_use_duration == b.player_use_duration
+        && a.player_health.to_bits() == b.player_health.to_bits()
+        && a.player_absorption.to_bits() == b.player_absorption.to_bits()
+        && a.player_food == b.player_food
+        && a.player_fire_ticks == b.player_fire_ticks
+        && a.player_air == b.player_air
+        && a.player_ticks_frozen == b.player_ticks_frozen
+        && a.player_sneaking == b.player_sneaking
+        && a.player_fall_flying == b.player_fall_flying
+        && a.player_sprinting == b.player_sprinting
+        && a.player_hurt_time == b.player_hurt_time
+        && a.player_hurt_dir.to_bits() == b.player_hurt_dir.to_bits()
+        && a.player_game_mode == b.player_game_mode
+        && a.player_previous_game_mode == b.player_previous_game_mode
+        && a.player_experience.level == b.player_experience.level
+        && a.player_experience.progress.to_bits() == b.player_experience.progress.to_bits()
+        && a.player_experience.total == b.player_experience.total
+        && a.player_experience.score == b.player_experience.score
+        && opt_player_abilities_eq(a.player_acting_abilities, b.player_acting_abilities)
+        && a.player_abilities.0 == b.player_abilities.0
+        && a.player_abilities.1 == b.player_abilities.1
+        && a.player_abilities.2 == b.player_abilities.2
+        && a.player_abilities.3 == b.player_abilities.3
+        && a.player_abilities.4.to_bits() == b.player_abilities.4.to_bits()
+        && Arc::ptr_eq(&a.paintings, &b.paintings)
+        && Arc::ptr_eq(&a.item_frames, &b.item_frames)
+        && Arc::ptr_eq(&a.armor_stands, &b.armor_stands)
+        && Arc::ptr_eq(&a.cushions, &b.cushions)
+        && Arc::ptr_eq(&a.others, &b.others)
+        && Arc::ptr_eq(&a.breath_clouds, &b.breath_clouds)
+        && Arc::ptr_eq(&a.fangs, &b.fangs)
+        && a.arm_swing.swinging == b.arm_swing.swinging
+        && a.arm_swing.hand == b.arm_swing.hand
+        && a.arm_swing.animation.to_bits() == b.arm_swing.animation.to_bits()
+        && a.arm_swing.old_animation.to_bits() == b.arm_swing.old_animation.to_bits()
+        && a.arm_swing.ticks == b.arm_swing.ticks
+        && a.arm_swing.duration == b.arm_swing.duration
+        && a.arm_swing.height_main.to_bits() == b.arm_swing.height_main.to_bits()
+        && a.arm_swing.height_off.to_bits() == b.arm_swing.height_off.to_bits()
+        && a.fov_modifier.to_bits() == b.fov_modifier.to_bits()
+        && Arc::ptr_eq(&a.carried, &b.carried)
+        && Arc::ptr_eq(&a.craft_grid, &b.craft_grid)
+        && Arc::ptr_eq(&a.ender_items, &b.ender_items)
+        && Arc::ptr_eq(&a.visible_hands, &b.visible_hands)
+        && a.hands_replaced == b.hands_replaced
+        && a.cursor_pos[0].to_bits() == b.cursor_pos[0].to_bits()
+        && a.cursor_pos[1].to_bits() == b.cursor_pos[1].to_bits()
+        && a.pointer_captured == b.pointer_captured
+        && Arc::ptr_eq(&a.ui, &b.ui)
+        && opt_arc_ptr_eq(&a.open_container_bes, &b.open_container_bes)
+        && Arc::ptr_eq(&a.visual_fx, &b.visual_fx)
+}
+
 pub struct CapturedRingEntityPoses {
-    pub items: Vec<EntityPoseRecord>,
-    pub orbs: Vec<EntityPoseRecord>,
-    pub tnts: Vec<EntityPoseRecord>,
-    pub falling: Vec<EntityPoseRecord>,
-    pub boats: Vec<EntityPoseRecord>,
-    pub carts: Vec<EntityPoseRecord>,
-    pub projectiles: Vec<EntityPoseRecord>,
-    pub tridents: Vec<EntityPoseRecord>,
-    pub rockets: Vec<EntityPoseRecord>,
-    pub crystals: Vec<EntityPoseRecord>,
+    pub dyn_entities: Option<Arc<TickDynEntities>>,
     pub paintings: Arc<Vec<Painting>>,
     pub item_frames: Arc<Vec<ItemFrame>>,
     pub armor_stands: Arc<Vec<ArmorStand>>,
@@ -91,22 +226,37 @@ pub struct CapturedRingEntityPoses {
 }
 
 impl ScrubHistoryRing {
-    pub fn capture_ring_entity_poses(&mut self, game: &Game<'_>) -> CapturedRingEntityPoses {
-        let items = game
-            .dropped
-            .iter()
-            .map(|d| EntityPoseRecord {
-                id: d.id,
-                pos: [d.position.x, d.position.y, d.position.z],
-                vel: [d.velocity.x, d.velocity.y, d.velocity.z],
-                yaw: 0.0,
-                pitch: 0.0,
-                extra_i32: d.ticks as i32,
-                extra_u16: d.stack.count.min(u16::MAX as u32) as u16,
-            })
-            .collect();
+    pub fn capture_ring_entity_poses(&mut self, game: &Game<'_>, now: i64) -> CapturedRingEntityPoses {
+        let now_i32 = now as i32;
+        let items = if game.dropped.is_empty() {
+            if !self.last_items.is_empty() {
+                self.last_items = empty_entity_poses();
+            }
+            empty_entity_poses()
+        } else {
+            let raw: Vec<EntityPoseRecord> = game
+                .dropped
+                .iter()
+                .map(|d| EntityPoseRecord {
+                    id: d.id,
+                    pos: [d.position.x, d.position.y, d.position.z],
+                    vel: [d.velocity.x, d.velocity.y, d.velocity.z],
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    extra_i32: (d.ticks as i32).wrapping_sub(now_i32),
+                    extra_u16: d.stack.count.min(u16::MAX as u32) as u16,
+                })
+                .collect();
+            if entity_poses_eq(&self.last_items, &raw) {
+                Arc::clone(&self.last_items)
+            } else {
+                let arc: Arc<[EntityPoseRecord]> = Arc::from(raw);
+                self.last_items = Arc::clone(&arc);
+                arc
+            }
+        };
 
-        let orbs = game
+        let orbs: Vec<EntityPoseRecord> = game
             .orbs
             .iter()
             .map(|o| EntityPoseRecord {
@@ -115,12 +265,12 @@ impl ScrubHistoryRing {
                 vel: [o.velocity.x, o.velocity.y, o.velocity.z],
                 yaw: 0.0,
                 pitch: 0.0,
-                extra_i32: o.ticks as i32,
+                extra_i32: (o.ticks as i32).wrapping_sub(now_i32),
                 extra_u16: o.value.clamp(0, u16::MAX as i32) as u16,
             })
             .collect();
 
-        let tnts = game
+        let tnts: Vec<EntityPoseRecord> = game
             .tnts
             .iter()
             .map(|t| EntityPoseRecord {
@@ -134,7 +284,7 @@ impl ScrubHistoryRing {
             })
             .collect();
 
-        let falling = game
+        let falling: Vec<EntityPoseRecord> = game
             .falling
             .iter()
             .map(|f| EntityPoseRecord {
@@ -148,35 +298,63 @@ impl ScrubHistoryRing {
             })
             .collect();
 
-        let boats = game
-            .boats
-            .iter()
-            .map(|b| EntityPoseRecord {
-                id: b.id,
-                pos: [b.position.x, b.position.y, b.position.z],
-                vel: [b.velocity.x, b.velocity.y, b.velocity.z],
-                yaw: b.yaw,
-                pitch: 0.0,
-                extra_i32: b.hurt_time,
-                extra_u16: 0,
-            })
-            .collect();
+        let boats = if game.boats.is_empty() {
+            if !self.last_boats.is_empty() {
+                self.last_boats = empty_entity_poses();
+            }
+            empty_entity_poses()
+        } else {
+            let raw: Vec<EntityPoseRecord> = game
+                .boats
+                .iter()
+                .map(|b| EntityPoseRecord {
+                    id: b.id,
+                    pos: [b.position.x, b.position.y, b.position.z],
+                    vel: [b.velocity.x, b.velocity.y, b.velocity.z],
+                    yaw: b.yaw,
+                    pitch: 0.0,
+                    extra_i32: b.hurt_time,
+                    extra_u16: 0,
+                })
+                .collect();
+            if entity_poses_eq(&self.last_boats, &raw) {
+                Arc::clone(&self.last_boats)
+            } else {
+                let arc: Arc<[EntityPoseRecord]> = Arc::from(raw);
+                self.last_boats = Arc::clone(&arc);
+                arc
+            }
+        };
 
-        let carts = game
-            .carts
-            .iter()
-            .map(|c| EntityPoseRecord {
-                id: c.id,
-                pos: [c.position.x, c.position.y, c.position.z],
-                vel: [c.velocity.x, c.velocity.y, c.velocity.z],
-                yaw: c.yaw,
-                pitch: c.pitch,
-                extra_i32: c.hurt_time,
-                extra_u16: 0,
-            })
-            .collect();
+        let carts = if game.carts.is_empty() {
+            if !self.last_carts.is_empty() {
+                self.last_carts = empty_entity_poses();
+            }
+            empty_entity_poses()
+        } else {
+            let raw: Vec<EntityPoseRecord> = game
+                .carts
+                .iter()
+                .map(|c| EntityPoseRecord {
+                    id: c.id,
+                    pos: [c.position.x, c.position.y, c.position.z],
+                    vel: [c.velocity.x, c.velocity.y, c.velocity.z],
+                    yaw: c.yaw,
+                    pitch: c.pitch,
+                    extra_i32: c.hurt_time,
+                    extra_u16: 0,
+                })
+                .collect();
+            if entity_poses_eq(&self.last_carts, &raw) {
+                Arc::clone(&self.last_carts)
+            } else {
+                let arc: Arc<[EntityPoseRecord]> = Arc::from(raw);
+                self.last_carts = Arc::clone(&arc);
+                arc
+            }
+        };
 
-        let projectiles = game
+        let projectiles: Vec<EntityPoseRecord> = game
             .creatures
             .projectiles
             .iter()
@@ -191,7 +369,7 @@ impl ScrubHistoryRing {
             })
             .collect();
 
-        let tridents = game
+        let tridents: Vec<EntityPoseRecord> = game
             .tridents
             .iter()
             .map(|tr| EntityPoseRecord {
@@ -200,12 +378,12 @@ impl ScrubHistoryRing {
                 vel: [tr.velocity.x, tr.velocity.y, tr.velocity.z],
                 yaw: tr.yaw,
                 pitch: tr.pitch,
-                extra_i32: tr.in_ground_time,
+                extra_i32: tr.in_ground_time.wrapping_sub(now_i32),
                 extra_u16: 0,
             })
             .collect();
 
-        let rockets = game
+        let rockets: Vec<EntityPoseRecord> = game
             .rockets
             .iter()
             .map(|r| EntityPoseRecord {
@@ -219,7 +397,7 @@ impl ScrubHistoryRing {
             })
             .collect();
 
-        let crystals = game
+        let crystals: Vec<EntityPoseRecord> = game
             .crystals
             .iter()
             .map(|c| EntityPoseRecord {
@@ -232,6 +410,43 @@ impl ScrubHistoryRing {
                 extra_u16: 0,
             })
             .collect();
+
+        let dyn_entities = if items.is_empty()
+            && orbs.is_empty()
+            && tnts.is_empty()
+            && falling.is_empty()
+            && boats.is_empty()
+            && carts.is_empty()
+            && projectiles.is_empty()
+            && tridents.is_empty()
+            && rockets.is_empty()
+            && crystals.is_empty()
+        {
+            self.last_dyn_entities = None;
+            None
+        } else {
+            let cand = TickDynEntities {
+                items,
+                orbs: orbs.into_boxed_slice(),
+                tnts: tnts.into_boxed_slice(),
+                falling: falling.into_boxed_slice(),
+                boats,
+                carts,
+                projectiles: projectiles.into_boxed_slice(),
+                tridents: tridents.into_boxed_slice(),
+                rockets: rockets.into_boxed_slice(),
+                crystals: crystals.into_boxed_slice(),
+            };
+            if let Some(prev) = &self.last_dyn_entities
+                && tick_dyn_entities_eq(prev, &cand)
+            {
+                Some(Arc::clone(prev))
+            } else {
+                let arc = Arc::new(cand);
+                self.last_dyn_entities = Some(Arc::clone(&arc));
+                Some(arc)
+            }
+        };
 
         let p_stamp = game.paintings.stamp();
         let paintings = if self.last_paintings_stamp == Some(p_stamp) {
@@ -333,8 +548,7 @@ impl ScrubHistoryRing {
         });
 
         CapturedRingEntityPoses {
-            items, orbs, tnts, falling, boats, carts, projectiles, tridents,
-            rockets, crystals, paintings, item_frames, armor_stands, cushions,
+            dyn_entities, paintings, item_frames, armor_stands, cushions,
             others, dragon, breath_clouds, fangs, thrown_potions, hook,
         }
     }

@@ -212,16 +212,16 @@ pub fn apply_mob_visuals_from_continuity(
         return;
     }
 
-    let mut left_map: HashMap<u32, Arc<MobVisualEntry>> = HashMap::new();
+    let mut left_map: HashMap<u32, MobContinuitySample> = HashMap::new();
     if let Some(lf) = &left_frame {
-        for e in &lf.entries {
-            left_map.insert(e.id, Arc::clone(e));
+        for s in &lf.entries {
+            left_map.insert(s.entry.id, s.clone());
         }
     }
-    let mut right_map: HashMap<u32, Arc<MobVisualEntry>> = HashMap::new();
+    let mut right_map: HashMap<u32, MobContinuitySample> = HashMap::new();
     if let Some(rf) = &right_frame {
-        for e in &rf.entries {
-            right_map.insert(e.id, Arc::clone(e));
+        for s in &rf.entries {
+            right_map.insert(s.entry.id, s.clone());
         }
     }
 
@@ -229,24 +229,31 @@ pub fn apply_mob_visuals_from_continuity(
         let l = left_map.get(&mob.id);
         let r = right_map.get(&mob.id);
         match (l, r) {
-            (Some(le), Some(re)) if le.kind_id == mob.kind.id && re.kind_id == mob.kind.id => {
-                let chosen = if eff_alpha > 0.5 { re } else { le };
+            (Some(ls), Some(rs))
+                if (Arc::ptr_eq(&ls.entry.kind, &mob.kind) || ls.entry.kind.id == mob.kind.id)
+                    && (Arc::ptr_eq(&rs.entry.kind, &mob.kind)
+                        || rs.entry.kind.id == mob.kind.id) =>
+            {
+                let chosen = if eff_alpha > 0.5 { rs } else { ls };
+                let ce = &chosen.entry;
                 if align_prev {
-                    mob.yaw = chosen.yaw;
-                    mob.body_yaw = chosen.body_yaw;
-                    mob.head_yaw = chosen.head_yaw;
-                    mob.head_pitch = chosen.head_pitch;
-                    mob.limb_position = chosen.limb_pos;
-                    mob.limb_speed = chosen.limb_speed;
-                    mob.hurt_time = chosen.hurt_time;
-                    mob.death_time = chosen.death_time;
-                    mob.swell = chosen.swell;
+                    mob.yaw = ce.yaw;
+                    mob.body_yaw = ce.body_yaw;
+                    mob.head_yaw = ce.head_yaw;
+                    mob.head_pitch = ce.head_pitch;
+                    mob.limb_position = ce.limb_pos;
+                    mob.limb_speed = ce.limb_speed;
+                    mob.hurt_time = ce.hurt_time;
+                    mob.death_time = ce.death_time;
+                    mob.swell = ce.swell;
                 }
                 apply_mob_entry_common(mob, chosen);
-                mob.velocity = lerp_vec3(le.vel, re.vel, eff_alpha);
-                mob.anim = chosen.anim.clone();
+                mob.velocity = lerp_vec3(ls.entry.vel, rs.entry.vel, eff_alpha);
+                mob.anim = ce.anim.clone();
                 let sub_tick = span_ticks > 0 && eff_alpha > 1e-4 && eff_alpha < 1.0 - 1e-4;
                 if !align_prev && sub_tick {
+                    let le = &ls.entry;
+                    let re = &rs.entry;
                     mob.anim.attack_anim =
                         le.anim.attack_anim + (re.anim.attack_anim - le.anim.attack_anim) * eff_alpha;
                     mob.anim.flap = le.anim.flap + (re.anim.flap - le.anim.flap) * eff_alpha;
@@ -267,21 +274,24 @@ pub fn apply_mob_visuals_from_continuity(
                     align_mob_anim_prev(mob);
                 }
             }
-            (Some(only), None) | (None, Some(only)) if only.kind_id == mob.kind.id => {
+            (Some(only), None) | (None, Some(only))
+                if Arc::ptr_eq(&only.entry.kind, &mob.kind) || only.entry.kind.id == mob.kind.id =>
+            {
+                let oe = &only.entry;
                 if align_prev {
-                    mob.yaw = only.yaw;
-                    mob.body_yaw = only.body_yaw;
-                    mob.head_yaw = only.head_yaw;
-                    mob.head_pitch = only.head_pitch;
-                    mob.limb_position = only.limb_pos;
-                    mob.limb_speed = only.limb_speed;
-                    mob.hurt_time = only.hurt_time;
-                    mob.death_time = only.death_time;
-                    mob.swell = only.swell;
+                    mob.yaw = oe.yaw;
+                    mob.body_yaw = oe.body_yaw;
+                    mob.head_yaw = oe.head_yaw;
+                    mob.head_pitch = oe.head_pitch;
+                    mob.limb_position = oe.limb_pos;
+                    mob.limb_speed = oe.limb_speed;
+                    mob.hurt_time = oe.hurt_time;
+                    mob.death_time = oe.death_time;
+                    mob.swell = oe.swell;
                 }
                 apply_mob_entry_common(mob, only);
-                mob.velocity = only.vel;
-                mob.anim = only.anim.clone();
+                mob.velocity = oe.vel;
+                mob.anim = oe.anim.clone();
                 if align_prev {
                     align_mob_prev_fields(mob);
                 } else {
@@ -590,11 +600,11 @@ pub fn arm_post_commit_mob_continuity(game: &Game<'_>, target_tick: i64, target_
         let frame_entries = find_mob_frame(&ring.mob_frames, target_tick, target_dim);
         ring.post_commit_mobs.clear();
         if let Some(mf) = frame_entries {
-            for e in mf.entries {
+            for s in mf.entries {
                 ring.post_commit_mobs.insert(
-                    e.id,
+                    s.entry.id,
                     PostCommitMobState {
-                        entry: e,
+                        sample: s,
                         ttl_ticks: POST_COMMIT_MOB_TTL_TICKS,
                     },
                 );
@@ -604,7 +614,11 @@ pub fn arm_post_commit_mob_continuity(game: &Game<'_>, target_tick: i64, target_
             ring.post_commit_mobs.insert(
                 m.id,
                 PostCommitMobState {
-                    entry: Arc::new(mob_visual_entry_from_live(m)),
+                    sample: MobContinuitySample {
+                        entry: Arc::new(mob_visual_entry_from_live(m)),
+                        age: m.age,
+                        anim_ticks: m.extra.anim_ticks,
+                    },
                     ttl_ticks: POST_COMMIT_MOB_TTL_TICKS,
                 },
             );
@@ -635,9 +649,10 @@ pub fn on_remote_spawn_entity_post(game: &mut Game<'_>, id: i32) {
     let Some(state) = saved else {
         return;
     };
-    let e = &state.entry;
+    let s = &state.sample;
+    let e = &s.entry;
     if let Some(mob) = game.mobs.iter_mut().find(|m| m.id == e.id)
-        && mob.kind.id == e.kind_id
+        && (Arc::ptr_eq(&mob.kind, &e.kind) || mob.kind.id == e.kind.id)
     {
         mob.velocity = e.vel;
         mob.yaw = e.yaw;
@@ -649,7 +664,7 @@ pub fn on_remote_spawn_entity_post(game: &mut Game<'_>, id: i32) {
         mob.hurt_time = e.hurt_time;
         mob.death_time = e.death_time;
         mob.swell = e.swell;
-        apply_mob_entry_common(mob, e);
+        apply_mob_entry_common(mob, s);
         mob.anim = e.anim.clone();
         align_mob_prev_fields(mob);
     }

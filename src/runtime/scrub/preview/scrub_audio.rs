@@ -11,8 +11,8 @@ use std::{
 };
 
 const MAX_AUDIO_CACHE_ENTRIES: usize = 192;
-const MAX_AUDIO_CACHE_BYTES: usize = 64 * 1024 * 1024;
-const MAX_SINGLE_CLIP_BYTES: usize = 20 * 1024 * 1024;
+const MAX_AUDIO_CACHE_BYTES: usize = 24 * 1024 * 1024;
+const MAX_SINGLE_CLIP_BYTES: usize = 10 * 1024 * 1024;
 const DOWNSAMPLE_THRESHOLD_SECS: f64 = 25.0;
 
 const TAPE_SAMPLE_RATE: u32 = 44_100;
@@ -23,7 +23,7 @@ const FADE_OUT_SAMPLES: usize = 352; // ~8 ms at 44.1 kHz
 const EDGE_RAMP_SAMPLES: usize = 128; // ~2.9 ms at 44.1 kHz
 
 struct AudioPcmCache {
-    map: FxHashMap<String, (Arc<Vec<f32>>, u32)>,
+    map: FxHashMap<String, (Arc<Vec<i16>>, u32)>,
     order: VecDeque<String>,
     in_flight: Vec<String>,
     total_bytes: usize,
@@ -90,7 +90,7 @@ thread_local! {
     static TAPE_MIXER: RefCell<ScrubTapeMixer> = RefCell::new(ScrubTapeMixer::default());
 }
 
-fn decode_ogg_bytes_forward(bytes: Vec<u8>) -> Option<(Vec<f32>, u32)> {
+fn decode_ogg_bytes_forward(bytes: Vec<u8>) -> Option<(Vec<i16>, u32)> {
     use symphonia::core::{
         audio::SampleBuffer, codecs::DecoderOptions, formats::FormatOptions, io::MediaSourceStream,
         meta::MetadataOptions, probe::Hint,
@@ -117,7 +117,7 @@ fn decode_ogg_bytes_forward(bytes: Vec<u8>) -> Option<(Vec<f32>, u32)> {
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .ok()?;
-    let max_raw_samples = (MAX_SINGLE_CLIP_BYTES / 4).saturating_mul(2);
+    let max_raw_samples = (MAX_SINGLE_CLIP_BYTES / 2).saturating_mul(2);
     let mut mono_samples = Vec::new();
     while let Ok(packet) = format.next_packet() {
         if packet.track_id() != id {
@@ -156,11 +156,15 @@ fn decode_ogg_bytes_forward(bytes: Vec<u8>) -> Option<(Vec<f32>, u32)> {
         mono_samples = decimated;
         rate /= 2;
     }
-    let max_samples = MAX_SINGLE_CLIP_BYTES / 4;
+    let max_samples = MAX_SINGLE_CLIP_BYTES / 2;
     if mono_samples.len() > max_samples {
         mono_samples.truncate(max_samples);
     }
-    Some((mono_samples, rate))
+    let pcm_i16: Vec<i16> = mono_samples
+        .into_iter()
+        .map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+        .collect();
+    Some((pcm_i16, rate))
 }
 
 fn audio_worker_tx() -> &'static mpsc::Sender<DecodeAudioJob> {
@@ -174,11 +178,11 @@ fn audio_worker_tx() -> &'static mpsc::Sender<DecodeAudioJob> {
                     if let Ok(mut cache) = audio_cache().lock() {
                         cache.in_flight.retain(|k| k != &job.key);
                         if let Some((samples, rate)) = decoded {
-                            let new_bytes = samples.len().saturating_mul(4);
+                            let new_bytes = samples.len().saturating_mul(2);
                             if let Some((old_samples, _)) = cache.map.remove(&job.key) {
                                 cache.total_bytes = cache
                                     .total_bytes
-                                    .saturating_sub(old_samples.len().saturating_mul(4));
+                                    .saturating_sub(old_samples.len().saturating_mul(2));
                             } else {
                                 cache.order.push_back(job.key.clone());
                             }
@@ -191,7 +195,7 @@ fn audio_worker_tx() -> &'static mpsc::Sender<DecodeAudioJob> {
                                     if let Some((evicted, _)) = cache.map.remove(&oldest) {
                                         cache.total_bytes = cache
                                             .total_bytes
-                                            .saturating_sub(evicted.len().saturating_mul(4));
+                                            .saturating_sub(evicted.len().saturating_mul(2));
                                     }
                                 } else {
                                     break;
@@ -203,6 +207,10 @@ fn audio_worker_tx() -> &'static mpsc::Sender<DecodeAudioJob> {
             });
         tx
     })
+}
+
+pub fn scrub_audio_cache_bytes() -> usize {
+    audio_cache().lock().map(|c| c.total_bytes).unwrap_or(0)
 }
 
 fn prewarm_audio_cache_key(game: &Game<'_>, cache_key: &str, namespace: &str, sound_path: &str) {
@@ -399,7 +407,7 @@ fn soft_clip_sample(x: f32) -> f32 {
 struct ActiveTapeCandidate {
     key: (i64, usize),
     start_tick: f64,
-    samples: Arc<Vec<f32>>,
+    samples: Arc<Vec<i16>>,
     src_rate: u32,
     pitch: f32,
     gain: f32,
@@ -611,7 +619,9 @@ pub fn stream_scrub_audio_frame(
                     if idx_f >= 0.0 && idx_f < max_idx {
                         let i0 = idx_f as usize;
                         let frac = (idx_f - i0 as f64) as f32;
-                        let raw = cand.samples[i0] * (1.0 - frac) + cand.samples[i0 + 1] * frac;
+                        let s0 = f32::from(cand.samples[i0]) * (1.0 / 32767.0);
+                        let s1 = f32::from(cand.samples[i0 + 1]) * (1.0 / 32767.0);
+                        let raw = s0 * (1.0 - frac) + s1 * frac;
                         soft_clip_sample(raw * cand.gain)
                     } else {
                         0.0

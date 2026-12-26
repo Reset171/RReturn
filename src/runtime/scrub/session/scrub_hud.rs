@@ -351,12 +351,13 @@ pub fn draw_scrub_hud(game: &Game<'_>, draw: &mut HudBatch) {
         let target_tick = curr.round() as i64;
         let frame_ctx = with_scrub_ring(|ring| {
             ring.find_frame_clone(target_tick).and_then(|f| {
+                let ui = &f.rare.ui;
                 hud_context_label(
-                    f.ui.screen,
-                    f.ui.container.is_some()
-                        || f.ui.ender_open.is_some()
-                        || f.ui.craft_table.is_some(),
-                    f.ui.station.is_some(),
+                    ui.screen,
+                    ui.container.is_some()
+                        || ui.ender_open.is_some()
+                        || ui.craft_table.is_some(),
+                    ui.station.is_some(),
                 )
             })
         });

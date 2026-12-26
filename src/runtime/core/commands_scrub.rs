@@ -260,12 +260,12 @@ pub fn handle_scrub_subcommand(game: &mut Game<'_>, args: &[&str], requester: Op
             let swing_anim = game.swing.animation;
             let p_count = game.particle_count();
             let (s_count, last_sound_vol, last_sound_pitch) = with_scrub_ring(|r| {
-                let total: usize = r.frames.iter().map(|f| f.sounds.len()).sum();
+                let total: usize = r.frames.iter().map(|f| f.sounds().len()).sum();
                 let last = r
                     .frames
                     .iter()
                     .rev()
-                    .find_map(|f| f.sounds.last())
+                    .find_map(|f| f.sounds().last())
                     .map(|s| (s.volume, s.pitch))
                     .unwrap_or((0.0, 0.0));
                 (total, last.0, last.1)

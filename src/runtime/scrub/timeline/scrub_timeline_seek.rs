@@ -303,19 +303,18 @@ impl ScrubHistoryRing {
             }
             if frame.game_time <= from_tick_inclusive
                 && dim_filter.is_none_or(|d| d == frame.dim)
-                && (!frame.block_deltas.is_empty()
-                    || !frame.section_swaps.is_empty()
-                    || !frame.biome_deltas.is_empty()
-                    || !frame.light_deltas.is_empty())
+                && frame.has_world_deltas()
             {
-                f(
-                    frame.game_time,
-                    frame.dim,
-                    &frame.block_deltas,
-                    &frame.section_swaps,
-                    &frame.biome_deltas,
-                    &frame.light_deltas,
-                );
+                self.with_resolved_world_deltas(&frame.world_deltas, |wd| {
+                    f(
+                        frame.game_time,
+                        frame.dim,
+                        &wd.block_deltas,
+                        &wd.section_swaps,
+                        &wd.biome_deltas,
+                        &wd.light_deltas,
+                    );
+                });
             }
         }
         let disk_max_allowed = from_tick_inclusive.min(ram_first.saturating_sub(1));
@@ -420,19 +419,18 @@ impl ScrubHistoryRing {
             }
             if frame.game_time > from_tick_exclusive
                 && dim_filter.is_none_or(|d| d == frame.dim)
-                && (!frame.block_deltas.is_empty()
-                    || !frame.section_swaps.is_empty()
-                    || !frame.biome_deltas.is_empty()
-                    || !frame.light_deltas.is_empty())
+                && frame.has_world_deltas()
             {
-                f(
-                    frame.game_time,
-                    frame.dim,
-                    &frame.block_deltas,
-                    &frame.section_swaps,
-                    &frame.biome_deltas,
-                    &frame.light_deltas,
-                );
+                self.with_resolved_world_deltas(&frame.world_deltas, |wd| {
+                    f(
+                        frame.game_time,
+                        frame.dim,
+                        &wd.block_deltas,
+                        &wd.section_swaps,
+                        &wd.biome_deltas,
+                        &wd.light_deltas,
+                    );
+                });
             }
         }
     }
@@ -458,10 +456,11 @@ impl ScrubHistoryRing {
                         if frame.game_time > disk_max {
                             break;
                         }
-                        if frame.sounds.is_empty() {
+                        let sounds = frame.sounds();
+                        if sounds.is_empty() {
                             continue;
                         }
-                        for (s_idx, rec) in frame.sounds.iter().enumerate() {
+                        for (s_idx, rec) in sounds.iter().enumerate() {
                             if !rec.identifier.starts_with("minecraft:music.") {
                                 out.push(((frame.game_time, s_idx), rec.clone()));
                             }
@@ -475,10 +474,11 @@ impl ScrubHistoryRing {
             if frame.game_time > max_tick {
                 break;
             }
-            if frame.sounds.is_empty() {
+            let sounds = frame.sounds();
+            if sounds.is_empty() {
                 continue;
             }
-            for (s_idx, rec) in frame.sounds.iter().enumerate() {
+            for (s_idx, rec) in sounds.iter().enumerate() {
                 if !rec.identifier.starts_with("minecraft:music.") {
                     out.push(((frame.game_time, s_idx), rec.clone()));
                 }

@@ -326,14 +326,22 @@ pub fn commit_scrub(game: &mut Game<'_>) {
     LAST_PREMAT_SENT.with(|cell| *cell.borrow_mut() = (i64::MIN, None));
 
     if final_tick < anchor {
-        let (target_ui, target_visual_fx, target_flash): (
+        let (target_ui, target_visual_fx, target_flash, target_vignette): (
             Option<ClientUiSnapshot>,
             Option<ClientVisualFxSnapshot>,
             Option<u32>,
+            Option<f32>,
         ) = with_scrub_ring(|r| {
             r.find_frame_clone(final_tick)
-                .map(|f| (Some((*f.ui).clone()), Some((*f.visual_fx).clone()), Some(f.flash)))
-                .unwrap_or((None, None, None))
+                .map(|f| {
+                    (
+                        Some((*f.rare.ui).clone()),
+                        Some((*f.rare.visual_fx).clone()),
+                        Some(f.rare.flash),
+                        Some(f.vignette_brightness),
+                    )
+                })
+                .unwrap_or((None, None, None, None))
         });
         let t_commit_start = std::time::Instant::now();
         apply_interpolated_poses_to_game(game, final_time);
@@ -461,6 +469,9 @@ pub fn commit_scrub(game: &mut Game<'_>) {
             if let Some(vfx) = target_visual_fx {
                 restore_client_visual_fx_exact(game, &vfx, pol.player_potion_effects);
             }
+            if let Some(vig) = target_vignette {
+                game.screen_fx.vignette_brightness = vig;
+            }
             if let Some(fl) = target_flash {
                 game.flash = fl;
             }
@@ -475,7 +486,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
                         .filter(|f| f.game_time == final_tick)
                     {
                         if let Some(bp) = frame
-                            .break_progress
+                            .break_progress()
                             .iter()
                             .find(|bp| Some(bp.breaker) == player_breaker || bp.breaker == -1)
                         {
@@ -513,6 +524,7 @@ pub fn commit_scrub(game: &mut Game<'_>) {
         scrub_disk_truncate_after(final_tick);
         with_scrub_ring_mut(|r| {
             r.frames.retain(|f| f.game_time <= final_tick);
+            r.prune_sealed_world_deltas();
             r.spilled_until_tick = r.spilled_until_tick.min(final_tick);
             r.sync_disk_segs_if_changed();
             r.unsealed_inline_frames = r

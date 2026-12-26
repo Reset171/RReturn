@@ -68,34 +68,15 @@ fn cli_cow_opt_arc_eq<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
     }
 }
 
-fn cli_boss_overlay_eq(a: &BossOverlay, b: &BossOverlay) -> bool {
-    if a.should_darken() != b.should_darken()
-        || a.should_play_music() != b.should_play_music()
-        || a.should_create_world_fog() != b.should_create_world_fog()
-    {
-        return false;
-    }
-    let now = boss_overlay::now_millis();
-    let ab = a.bars(now);
-    let bb = b.bars(now);
-    if ab.len() != bb.len() {
-        return false;
-    }
-    ab.iter().zip(bb.iter()).all(|(x, y)| {
-        x.progress.to_bits() == y.progress.to_bits()
-            && x.color == y.color
-            && x.overlay == y.overlay
-            && x.name.plain() == y.name.plain()
-    })
-}
-
 pub fn client_frame_to_disk(
     ring: &ScrubHistoryRing,
     game: &Game<'_>,
     f: &TickHistoryFrame,
     prev: Option<&TickHistoryFrame>,
 ) -> (DiskClientTickBlocks, DiskClientFrame) {
-    let blocks = client_blocks_from_frame(f);
+    let fr = &f.rare;
+    let pr = prev.map(|p| &p.rare);
+    let blocks = client_blocks_from_frame(ring, f);
     let mobs = ring
         .resolve_mobs(&f.mobs)
         .iter()
@@ -114,17 +95,20 @@ pub fn client_frame_to_disk(
             age: p.age,
         })
         .collect();
-    let boss_overlay = if prev.is_some_and(|p| cli_boss_overlay_eq(&p.boss_overlay, &f.boss_overlay)) {
+    let boss_overlay = if pr.is_some_and(|p| {
+        Arc::ptr_eq(&p.boss_overlay, &fr.boss_overlay)
+            || cli_boss_overlay_eq(&p.boss_overlay, &fr.boss_overlay)
+    }) {
         None
     } else {
-        Some(boss_overlay_to_disk(&f.boss_overlay))
+        Some(boss_overlay_to_disk(&fr.boss_overlay))
     };
-    let open_container_bes = if prev
-        .is_some_and(|p| cli_cow_opt_arc_eq(p.open_container_bes.as_ref(), f.open_container_bes.as_ref()))
+    let open_container_bes = if pr
+        .is_some_and(|p| cli_cow_opt_arc_eq(p.open_container_bes.as_ref(), fr.open_container_bes.as_ref()))
     {
         None
     } else {
-        Some(f.open_container_bes.as_ref().map(|bes| {
+        Some(fr.open_container_bes.as_ref().map(|bes| {
             bes.iter()
                 .map(|(pos, be)| {
                     let bname = &game.res.facts().get(game.world.block(pos.0, pos.1, pos.2)).name;
@@ -138,19 +122,19 @@ pub fn client_frame_to_disk(
         game_time: f.game_time,
         dim: f.dim.id().to_owned(),
         day_time: f.day_time,
-        weather: weather_to_disk(f.weather),
-        border_nbt: cli_cow_if_changed(prev.map(|p| &p.border), &f.border, |b| pack_tag_bytes(&b.pack())),
+        weather: weather_to_disk(fr.weather),
+        border_nbt: cli_cow_if_changed(pr.map(|p| &p.border), &fr.border, |b| pack_tag_bytes(&b.pack())),
         boss_overlay,
-        sculk_darkness: f.sculk_darkness,
-        flash: f.flash,
-        be_anims: cli_cow_if_changed(prev.map(|p| &p.be_anims), &f.be_anims, be_anims_to_disk),
+        sculk_darkness: fr.sculk_darkness,
+        flash: fr.flash,
+        be_anims: cli_cow_if_changed(pr.map(|p| &p.be_anims), &fr.be_anims, be_anims_to_disk),
         spawner_spins: f
-            .spawner_spins
+            .spawner_spins()
             .iter()
             .map(|s| (s.pos, s.spin, s.o_spin, s.client_delay))
             .collect(),
         moving_pistons: f
-            .moving_pistons
+            .moving_pistons()
             .iter()
             .map(|&(pos, mp)| DiskMovingPistonAnim {
                 pos,
@@ -165,39 +149,39 @@ pub fn client_frame_to_disk(
         player_pos: f.player_pos,
         player_yaw: f.player_yaw,
         player_pitch: f.player_pitch,
-        player_selected: f.player_selected,
+        player_selected: fr.player_selected,
         player_inventory: cli_cow_if_changed(
-            prev.map(|p| &p.player_inventory),
-            &f.player_inventory,
+            pr.map(|p| &p.player_inventory),
+            &fr.player_inventory,
             |inv| DiskOptItemVec(items_to_raw_nbt(inv)),
         ),
-        player_armor: cli_cow_if_changed(prev.map(|p| &p.player_armor), &f.player_armor, |ar| {
+        player_armor: cli_cow_if_changed(pr.map(|p| &p.player_armor), &fr.player_armor, |ar| {
             DiskOptItemVec(items_to_raw_nbt(&ar[..]))
         }),
         player_offhand: cli_cow_if_changed(
-            prev.map(|p| &p.player_offhand),
-            &f.player_offhand,
+            pr.map(|p| &p.player_offhand),
+            &fr.player_offhand,
             |it| DiskOptBytes(pack_opt_item(it)),
         ),
-        player_using: f.player_using,
-        player_use_duration: f.player_use_duration,
-        player_health: f.player_health,
-        player_absorption: f.player_absorption,
-        player_food: f.player_food,
-        player_fire_ticks: f.player_fire_ticks,
-        player_air: f.player_air,
-        player_ticks_frozen: f.player_ticks_frozen,
-        player_sneaking: f.player_sneaking,
-        player_fall_flying: f.player_fall_flying,
-        player_game_mode: f.player_game_mode,
-        player_previous_game_mode: f.player_previous_game_mode,
+        player_using: fr.player_using,
+        player_use_duration: fr.player_use_duration,
+        player_health: fr.player_health,
+        player_absorption: fr.player_absorption,
+        player_food: fr.player_food,
+        player_fire_ticks: fr.player_fire_ticks,
+        player_air: fr.player_air,
+        player_ticks_frozen: fr.player_ticks_frozen,
+        player_sneaking: fr.player_sneaking,
+        player_fall_flying: fr.player_fall_flying,
+        player_game_mode: fr.player_game_mode,
+        player_previous_game_mode: fr.player_previous_game_mode,
         player_xp: (
-            f.player_experience.level,
-            f.player_experience.progress,
-            f.player_experience.total,
-            f.player_experience.score,
+            fr.player_experience.level,
+            fr.player_experience.progress,
+            fr.player_experience.total,
+            fr.player_experience.score,
         ),
-        player_acting_abilities: f.player_acting_abilities.map(|a| {
+        player_acting_abilities: fr.player_acting_abilities.map(|a| {
             (
                 a.invulnerable,
                 a.flying,
@@ -208,19 +192,19 @@ pub fn client_frame_to_disk(
                 a.walking_speed,
             )
         }),
-        player_abilities: f.player_abilities,
+        player_abilities: fr.player_abilities,
         mobs,
-        items: entity_poses_to_disk(&f.items),
-        orbs: entity_poses_to_disk(&f.orbs),
-        tnts: entity_poses_to_disk(&f.tnts),
-        falling: entity_poses_to_disk(&f.falling),
-        boats: entity_poses_to_disk(&f.boats),
-        carts: entity_poses_to_disk(&f.carts),
-        projectiles: entity_poses_to_disk(&f.projectiles),
-        tridents: entity_poses_to_disk(&f.tridents),
-        rockets: entity_poses_to_disk(&f.rockets),
-        crystals: entity_poses_to_disk(&f.crystals),
-        paintings_nbt: cli_cow_if_changed(prev.map(|p| &p.paintings), &f.paintings, |v| {
+        items: entity_poses_rel_to_disk(f.items(), f.game_time),
+        orbs: entity_poses_rel_to_disk(f.orbs(), f.game_time),
+        tnts: entity_poses_to_disk(f.tnts()),
+        falling: entity_poses_to_disk(f.falling()),
+        boats: entity_poses_to_disk(f.boats()),
+        carts: entity_poses_to_disk(f.carts()),
+        projectiles: entity_poses_to_disk(f.projectiles()),
+        tridents: entity_poses_rel_to_disk(f.tridents(), f.game_time),
+        rockets: entity_poses_to_disk(f.rockets()),
+        crystals: entity_poses_to_disk(f.crystals()),
+        paintings_nbt: cli_cow_if_changed(pr.map(|p| &p.paintings), &fr.paintings, |v| {
             v.iter()
                 .map(|p| {
                     let tag = entity_nbt::painting_to_nbt(p, [0; 4], None);
@@ -237,7 +221,7 @@ pub fn client_frame_to_disk(
                 })
                 .collect()
         }),
-        item_frames_nbt: cli_cow_if_changed(prev.map(|p| &p.item_frames), &f.item_frames, |v| {
+        item_frames_nbt: cli_cow_if_changed(pr.map(|p| &p.item_frames), &fr.item_frames, |v| {
             v.iter()
                 .map(|fr| {
                     (
@@ -252,7 +236,7 @@ pub fn client_frame_to_disk(
                 })
                 .collect()
         }),
-        armor_stands_nbt: cli_cow_if_changed(prev.map(|p| &p.armor_stands), &f.armor_stands, |v| {
+        armor_stands_nbt: cli_cow_if_changed(pr.map(|p| &p.armor_stands), &fr.armor_stands, |v| {
             v.iter()
                 .map(|a| {
                     let tag = entity_nbt::armor_stand_to_nbt(a, [0; 4], None);
@@ -266,7 +250,7 @@ pub fn client_frame_to_disk(
                 })
                 .collect()
         }),
-        cushions_nbt: cli_cow_if_changed(prev.map(|p| &p.cushions), &f.cushions, |v| {
+        cushions_nbt: cli_cow_if_changed(pr.map(|p| &p.cushions), &fr.cushions, |v| {
             v.iter()
                 .map(|c| {
                     (
@@ -279,7 +263,7 @@ pub fn client_frame_to_disk(
                 })
                 .collect()
         }),
-        others: cli_cow_if_changed(prev.map(|p| &p.others), &f.others, |v| {
+        others: cli_cow_if_changed(pr.map(|p| &p.others), &fr.others, |v| {
             v.iter()
                 .map(|o| DiskOtherEntityEntry {
                     id: o.id,
@@ -292,10 +276,9 @@ pub fn client_frame_to_disk(
                 .collect()
         }),
         dragon: f
-            .dragon
-            .as_ref()
+            .dragon()
             .map(|d| (d.id, pack_tag_bytes(&d.tag))),
-        breath_clouds: cli_cow_if_changed(prev.map(|p| &p.breath_clouds), &f.breath_clouds, |v| {
+        breath_clouds: cli_cow_if_changed(pr.map(|p| &p.breath_clouds), &fr.breath_clouds, |v| {
             v.iter()
                 .map(|b| DiskBreathEntry {
                     id: b.id,
@@ -311,7 +294,7 @@ pub fn client_frame_to_disk(
                 })
                 .collect()
         }),
-        fangs: cli_cow_if_changed(prev.map(|p| &p.fangs), &f.fangs, |v| {
+        fangs: cli_cow_if_changed(pr.map(|p| &p.fangs), &fr.fangs, |v| {
             v.iter()
                 .map(|fg| DiskFangsEntry {
                     id: fg.id,
@@ -326,29 +309,29 @@ pub fn client_frame_to_disk(
                 })
                 .collect()
         }),
-        thrown_potions: f.thrown_potions.clone(),
+        thrown_potions: f.thrown_potions().to_vec(),
         hook: f
-            .hook
+            .hook()
             .map(|h| (h.id, h.pos, h.vel, h.nibble, h.bobbing)),
         break_progress: f
-            .break_progress
+            .break_progress()
             .iter()
             .map(|b| (b.breaker, b.pos, b.stage))
             .collect(),
         arm_swing: (
-            f.arm_swing.swinging,
-            f.arm_swing.hand,
-            f.arm_swing.animation,
-            f.arm_swing.old_animation,
-            f.arm_swing.ticks,
-            f.arm_swing.duration,
-            f.arm_swing.height_main,
-            f.arm_swing.height_off,
+            fr.arm_swing.swinging,
+            fr.arm_swing.hand,
+            fr.arm_swing.animation,
+            fr.arm_swing.old_animation,
+            fr.arm_swing.ticks,
+            fr.arm_swing.duration,
+            fr.arm_swing.height_main,
+            fr.arm_swing.height_off,
         ),
         particles,
-        elder_guardians: f.elder_guardians.clone(),
+        elder_guardians: f.elder_guardians().to_vec(),
         sounds: f
-            .sounds
+            .sounds()
             .iter()
             .map(|s| DiskSoundRec {
                 identifier: s.identifier.clone(),
@@ -361,37 +344,45 @@ pub fn client_frame_to_disk(
                 looping: s.looping,
             })
             .collect(),
-        fov_modifier: f.fov_modifier,
+        fov_modifier: fr.fov_modifier,
         avatar_walk_dist: f.avatar_walk_dist,
         avatar_bob: f.avatar_bob,
-        player_sprinting: f.player_sprinting,
-        player_hurt_time: f.player_hurt_time,
-        player_hurt_dir: f.player_hurt_dir,
-        carried: cli_cow_if_changed(prev.map(|p| &p.carried), &f.carried, |it| {
+        player_sprinting: fr.player_sprinting,
+        player_hurt_time: fr.player_hurt_time,
+        player_hurt_dir: fr.player_hurt_dir,
+        carried: cli_cow_if_changed(pr.map(|p| &p.carried), &fr.carried, |it| {
             DiskOptBytes(pack_opt_item(it))
         }),
-        inv_drag: f.inv_drag.clone(),
-        craft_grid: cli_cow_if_changed(prev.map(|p| &p.craft_grid), &f.craft_grid, |g| {
+        inv_drag: f.inv_drag().cloned(),
+        craft_grid: cli_cow_if_changed(pr.map(|p| &p.craft_grid), &fr.craft_grid, |g| {
             DiskOptItemVec(items_to_raw_nbt(g))
         }),
-        ender_items: cli_cow_if_changed(prev.map(|p| &p.ender_items), &f.ender_items, |e| {
+        ender_items: cli_cow_if_changed(pr.map(|p| &p.ender_items), &fr.ender_items, |e| {
             DiskOptItemVec(items_to_raw_nbt(e))
         }),
         visible_hands: cli_cow_if_changed(
-            prev.map(|p| &p.visible_hands),
-            &f.visible_hands,
+            pr.map(|p| &p.visible_hands),
+            &fr.visible_hands,
             |vh| {
                 vh.iter()
                     .map(|(i, s)| (*i, pack_opt_item(s)))
                     .collect()
             },
         ),
-        hands_replaced: f.hands_replaced,
-        cursor_pos: f.cursor_pos,
-        pointer_captured: f.pointer_captured,
-        ui: cli_cow_if_changed(prev.map(|p| &p.ui), &f.ui, DiskUiSnapshot::from_live),
+        hands_replaced: fr.hands_replaced,
+        cursor_pos: fr.cursor_pos,
+        pointer_captured: fr.pointer_captured,
+        ui: cli_cow_if_changed(pr.map(|p| &p.ui), &fr.ui, DiskUiSnapshot::from_live),
         open_container_bes,
-        visual_fx: cli_cow_if_changed(prev.map(|p| &p.visual_fx), &f.visual_fx, visual_fx_to_disk),
+        visual_fx: if pr.is_some_and(|p| Arc::ptr_eq(&p.visual_fx, &fr.visual_fx))
+            && prev.is_some_and(|p| p.vignette_brightness.to_bits() == f.vignette_brightness.to_bits())
+        {
+            None
+        } else {
+            let mut dv = visual_fx_to_disk(&fr.visual_fx);
+            dv.vignette_brightness = f.vignette_brightness;
+            Some(dv)
+        },
     };
     (blocks, frame)
 }

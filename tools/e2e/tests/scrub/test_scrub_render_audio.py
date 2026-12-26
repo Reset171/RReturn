@@ -362,7 +362,16 @@ def test_149_scrub_preview_cache_pool_gc_and_item_merge(h):
             'summon minecraft:item 3.5 65.2 0.5 {Item:{id:"minecraft:diamond",count:17},PickupDelay:400}'
         )
         for i in range(4):
-            h.command(f'summon minecraft:zombie {4.5 + i} 65.0 2.5 {{NoAI:1b,Tags:["t149_tmp"]}}')
+            h.command(
+                f'summon minecraft:zombie {4.5 + i} 65.0 2.5 '
+                f'{{NoAI:1b,CustomName:"t149_z{i}",Tags:["t149_tmp"]}}'
+            )
+        # Spawn 3 visually identical zombies to verify cross-mob template deduplication.
+        for i in range(3):
+            h.command(
+                f'summon minecraft:zombie {4.5 + i} 65.0 3.5 '
+                f'{{NoAI:1b,CustomName:"t149_dup",Tags:["t149_tmp"]}}'
+            )
         for i in range(3):
             h.command(f'summon minecraft:oak_boat {4.5 + i} 65.0 -2.5 {{Tags:["t149_tmp"]}}')
         h.command("particle minecraft:flame 3.5 66.0 0.5 1.0 1.0 1.0 0.05 300 force @s")
@@ -370,7 +379,7 @@ def test_149_scrub_preview_cache_pool_gc_and_item_merge(h):
 
         st_p2 = _parse_res(h.rreturn("scrub status"))
         assert int(st_p2["dropped_max_count"]) == 34, f"Expected merged dropped item count=34: {st_p2}"
-        assert int(st_p2["pool_mobs"]) >= pool_mobs_p1 + 4, f"Pool did not track new mobs: p1={pool_mobs_p1}, p2={st_p2}"
+        assert int(st_p2["pool_mobs"]) >= pool_mobs_p1 + 5, f"Pool did not track distinct mob templates: p1={pool_mobs_p1}, p2={st_p2}"
         assert int(st_p2["pool_ents"]) >= pool_ents_p1 + 3, f"Pool did not track new boats: p1={pool_ents_p1}, p2={st_p2}"
 
         # Enter scrub, rewind to exact Phase 1 tick (strictly before merge, zombies, and boats), and pause.

@@ -744,7 +744,8 @@ pub fn intercept_owner_console_command(
         return ControlFlow::Continue(());
     }
     let owner = game.serving.as_ref().map(|s| s.owner);
-    let _async_guard = game.serving().then(ServerAsyncRollbackGuard::enter);
+    let _async_guard =
+        (game.serving() && is_command_rollback(trimmed)).then(ServerAsyncRollbackGuard::enter);
     let epoch_before = get_rollback_epoch();
     let lines = execute_rreturn_command(game, owner, trimmed);
     let epoch_after = get_rollback_epoch();

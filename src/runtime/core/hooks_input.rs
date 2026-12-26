@@ -30,7 +30,7 @@ use super::ui_snapshot::*;
 use std::cell::RefCell;
 use std::ops::ControlFlow;
 
-use super::hooks::{execute_checkpoint_rollback_hotkey, execute_checkpoint_save_hotkey};
+use super::hooks_hotkeys::{execute_checkpoint_rollback_hotkey, execute_checkpoint_save_hotkey};
 
 #[derive(Clone, Copy)]
 pub enum ScreenHotkeyAction {

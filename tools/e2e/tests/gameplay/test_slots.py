@@ -549,6 +549,63 @@ def test_155_fast_cow_hot_rollback_and_rrch_cold_load(h):
     slots_after = [b.get("name") for b in h.rreturn("branch list").get("branches", [])]
     assert "__bench_tmp__" not in slots_after, f"Temporary bench slot leaked: {slots_after}"
 
+    # 4. Verify non-blocking F7/F8 hotkeys (hot delta cursor + cold disk reload)
+    for _ in range(25):
+        st_w = h.rreturn("status --json")
+        if isinstance(st_w, dict) and not st_w.get("streaming_busy", False):
+            break
+        h.wait(2)
+    prev_hk_st = h.rreturn("status --json")
+    prev_hk_head = prev_hk_st.get("head_commit") if isinstance(prev_hk_st, dict) else None
+    prev_hk_se2e = prev_hk_st.get("last_save_e2e_benchmark") if isinstance(prev_hk_st, dict) else None
+    h.command("setblock 1802 65 1801 minecraft:emerald_block")
+    h.wait(2)
+    h.raw_send("key key.keyboard.f7 tap")
+    hk_save = None
+    for _ in range(15):
+        h.wait(1)
+        st_hk = h.rreturn("status --json")
+        if (
+            isinstance(st_hk, dict)
+            and st_hk.get("head_commit") != prev_hk_head
+            and st_hk.get("last_save_e2e_benchmark") != prev_hk_se2e
+            and (st_hk.get("last_save_e2e_benchmark") or {}).get("client_ns", 0) > 0
+        ):
+            hk_save = st_hk.get("last_save_e2e_benchmark")
+            break
+    assert hk_save and hk_save.get("client_ns", 0) > 0, f"Async F7 hotkey save telemetry missing: {hk_save}"
+
+    prev_hk_le2e = h.rreturn("status --json").get("last_load_e2e_benchmark")
+    h.command("setblock 1802 65 1801 minecraft:diamond_block")
+    h.wait(2)
+    assert "diamond_block" in h.block(1802, 65, 1801).get("block", ""), "Failed to place diamond_block before F8"
+
+    h.raw_send("key key.keyboard.f8 tap")
+    hk_bj = None
+    for _ in range(15):
+        h.wait(1)
+        if "emerald_block" in h.block(1802, 65, 1801).get("block", ""):
+            cand = h.rreturn("bench --json")
+            if isinstance(cand, dict) and cand.get("last_load_e2e_benchmark") != prev_hk_le2e:
+                hk_bj = cand
+                break
+    assert "emerald_block" in h.block(1802, 65, 1801).get("block", ""), "Async hot F8 did not restore emerald_block"
+    hk_cli = (hk_bj or {}).get("last_client_rollback_benchmark") or {}
+    hk_le2e = (hk_bj or {}).get("last_load_e2e_benchmark") or {}
+    assert hk_cli.get("used_delta_cursor") is True, f"Expected delta cursor on hot F8: {hk_cli}"
+    assert hk_le2e.get("client_ns", 0) > 0, f"Expected positive client_ns on hot F8: {hk_le2e}"
+
+    h.command("setblock 1802 65 1801 minecraft:gold_block")
+    h.wait(2)
+    h.rreturn("purge_memory")
+    h.wait(2)
+    h.raw_send("key key.keyboard.f8 tap")
+    for _ in range(25):
+        h.wait(1)
+        if "emerald_block" in h.block(1802, 65, 1801).get("block", ""):
+            break
+    assert "emerald_block" in h.block(1802, 65, 1801).get("block", ""), "Async cold F8 did not restore emerald_block"
+
     h.rreturn("branch switch main")
     h.rreturn(f"branch delete {slot}")
     h.command("kill @e[type=!player,distance=..64]")

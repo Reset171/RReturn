@@ -691,8 +691,12 @@ def test_150_villager_trading_ui_scrub_and_rollback(h):
         h.wait(2)
 
         h.raw_send("key key.keyboard.f8 tap")
-        h.wait(5)
         ui_f7 = _ui(h)
+        for _ in range(20):
+            h.wait(1)
+            ui_f7 = _ui(h)
+            if ui_f7.get("station_kind") == "merchant":
+                break
         scr_f7 = h.screen()
         assert ui_f7["screen"] == "inventory", ui_f7
         assert ui_f7.get("station_kind") == "merchant", ui_f7

@@ -71,9 +71,15 @@ def setup_clean_env(h):
     if need_heal:
         h.command("effect give @s minecraft:instant_health 1 10 true")
     if need_heal or was_far or not p0.get("on_ground", False):
-        for _ in range(15):
+        for _ in range(20):
             p = h.state().get("player", {})
-            if p.get("health", 0) >= 19.5 and p.get("on_ground", False):
+            pos = p.get("position", [999.0, 999.0, 999.0])
+            at_platform = (
+                abs(pos[0] - 0.5) < 2.0
+                and abs(pos[1] - 65.0) < 2.0
+                and abs(pos[2] - 0.5) < 2.0
+            )
+            if p.get("health", 0) >= 19.5 and p.get("on_ground", False) and at_platform:
                 break
             if p.get("health", 0) < 19.5:
                 h.command("effect give @s minecraft:instant_health 1 10 true")

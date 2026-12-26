@@ -112,8 +112,12 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.wait(2)
 
         h.raw_send("key key.keyboard.f8 tap")
-        h.wait(5)
         ui_restored = _ui(h)
+        for _ in range(20):
+            h.wait(1)
+            ui_restored = _ui(h)
+            if ui_restored["screen"] == "creative":
+                break
         assert ui_restored["screen"] == "creative", f"Expected return to creative: {ui_restored}"
         assert ui_restored["creative_tab"] == "minecraft:colored_blocks", (
             f"Expected minecraft:colored_blocks tab after rollback: {ui_restored}"
@@ -154,8 +158,12 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.wait(2)
 
         h.raw_send("key key.keyboard.f8 tap")
-        h.wait(5)
         ui_chat_restored = _ui(h)
+        for _ in range(20):
+            h.wait(1)
+            ui_chat_restored = _ui(h)
+            if ui_chat_restored["screen"] == "chat":
+                break
         assert ui_chat_restored["screen"] == "chat", f"Did not restore chat screen: {ui_chat_restored}"
         assert ui_chat_restored["chat_input"] == draft_text, (
             f"Did not restore unsent chat text: {ui_chat_restored}"
@@ -188,8 +196,12 @@ def test_113_checkpoint_inside_creative_chat_and_containers(h):
         h.wait(2)
 
         h.raw_send("key key.keyboard.f8 tap")
-        h.wait(5)
         ui_box_restored = _ui(h)
+        for _ in range(20):
+            h.wait(1)
+            ui_box_restored = _ui(h)
+            if ui_box_restored["screen"] == "inventory" and ui_box_restored["container"] == [0, 65, 2]:
+                break
         assert ui_box_restored["screen"] == "inventory" and ui_box_restored["container"] == [0, 65, 2], (
             f"Chest UI not restored on rollback: {ui_box_restored}"
         )

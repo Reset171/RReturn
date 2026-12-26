@@ -131,6 +131,7 @@ const RUNTIME_FILES: &[&str] = &[
     "api/api_actions.rs",
     "api/api_commands_json.rs",
     "api/api_commands.rs",
+    "core/hooks_hotkeys.rs",
     "core/hooks.rs",
     "core/hooks_input.rs",
 ];

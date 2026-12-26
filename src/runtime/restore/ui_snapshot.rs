@@ -243,6 +243,10 @@ pub fn is_server_async_rollback_in_progress() -> bool {
     SERVER_ASYNC_ROLLBACK_IN_PROGRESS.load(Ordering::Acquire)
 }
 
+pub fn clear_server_async_rollback_in_progress() {
+    SERVER_ASYNC_ROLLBACK_IN_PROGRESS.store(false, Ordering::Release);
+}
+
 fn shared_disk_ui_slots_lock() -> &'static Mutex<HashMap<String, Option<Arc<DiskUiSnapshot>>>> {
     SHARED_DISK_UI_SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
 }

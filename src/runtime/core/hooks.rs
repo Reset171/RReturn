@@ -38,175 +38,14 @@ use super::ui_snapshot::*;
 use std::cell::RefCell;
 use std::ops::ControlFlow;
 
+use super::hooks_hotkeys::{
+    clear_async_hotkey_state, poll_async_hotkey_events,
+    sync_client_after_server_rollback_if_needed,
+};
 use super::hooks_input::flush_pending_screen_hotkey;
 
-pub fn execute_checkpoint_save_hotkey(game: &mut Game<'_>) {
-    let t_e2e = std::time::Instant::now();
-    let pre_cursor = (
-        game.world.chunks.touch_cursor(),
-        game.world.chunks.membership_revision(),
-    );
-    let ui_snap = capture_client_ui_snapshot(game);
-    let ui_disk = DiskUiSnapshot::from_live(&ui_snap);
-    if let Some(server) = &game.integrated {
-        let t_ipc = std::time::Instant::now();
-        let res = server.call(move |srv| {
-            let root = srv.world_root.clone();
-            if !has_cheat_permission(srv, None) {
-                return (None, None, root, tr("command.rreturn.no_permission"));
-            }
-            let _save_guard = ApiSaveReasonGuard::push(rr_api::SaveReason::Hotkey);
-            if let Some(cid) = create_commit_on_server_opts(
-                srv,
-                None,
-                None,
-                rr_vcs::CommitKind::Hotkey,
-                "",
-                true,
-                Some(ui_disk),
-            ) {
-                let head = with_state(|st| st.head_state.clone());
-                (Some(cid), Some(head), root, tr("command.rreturn.set.success"))
-            } else {
-                (None, None, root, tr("command.rreturn.set.failed"))
-            }
-        });
-        let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        if let Some((created_cid, synced_head, root, text)) = res {
-            set_active_ui_world_root(&root);
-            if let Some(cid) = created_cid {
-                if let Some(head) = synced_head {
-                    with_state_mut(|st| st.sync_head(head, Some(cid.clone())));
-                }
-                record_client_commit_cursor(&cid, game.dim, pre_cursor);
-                let t_ui = std::time::Instant::now();
-                cache_client_ui_slot(&cid, Arc::new(ui_snap));
-                let ui_ns = t_ui.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                with_state_mut(|st| {
-                    let server_ns = st
-                        .last_save_benchmark
-                        .as_ref()
-                        .map(|b| b.total_ns)
-                        .unwrap_or(0);
-                    if let Some(ref mut sb) = st.last_save_benchmark {
-                        sb.client_ui_ns = ui_ns;
-                    }
-                    st.last_save_e2e_benchmark = Some(EndToEndBenchmark {
-                        total_ns,
-                        ipc_call_ns,
-                        server_ns,
-                        client_ns: ui_ns,
-                        total_ms: total_ns as f64 / 1_000_000.0,
-                    });
-                });
-                server.post(|srv| dispatch_pending_disk_persists(srv));
-            }
-            mod_chat(game, &text);
-        }
-    } else if !has_cheat_permission(game, None) {
-        mod_chat(game, &tr("command.rreturn.no_permission"));
-    } else {
-        with_state_mut(|st| st.pending_save_request = true);
-    }
-}
-
-pub fn execute_checkpoint_rollback_hotkey(game: &mut Game<'_>) {
-    let t_e2e = std::time::Instant::now();
-    if let Some(server) = &game.integrated {
-        let expected_cid = with_state(|st| st.head_commit.clone());
-        let preloaded_ui = expected_cid.as_deref().and_then(get_cached_client_ui_slot);
-        let local_policy = resolve_local_client_policy(game, false);
-        let t_ipc = std::time::Instant::now();
-        let res = server.call(move |srv| {
-            let root = srv.world_root.clone();
-            if !has_level_4_permission(srv, None) {
-                return (
-                    false,
-                    root,
-                    tr("command.rreturn.no_permission"),
-                    None,
-                    String::new(),
-                    None,
-                );
-            }
-            let _rb_guard =
-                ApiRollbackCtxGuard::push(rr_api::RollbackReason::HotkeyLoad, None);
-            if rollback_checkpoint_on_server(srv) {
-                let actual_head = with_state(|st| st.head_state.clone());
-                let actual_cid = with_state(|st| st.head_commit.clone()).unwrap_or_default();
-                let matched_ui =
-                    preloaded_ui.filter(|_| Some(actual_cid.as_str()) == expected_cid.as_deref());
-                let preopened =
-                    preopen_client_ui_on_server(srv, &actual_cid, matched_ui, &local_policy);
-                (
-                    true,
-                    root,
-                    tr_args(
-                        "command.rreturn.load.success",
-                        &[&srv.world.game_time.to_string()],
-                    ),
-                    Some(actual_head),
-                    actual_cid,
-                    Some(preopened),
-                )
-            } else {
-                (
-                    false,
-                    root,
-                    tr("command.rreturn.load.failed"),
-                    None,
-                    String::new(),
-                    None,
-                )
-            }
-        });
-        let ipc_call_ns = t_ipc.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        if let Some((did_rollback, root, text, actual_head, actual_cid, preopened)) = res {
-            set_active_ui_world_root(&root);
-            if did_rollback {
-                if let Some(head) = actual_head {
-                    with_state_mut(|st| {
-                        st.sync_head(head, (!actual_cid.is_empty()).then(|| actual_cid.clone()))
-                    });
-                }
-                let t_cli = std::time::Instant::now();
-                close_client_container_local(game);
-                game.screen = super::super::Screen::Playing;
-                let hint = current_client_policy_hint(game, false);
-                apply_client_rollback_with_ui_preopened(
-                    game,
-                    &actual_cid,
-                    !hint.skip_client_ui,
-                    !hint.silent_chat,
-                    preopened,
-                );
-                let client_ns = t_cli.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                let total_ns = t_e2e.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                with_state_mut(|st| {
-                    let server_ns = st.last_benchmark.as_ref().map(|b| b.total_ns).unwrap_or(0);
-                    st.last_load_e2e_benchmark = Some(EndToEndBenchmark {
-                        total_ns,
-                        ipc_call_ns,
-                        server_ns,
-                        client_ns,
-                        total_ms: total_ns as f64 / 1_000_000.0,
-                    });
-                });
-            }
-            mod_chat(game, &text);
-        }
-    } else if !has_level_4_permission(game, None) {
-        mod_chat(game, &tr("command.rreturn.no_permission"));
-    } else {
-        close_client_container_local(game);
-        game.screen = super::super::Screen::Playing;
-        with_state_mut(|st| st.pending_load_request = true);
-    }
-}
-
-
 pub fn handle_server_started(game: &mut Game<'_>) {
+    clear_async_hotkey_state();
     reset_det_rng_for_world(game.level.seed);
     close_global_settings_modal();
     set_active_ui_world_root(&game.world_root);
@@ -299,6 +138,7 @@ pub fn handle_lifecycle(game: &mut Game<'_>, phase: WorldPhase) {
                     flush_and_wait_disk_persists(game);
                 }
             }
+            clear_async_hotkey_state();
             flush_background_disk_worker_only();
             clear_pending_disk_persists();
             scrub_disk_close_world();
@@ -328,6 +168,7 @@ pub fn handle_lifecycle(game: &mut Game<'_>, phase: WorldPhase) {
 }
 
 pub fn handle_tick(game: &mut Game<'_>) {
+    poll_async_hotkey_events(game);
     api_process_pending_client_actions(game);
     if let Some((sync_slot, hint)) = take_pending_client_rollback_sync() {
         close_client_container_local(game);
@@ -508,46 +349,8 @@ pub fn handle_tick(game: &mut Game<'_>) {
         }
     }
 
+    poll_async_hotkey_events(game);
     sync_client_after_server_rollback_if_needed(game);
-}
-
-thread_local! {
-    static IN_CLIENT_ROLLBACK_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub fn sync_client_after_server_rollback_if_needed(game: &mut Game<'_>) {
-    if game.remote.is_none()
-        || IN_CLIENT_ROLLBACK_SYNC.with(|c| c.get())
-        || is_server_async_rollback_in_progress()
-    {
-        return;
-    }
-    if !client_epoch_needs_sync() || get_rollback_epoch() == 0 {
-        return;
-    }
-    clear_client_async_sync_pending();
-    IN_CLIENT_ROLLBACK_SYNC.with(|c| c.set(true));
-    let epoch = get_rollback_epoch();
-    let cid = with_state(|st| st.head_commit.clone().unwrap_or_else(|| st.current_slot.clone()));
-    let preopened = take_pending_preopened_ui(epoch, &cid);
-    if game.screen == super::super::Screen::Dead {
-        game.screen = super::super::Screen::Playing;
-        game.ui.death_time = 0;
-        game.ui.died_at = None;
-        game.ui.death_confirm = None;
-    }
-    apply_client_rollback_with_ui_preopened(game, &cid, true, true, preopened);
-    IN_CLIENT_ROLLBACK_SYNC.with(|c| c.set(false));
-}
-
-pub fn handle_poll_remote_pre(game: &mut Game<'_>) -> bool {
-    if is_scrubbing() {
-        return true;
-    }
-    if has_client_async_sync_pending() && !IN_CLIENT_ROLLBACK_SYNC.with(|c| c.get()) {
-        sync_client_after_server_rollback_if_needed(game);
-    }
-    false
 }
 
 pub fn handle_server_tick_start(game: &mut Game<'_>) {

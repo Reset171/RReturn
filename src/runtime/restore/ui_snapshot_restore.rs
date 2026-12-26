@@ -88,10 +88,11 @@ pub fn publish_async_server_rollback_for_owner(
     store_pending_preopened_ui(epoch, slot, pre);
     let nonce = next_remote_fence_nonce();
     set_pending_owner_rollback_fence(nonce);
-    set_client_async_sync_pending(epoch);
     if !send_owner_remote_fence(srv, nonce) {
         set_pending_owner_rollback_fence(0);
     }
+    set_client_async_sync_pending(epoch);
+    clear_server_async_rollback_in_progress();
 }
 
 pub fn restore_client_ui_on_rollback(

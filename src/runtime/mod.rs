@@ -252,6 +252,8 @@ pub mod api_actions;
 pub mod api_commands_json;
 #[path = "api/api_commands.rs"]
 pub mod api_commands;
+#[path = "core/hooks_hotkeys.rs"]
+pub mod hooks_hotkeys;
 #[path = "core/hooks.rs"]
 pub mod hooks;
 #[path = "core/hooks_input.rs"]
@@ -376,5 +378,6 @@ pub use api_bridge::*;
 pub use api_actions::*;
 pub use api_commands_json::*;
 pub use api_commands::*;
+pub use hooks_hotkeys::*;
 pub use hooks::*;
 pub use hooks_input::*;

@@ -259,3 +259,40 @@ fn list_all_commits_orders_newest_classifies_autosave_and_renames_message() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn restore_world_files_racy_same_len_edit_is_never_skipped() {
+    let root = temp_repo("racy_stat_guard");
+    fs::write(root.join("level.dat"), b"level_aaaa").unwrap();
+    let mut cache = HashMap::new();
+    let mut blobs = BTreeMap::new();
+    blobs.insert(
+        "level.dat".to_owned(),
+        ingest_file_to_store(&root, &root.join("level.dat"), "level.dat", &mut cache).unwrap(),
+    );
+    let (rec, _) = prepare_new_commit_target(
+        &root,
+        None,
+        CommitKind::Manual,
+        "racy".to_owned(),
+        10,
+        10,
+        1,
+        1,
+        "minecraft:overworld",
+        blobs,
+    )
+    .unwrap();
+
+    // Immediately overwrite with exact same byte length inside the 2s racy window.
+    fs::write(root.join("level.dat"), b"level_bbbb").unwrap();
+    let (changed, _) = restore_commit_world_files(&root, &rec, false).unwrap();
+    assert_eq!(changed, 1);
+    assert_eq!(fs::read(root.join("level.dat")).unwrap(), b"level_aaaa");
+
+    // Second restore with no mutations must skip cleanly.
+    let (changed2, _) = restore_commit_world_files(&root, &rec, false).unwrap();
+    assert_eq!(changed2, 0);
+
+    let _ = fs::remove_dir_all(&root);
+}

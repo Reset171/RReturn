@@ -749,15 +749,28 @@ pub fn apply_timeline_snapshot_on_server_opts(
                 need_disk_restore,
                 need_streaming_rebuild,
             );
-            if need_streaming_rebuild {
-                sync_streaming_lit_from_world(game);
+            let touched_chunks = if need_streaming_rebuild {
+                sync_streaming_lit_from_world(game)
             } else {
                 if !diff.removed_chunks.is_empty() {
                     let gone: FxHashSet<(i32, i32)> =
                         diff.removed_chunks.iter().copied().collect();
                     game.streaming.forget_columns(&mut game.world, &gone);
                 }
-                sync_streaming_lit_for_chunks(game, &diff.changed_chunks);
+                sync_streaming_lit_for_chunks(game, &diff.changed_chunks)
+            };
+            if touched_chunks {
+                let cur = game.world.chunks.touch_cursor();
+                RESTORE_COW_CACHE.with(|c| {
+                    if let Some(e) = c.borrow_mut().get_mut(&dim) {
+                        e.chunk_cursor = Some(cur);
+                    }
+                });
+                CAPTURE_COW_CACHE.with(|c| {
+                    if let Some(e) = c.borrow_mut().get_mut(&dim) {
+                        e.chunk_cursor = Some(cur);
+                    }
+                });
             }
             acc_blocks_ms += diff.blocks_ms;
             acc_containers_ms += diff.containers_ms;
@@ -796,14 +809,27 @@ pub fn apply_timeline_snapshot_on_server_opts(
         acc_blocks_ms += diff.blocks_ms;
         acc_containers_ms += diff.containers_ms;
         acc_entities_ms += diff.entities_ms;
-        if need_streaming_rebuild {
-            sync_streaming_lit_from_world(game);
+        let touched_chunks = if need_streaming_rebuild {
+            sync_streaming_lit_from_world(game)
         } else {
             if !diff.removed_chunks.is_empty() {
                 let gone: FxHashSet<(i32, i32)> = diff.removed_chunks.iter().copied().collect();
                 game.streaming.forget_columns(&mut game.world, &gone);
             }
-            sync_streaming_lit_for_chunks(game, &diff.changed_chunks);
+            sync_streaming_lit_for_chunks(game, &diff.changed_chunks)
+        };
+        if touched_chunks {
+            let cur = game.world.chunks.touch_cursor();
+            RESTORE_COW_CACHE.with(|c| {
+                if let Some(e) = c.borrow_mut().get_mut(&target_dim) {
+                    e.chunk_cursor = Some(cur);
+                }
+            });
+            CAPTURE_COW_CACHE.with(|c| {
+                if let Some(e) = c.borrow_mut().get_mut(&target_dim) {
+                    e.chunk_cursor = Some(cur);
+                }
+            });
         }
         active_diff = Some(diff);
     } else {
@@ -907,9 +933,11 @@ pub fn apply_timeline_snapshot_on_server_opts(
             commit_id,
             ref_label,
         } => {
-            if need_force_disk || !snap.levels.contains_key(&target_dim) {
+            if need_disk_restore || need_force_disk || !snap.levels.contains_key(&target_dim) {
                 let mut updated = (*snap).clone();
                 updated.disk_restored = true;
+                updated.disk_unload_epoch = current_chunk_unload_epoch();
+                updated.disk_mutation_epoch = current_world_disk_mutation_epoch();
                 if !updated.levels.contains_key(&target_dim) {
                     updated
                         .levels

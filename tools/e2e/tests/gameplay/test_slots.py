@@ -537,6 +537,31 @@ def test_155_fast_cow_hot_rollback_and_rrch_cold_load(h):
         f"Expected cold disk restore flags after purge_memory: {cold_bj}"
     )
 
+    # 2b. Repeat rollback to the SAME commit must NOT stay stuck in [COLD DISK] or rescan all chunks
+    for _ in range(25):
+        st_w2 = h.rreturn("status --json")
+        if isinstance(st_w2, dict) and not st_w2.get("streaming_busy", False):
+            break
+        h.wait(2)
+    h.command("setblock 1802 65 1801 minecraft:gold_block")
+    h.wait(2)
+    h.rreturn(f"load {slot}")
+    h.wait(4)
+    repeat_all = h.rreturn("bench --json") or {}
+    repeat_bj = repeat_all.get("last_benchmark") or {}
+    assert repeat_bj.get("is_hot_ram") is True and repeat_bj.get("disk_restored") is False, (
+        f"Repeated rollback stayed stuck in COLD DISK instead of HOT RAM: {repeat_bj}"
+    )
+    assert repeat_bj.get("disk_files_ns", 999) == 0, (
+        f"Repeated rollback re-hashed/restored disk files unnecessarily: {repeat_bj}"
+    )
+    assert repeat_bj.get("chunks_changed", 99999) < max(64, repeat_bj.get("chunks_total", 100) // 2), (
+        f"Repeated rollback rescanned all chunks (broken Arc::ptr_eq / cursor): {repeat_bj}"
+    )
+    assert "redstone_block" in h.block(1802, 65, 1801).get("block", ""), (
+        "Repeated hot rollback after cold load did not restore redstone_block"
+    )
+
     # 3. Verify in-engine /rreturn bench run 10 works and cleans up __bench_tmp__
     before_block = h.block(1800, 64, 1800).get("block", "")
     micro = h.rreturn("bench run 10")

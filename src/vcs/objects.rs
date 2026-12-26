@@ -5,11 +5,104 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::UNIX_EPOCH,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock,
+    },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 static TMP_NONCE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStatStamp {
+    len: u64,
+    mtime_nanos: i128,
+    ctime_nanos: i128,
+    ino: u64,
+}
+
+const RACY_STAT_GUARD_NANOS: i128 = 2_000_000_000;
+const MAX_LIVE_FILE_SHA_CACHE: usize = 4096;
+
+static LIVE_FILE_SHA_CACHE: OnceLock<Mutex<HashMap<PathBuf, (FileStatStamp, String)>>> =
+    OnceLock::new();
+
+fn live_file_sha_cache() -> &'static Mutex<HashMap<PathBuf, (FileStatStamp, String)>> {
+    LIVE_FILE_SHA_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn read_file_stat_stamp(meta: &fs::Metadata) -> FileStatStamp {
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i128)
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let (ctime_nanos, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        let c = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
+        (c, meta.ino())
+    };
+    #[cfg(not(unix))]
+    let (ctime_nanos, ino) = (mtime_nanos, 0u64);
+    FileStatStamp {
+        len: meta.len(),
+        mtime_nanos,
+        ctime_nanos,
+        ino,
+    }
+}
+
+fn record_live_file_sha(path: &Path, sha: &str) {
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    let stamp = read_file_stat_stamp(&meta);
+    if let Ok(mut map) = live_file_sha_cache().lock() {
+        if map.len() >= MAX_LIVE_FILE_SHA_CACHE && !map.contains_key(path) {
+            map.clear();
+        }
+        map.insert(path.to_path_buf(), (stamp, sha.to_owned()));
+    }
+}
+
+fn file_matches_sha_stat_cached(path: &Path, expected_len: u64, expected_sha: &str) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() != expected_len {
+        return false;
+    }
+    let stamp = read_file_stat_stamp(&meta);
+    let now_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i128)
+        .unwrap_or(0);
+    let racy = now_nanos <= 0
+        || (now_nanos - stamp.mtime_nanos).abs() < RACY_STAT_GUARD_NANOS
+        || (now_nanos - stamp.ctime_nanos).abs() < RACY_STAT_GUARD_NANOS;
+    if !racy
+        && let Ok(map) = live_file_sha_cache().lock()
+        && let Some((c_stamp, c_sha)) = map.get(path)
+        && *c_stamp == stamp
+    {
+        return c_sha == expected_sha;
+    }
+    match sha256_file(path) {
+        Ok(live_sha) => {
+            if let Ok(mut map) = live_file_sha_cache().lock() {
+                if map.len() >= MAX_LIVE_FILE_SHA_CACHE && !map.contains_key(path) {
+                    map.clear();
+                }
+                map.insert(path.to_path_buf(), (stamp, live_sha.clone()));
+            }
+            live_sha == expected_sha
+        }
+        Err(_) => false,
+    }
+}
 
 const SHA256_INIT: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -286,6 +379,7 @@ pub fn ingest_file_to_store(
         }
     }
     stat_cache.insert(rel_key.to_owned(), (len, mtime, sha.clone()));
+    record_live_file_sha(src_path, &sha);
     Ok(sha)
 }
 
@@ -433,9 +527,8 @@ pub fn restore_commit_world_files(
         }
         let dst = world_root.join(rel);
         let skip = if !force && dst.is_file() {
-            if let (Ok(m_obj), Ok(m_dst)) = (obj.metadata(), dst.metadata()) {
-                m_obj.len() == m_dst.len()
-                    && sha256_file(&dst).is_ok_and(|live_sha| live_sha == *sha)
+            if let Ok(m_obj) = obj.metadata() {
+                file_matches_sha_stat_cached(&dst, m_obj.len(), sha)
             } else {
                 false
             }
@@ -463,6 +556,7 @@ pub fn restore_commit_world_files(
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
+        record_live_file_sha(&dst, sha);
         changed += 1;
         if dst.extension().and_then(|e| e.to_str()) == Some("mca") {
             mca_changed = true;

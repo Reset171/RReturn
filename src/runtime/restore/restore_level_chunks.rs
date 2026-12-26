@@ -88,6 +88,7 @@ pub fn restore_level_chunks_and_biomes(
     };
 
     let mut changed_chunks: Vec<(i32, i32)> = Vec::new();
+    let mut biome_changed_chunks: Vec<(i32, i32)> = Vec::new();
     let mut removed_chunks: Vec<(i32, i32)> = Vec::new();
     let mut blocks_changed_count = 0usize;
     let mut sections_changed_count = 0usize;
@@ -122,18 +123,31 @@ pub fn restore_level_chunks_and_biomes(
                 match (game.world.chunks.get(&key).cloned(), snap.chunks.get(&key)) {
                     (Some(live_chunk), Some(target_chunk)) => {
                         if !Arc::ptr_eq(&live_chunk, target_chunk) {
+                            let mut biome_diff = false;
                             for (s_idx, target_sec) in target_chunk.sections.iter().enumerate() {
-                                if let Some(live_sec) = live_chunk.sections.get(s_idx)
-                                    && !Arc::ptr_eq(live_sec, target_sec)
-                                    && (live_sec.blocks != target_sec.blocks
-                                        || live_sec.biomes != target_sec.biomes
-                                        || !live_sec.light.same_as(&target_sec.light))
-                                {
+                                if let Some(live_sec) = live_chunk.sections.get(s_idx) {
+                                    if !Arc::ptr_eq(live_sec, target_sec) {
+                                        let b_diff = live_sec.biomes != target_sec.biomes;
+                                        if b_diff {
+                                            biome_diff = true;
+                                        }
+                                        if b_diff
+                                            || live_sec.blocks != target_sec.blocks
+                                            || !live_sec.light.same_as(&target_sec.light)
+                                        {
+                                            sections_changed_count += 1;
+                                        }
+                                    }
+                                } else {
                                     sections_changed_count += 1;
+                                    biome_diff = true;
                                 }
                             }
                             game.world.chunks.insert(key, Arc::clone(target_chunk));
                             changed_chunks.push(key);
+                            if biome_diff {
+                                biome_changed_chunks.push(key);
+                            }
                         }
                     }
                     (Some(_), None) => {
@@ -144,6 +158,7 @@ pub fn restore_level_chunks_and_biomes(
                         sections_changed_count += target_chunk.sections.len();
                         game.world.chunks.insert(key, Arc::clone(target_chunk));
                         changed_chunks.push(key);
+                        biome_changed_chunks.push(key);
                     }
                     (None, None) => {}
                 }
@@ -165,30 +180,43 @@ pub fn restore_level_chunks_and_biomes(
                 game.world.chunks.remove(&k);
                 removed_chunks.push(k);
             }
-            let mut to_insert: Vec<((i32, i32), Arc<Chunk>)> = Vec::new();
+            let mut to_insert: Vec<((i32, i32), Arc<Chunk>, bool)> = Vec::new();
             for (&k, target_chunk) in snap.chunks.iter() {
                 if let Some(live_chunk) = game.world.chunks.get(&k) {
                     if !Arc::ptr_eq(live_chunk, target_chunk) {
+                        let mut biome_diff = false;
                         for (s_idx, target_sec) in target_chunk.sections.iter().enumerate() {
-                            if let Some(live_sec) = live_chunk.sections.get(s_idx)
-                                && !Arc::ptr_eq(live_sec, target_sec)
-                                && (live_sec.blocks != target_sec.blocks
-                                    || live_sec.biomes != target_sec.biomes
-                                    || !live_sec.light.same_as(&target_sec.light))
-                            {
+                            if let Some(live_sec) = live_chunk.sections.get(s_idx) {
+                                if !Arc::ptr_eq(live_sec, target_sec) {
+                                    let b_diff = live_sec.biomes != target_sec.biomes;
+                                    if b_diff {
+                                        biome_diff = true;
+                                    }
+                                    if b_diff
+                                        || live_sec.blocks != target_sec.blocks
+                                        || !live_sec.light.same_as(&target_sec.light)
+                                    {
+                                        sections_changed_count += 1;
+                                    }
+                                }
+                            } else {
                                 sections_changed_count += 1;
+                                biome_diff = true;
                             }
                         }
-                        to_insert.push((k, Arc::clone(target_chunk)));
+                        to_insert.push((k, Arc::clone(target_chunk), biome_diff));
                     }
                 } else {
                     sections_changed_count += target_chunk.sections.len();
-                    to_insert.push((k, Arc::clone(target_chunk)));
+                    to_insert.push((k, Arc::clone(target_chunk), true));
                 }
             }
-            for (k, arc) in to_insert {
+            for (k, arc, biome_diff) in to_insert {
                 game.world.chunks.insert(k, arc);
                 changed_chunks.push(k);
+                if biome_diff {
+                    biome_changed_chunks.push(k);
+                }
             }
             if !game.world.chunks.keys().eq(snap.chunks.keys()) {
                 let ordered: Vec<((i32, i32), Arc<Chunk>)> = snap
@@ -221,11 +249,10 @@ pub fn restore_level_chunks_and_biomes(
                 }
             }
             game.world.inhabited = (*snap.inhabited).clone();
-            if game.lan.as_mut().is_some() {
-                let biome_chunks = changed_chunks.clone();
-                if let Some(host) = game.lan.as_mut() {
-                    host.hub.resend_biomes(&game.world, &biome_chunks);
-                }
+            if !biome_changed_chunks.is_empty()
+                && let Some(host) = game.lan.as_mut()
+            {
+                host.hub.resend_biomes(&game.world, &biome_changed_chunks);
             }
         } else if game.world.inhabited != *snap.inhabited {
             game.world.inhabited = (*snap.inhabited).clone();

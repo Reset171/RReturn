@@ -59,53 +59,82 @@ pub fn resolve_rollback_target_dim(
 }
 
 
-pub fn sync_streaming_lit_for_chunks(game: &mut Game<'_>, keys: &[(i32, i32)]) {
-    if keys.is_empty() {
-        return;
+fn sync_streaming_lit_keys(
+    game: &mut Game<'_>,
+    lit_adopt: Vec<Arc<horizon_client::chunk::Chunk>>,
+    fallback_insert: Vec<((i32, i32), Arc<horizon_client::chunk::Chunk>)>,
+    release_first: bool,
+) -> bool {
+    if release_first && !lit_adopt.is_empty() {
+        let keys: Vec<(i32, i32)> = lit_adopt.iter().map(|c| (c.x, c.z)).collect();
+        let _ = game.streaming.release_columns(keys);
+    }
+    if !lit_adopt.is_empty() {
+        game.streaming.adopt_columns(lit_adopt.iter());
+    }
+    if fallback_insert.is_empty() {
+        return false;
     }
     let prev_generated = game.streaming.generated_total;
-    let mut touched = false;
-    for &pos in keys {
-        if let Some(chunk) = game.world.chunks.get(&pos)
-            && (!game.streaming.is_lit(pos.0, pos.1) || chunk.lit || chunk.light_loaded)
-        {
-            let chunk_clone = (**chunk).clone();
-            game.streaming.insert_remote(&mut game.world, chunk_clone);
-            touched = true;
-        }
-    }
-    if touched {
-        game.streaming.generated_total = prev_generated;
-        if !game.streaming.mesh {
-            game.world.dirty_sections.clear();
-        }
-    }
-}
-
-pub fn sync_streaming_lit_from_world(game: &mut Game<'_>) {
-    let missing_lit: Vec<(i32, i32)> = game
-        .world
-        .chunks
-        .iter()
-        .filter(|(pos, chunk)| {
-            !game.streaming.is_lit(pos.0, pos.1) && (chunk.lit || chunk.light_loaded)
-        })
-        .map(|(pos, _)| *pos)
-        .collect();
-    if missing_lit.is_empty() {
-        return;
-    }
-    let prev_generated = game.streaming.generated_total;
-    for pos in missing_lit {
-        if let Some(chunk) = game.world.chunks.get(&pos) {
-            let chunk_clone = (**chunk).clone();
-            game.streaming.insert_remote(&mut game.world, chunk_clone);
-        }
+    for (pos, orig_arc) in fallback_insert {
+        let chunk_clone = (*orig_arc).clone();
+        game.streaming.insert_remote(&mut game.world, chunk_clone);
+        // Preserve original Arc<Chunk> so Arc::ptr_eq stays valid for CoW rollbacks.
+        game.world.chunks.insert(pos, orig_arc);
     }
     game.streaming.generated_total = prev_generated;
     if !game.streaming.mesh {
         game.world.dirty_sections.clear();
     }
+    true
+}
+
+pub fn sync_streaming_lit_for_chunks(game: &mut Game<'_>, keys: &[(i32, i32)]) -> bool {
+    if keys.is_empty() {
+        return false;
+    }
+    let is_client_mesh = game.streaming.mesh;
+    let client_busy = is_client_mesh && game.streaming.busy();
+    let mut lit_adopt: Vec<Arc<horizon_client::chunk::Chunk>> = Vec::new();
+    let mut fallback_insert: Vec<((i32, i32), Arc<horizon_client::chunk::Chunk>)> = Vec::new();
+    for &pos in keys {
+        let Some(chunk) = game.world.chunks.get(&pos) else {
+            continue;
+        };
+        let is_lit_now = game.streaming.is_lit(pos.0, pos.1);
+        if !is_client_mesh {
+            if chunk.lit {
+                lit_adopt.push(Arc::clone(chunk));
+            } else if !is_lit_now && chunk.light_loaded {
+                fallback_insert.push((pos, Arc::clone(chunk)));
+            }
+        } else if !is_lit_now {
+            if chunk.lit {
+                lit_adopt.push(Arc::clone(chunk));
+            } else if chunk.light_loaded {
+                fallback_insert.push((pos, Arc::clone(chunk)));
+            }
+        } else if client_busy && (chunk.lit || chunk.light_loaded) {
+            fallback_insert.push((pos, Arc::clone(chunk)));
+        }
+    }
+    sync_streaming_lit_keys(game, lit_adopt, fallback_insert, !is_client_mesh)
+}
+
+pub fn sync_streaming_lit_from_world(game: &mut Game<'_>) -> bool {
+    let mut lit_adopt: Vec<Arc<horizon_client::chunk::Chunk>> = Vec::new();
+    let mut fallback_insert: Vec<((i32, i32), Arc<horizon_client::chunk::Chunk>)> = Vec::new();
+    for (&pos, chunk) in game.world.chunks.iter() {
+        if game.streaming.is_lit(pos.0, pos.1) {
+            continue;
+        }
+        if chunk.lit {
+            lit_adopt.push(Arc::clone(chunk));
+        } else if chunk.light_loaded {
+            fallback_insert.push((pos, Arc::clone(chunk)));
+        }
+    }
+    sync_streaming_lit_keys(game, lit_adopt, fallback_insert, false)
 }
 
 

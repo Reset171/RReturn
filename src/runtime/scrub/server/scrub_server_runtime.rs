@@ -354,8 +354,11 @@ pub fn materialize_server_scrub(
     materialize_server_scrub_inner(game, target_tick, true)
 }
 
-pub fn get_server_snapshot_for_tick(target_tick: i64) -> Option<Arc<TimelineSnapshot>> {
-    SERVER_JOURNAL.with(|cell| cell.borrow().materialize_tick(target_tick))
+pub fn get_server_snapshot_for_tick(
+    game: &Game<'_>,
+    target_tick: i64,
+) -> Option<Arc<TimelineSnapshot>> {
+    SERVER_JOURNAL.with(|cell| cell.borrow().materialize_tick(game, target_tick))
 }
 
 pub fn truncate_server_scrub_after(max_tick: i64) {
@@ -451,4 +454,259 @@ pub fn clear_server_scrub() {
         j.clear_inner();
         update_cached_server_range(None);
     });
+    set_server_journal_mem_summary(String::new());
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SealedFullMobsPayload {
+    pub header_mobs: Vec<(u16, Vec<DiskMobFull>)>,
+    pub spawn_mobs: Vec<(u16, u16, u32, DiskMobFull)>,
+}
+
+pub fn seal_segment_full_mobs(seg: &mut ServerSegment, game: &Game<'_>) {
+    if seg.sealed_full_mobs.is_some() || seg.sealed_mob_patches.is_none() {
+        return;
+    }
+    let reg = Some(game.pack.assets.registry);
+    let mut header_mobs_enc: Vec<(u16, Vec<DiskMobFull>)> = Vec::new();
+    for (dim, list) in std::mem::take(&mut seg.header_mobs) {
+        if list.is_empty() {
+            continue;
+        }
+        let d_idx = match seg.dim_table.iter().position(|d| *d == dim) {
+            Some(i) => i as u16,
+            None => {
+                let i = seg.dim_table.len() as u16;
+                seg.dim_table.push(dim);
+                i
+            }
+        };
+        let enc: Vec<DiskMobFull> = list
+            .iter()
+            .map(|m| mob_full_to_disk(m, None, reg))
+            .collect();
+        header_mobs_enc.push((d_idx, enc));
+    }
+    seg.header_mobs.shrink_to_fit();
+
+    let mut spawn_mobs_enc: Vec<(u16, u16, u32, DiskMobFull)> = Vec::new();
+    for (t_idx, rec) in seg.ticks.iter_mut().enumerate() {
+        for (dim, lrec) in rec.levels.iter_mut() {
+            let Some(d) = lrec.deltas.as_mut() else {
+                continue;
+            };
+            if !d.mob_changes.iter().any(|(_, opt)| opt.is_some()) {
+                continue;
+            }
+            let d_idx = match seg.dim_table.iter().position(|x| x == dim) {
+                Some(i) => i as u16,
+                None => {
+                    let i = seg.dim_table.len() as u16;
+                    seg.dim_table.push(*dim);
+                    i
+                }
+            };
+            let mut kept = Vec::new();
+            for (id, opt) in std::mem::take(&mut d.mob_changes) {
+                match opt {
+                    Some(m) => {
+                        spawn_mobs_enc.push((t_idx as u16, d_idx, id, mob_full_to_disk(&m, None, reg)));
+                    }
+                    None => kept.push((id, None)),
+                }
+            }
+            kept.shrink_to_fit();
+            d.mob_changes = kept;
+            if d.is_empty() {
+                lrec.deltas = None;
+            }
+        }
+    }
+
+    if header_mobs_enc.is_empty() && spawn_mobs_enc.is_empty() {
+        seg.sealed_full_mobs = Some(RrtlBlob::RamZlib {
+            data: Vec::new(),
+            raw_len: 0,
+        });
+        return;
+    }
+    let payload = SealedFullMobsPayload {
+        header_mobs: header_mobs_enc,
+        spawn_mobs: spawn_mobs_enc,
+    };
+    if let Ok(raw) = rrbin_encode(&payload) {
+        let raw_len = raw.len();
+        let data = horizon_world::compression::Compression::Zlib
+            .encode(&raw)
+            .unwrap_or(raw);
+        seg.sealed_full_mobs = Some(RrtlBlob::RamZlib { data, raw_len });
+    }
+}
+
+pub fn decode_segment_full_mobs(blob: &RrtlBlob) -> Option<SealedFullMobsPayload> {
+    if blob.raw_bytes() == 0 {
+        return None;
+    }
+    let raw = rrtl_decode_blob_raw(blob)?;
+    rrbin_decode(&raw).ok()
+}
+
+fn be_variant_tag(be: &BlockEntity) -> &'static str {
+    match be {
+        BlockEntity::Chest(_) => "Chest",
+        BlockEntity::Furnace(_) => "Furnace",
+        BlockEntity::Brewing(_) => "Brewing",
+        BlockEntity::Sign(_) => "Sign",
+        BlockEntity::Jukebox(_) => "Jukebox",
+        BlockEntity::Beacon(_) => "Beacon",
+        BlockEntity::Lectern(_) => "Lectern",
+        BlockEntity::Sculk(_) => "Sculk",
+        BlockEntity::CreakingHeart(_) => "CreakingHeart",
+        BlockEntity::Banner(_) => "Banner",
+        BlockEntity::CopperGolemStatue(_) => "CopperGolemStatue",
+        BlockEntity::Crafter(_) => "Crafter",
+        BlockEntity::Spawner(_) => "Spawner",
+        BlockEntity::TrialSpawner(_) => "TrialSpawner",
+        BlockEntity::Vault(_) => "Vault",
+        BlockEntity::Beehive(_) => "Beehive",
+        BlockEntity::CommandBlock(_) => "CommandBlock",
+        BlockEntity::Campfire(_) => "Campfire",
+        BlockEntity::Skull(_) => "Skull",
+        BlockEntity::EndGateway(_) => "EndGateway",
+        BlockEntity::EndPortal => "EndPortal",
+        BlockEntity::DaylightDetector => "DaylightDetector",
+        BlockEntity::Bell => "Bell",
+        BlockEntity::Conduit(_) => "Conduit",
+        BlockEntity::EnchantingTable => "EnchantingTable",
+        BlockEntity::Brushable(_) => "Brushable",
+        BlockEntity::Shelf(_) => "Shelf",
+        BlockEntity::ChiseledBookshelf(_) => "ChiseledBookshelf",
+        BlockEntity::Mod(_) => "Mod",
+        BlockEntity::PotentSulfur(_) => "PotentSulfur",
+        BlockEntity::StructureBlock(_) => "StructureBlock",
+        BlockEntity::JigsawBlock(_) => "JigsawBlock",
+        BlockEntity::TestBlock(_) => "TestBlock",
+        BlockEntity::TestInstanceBlock(_) => "TestInstanceBlock",
+    }
+}
+
+pub fn compute_server_journal_mem_summary(
+    segments: &VecDeque<ServerSegment>,
+    unloaded: &UnloadedChunkJournal,
+) -> String {
+    let mut ticks = 0usize;
+    let mut kf_segs = 0usize;
+    let mut deltas_some = 0usize;
+    let mut chunk_ch = 0usize;
+    let mut be_ch = 0usize;
+    let mut tick_ch = 0usize;
+    let mut inh_ch = 0usize;
+    let mut raw_ch = 0usize;
+    let mut uuid_ch = 0usize;
+    let mut drop_ch = 0usize;
+    let mut cart_ch = 0usize;
+    let mut hdr_mobs_live = 0usize;
+    let mut spawn_mobs_live = 0usize;
+    let mut full_mobs_ram = 0usize;
+    let mut full_mobs_raw = 0usize;
+
+    let mut uniq_chunks: HashSet<usize> = HashSet::new();
+    let mut uniq_sections: HashSet<usize> = HashSet::new();
+    let mut uniq_rare: HashSet<usize> = HashSet::new();
+    let mut uniq_globals: HashSet<usize> = HashSet::new();
+    let mut uniq_guests: HashSet<usize> = HashSet::new();
+    let mut uniq_ordered: HashSet<usize> = HashSet::new();
+    let mut be_counts: HashMap<&'static str, usize> = HashMap::new();
+
+    for seg in segments {
+        ticks += seg.ticks.len();
+        if seg.is_keyframe {
+            kf_segs += 1;
+        }
+        for list in seg.header_mobs.values() {
+            hdr_mobs_live += list.len();
+        }
+        if let Some(blob) = &seg.sealed_full_mobs {
+            full_mobs_ram += blob.ram_bytes();
+            full_mobs_raw += blob.raw_bytes();
+        }
+        for map in seg.header_chunks.values() {
+            for c in map.values() {
+                if uniq_chunks.insert(Arc::as_ptr(c) as usize) {
+                    for s in &c.sections {
+                        uniq_sections.insert(Arc::as_ptr(s) as usize);
+                    }
+                }
+            }
+        }
+        for rec in &seg.ticks {
+            uniq_globals.insert(Arc::as_ptr(&rec.globals) as usize);
+            uniq_guests.insert(Arc::as_ptr(&rec.guests) as *const () as usize);
+            uniq_ordered.insert(Arc::as_ptr(&rec.ordered_state) as usize);
+            for (_, lrec) in rec.levels.iter() {
+                uniq_rare.insert(Arc::as_ptr(&lrec.rare) as usize);
+                if let Some(d) = lrec.deltas.as_deref() {
+                    deltas_some += 1;
+                    chunk_ch += d.chunk_changes.len();
+                    for (_, opt_c) in d.chunk_changes.iter() {
+                        if let Some(c) = opt_c
+                            && uniq_chunks.insert(Arc::as_ptr(c) as usize)
+                        {
+                            for s in &c.sections {
+                                uniq_sections.insert(Arc::as_ptr(s) as usize);
+                            }
+                        }
+                    }
+                    be_ch += d.be_changes.len();
+                    for (_, opt_be) in d.be_changes.iter() {
+                        if let Some(be) = opt_be {
+                            *be_counts.entry(be_variant_tag(be)).or_insert(0) += 1;
+                        }
+                    }
+                    tick_ch += d.chunk_tick_changes.len();
+                    inh_ch += d.inhabited_changes.len();
+                    raw_ch += d.persist_raw_changes.len();
+                    uuid_ch += d.persist_uuid_changes.len();
+                    drop_ch += d.dropped_changes.len();
+                    cart_ch += d.carts_changes.len();
+                    spawn_mobs_live += d.mob_changes.iter().filter(|(_, o)| o.is_some()).count();
+                }
+            }
+        }
+    }
+    let top_be = be_counts
+        .into_iter()
+        .max_by_key(|&(_, n)| n)
+        .map_or_else(|| "none".to_owned(), |(k, n)| format!("{k}({n})"));
+    let unl_hist: usize = unloaded.history.values().map(|v| v.len()).sum();
+    format!(
+        "├── Journal Buckets: segs={} (kf={}) ticks={} deltas_some={} uniq(rare={}, glob={}, guest={}, ord={})\n\
+         ├── World Deltas: chunk_ch={} uniq(chunks={}, secs={}) be_ch={} [top={}] tick_ch={} inh_ch={} unl(base={}, hist={})\n\
+         └── Entity Buckets: hdr_mobs={} spawn_mobs={} full_mobs_zlib={:.2}MB (raw={:.2}MB) drop_ch={} cart_ch={} raw_ch={} uuid_ch={}\n",
+        segments.len(),
+        kf_segs,
+        ticks,
+        deltas_some,
+        uniq_rare.len(),
+        uniq_globals.len(),
+        uniq_guests.len(),
+        uniq_ordered.len(),
+        chunk_ch,
+        uniq_chunks.len(),
+        uniq_sections.len(),
+        be_ch,
+        top_be,
+        tick_ch,
+        inh_ch,
+        unloaded.baselines.len(),
+        unl_hist,
+        hdr_mobs_live,
+        spawn_mobs_live,
+        full_mobs_ram as f64 / 1_048_576.0,
+        full_mobs_raw as f64 / 1_048_576.0,
+        drop_ch,
+        cart_ch,
+        raw_ch,
+        uuid_ch,
+    )
 }

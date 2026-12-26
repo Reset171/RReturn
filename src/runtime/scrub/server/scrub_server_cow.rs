@@ -224,6 +224,7 @@ pub fn cow_level_rare_ptr_eq(a: &CowLevelRare, b: &CowLevelRare) -> bool {
         && Arc::ptr_eq(&a.lectern_pulses, &b.lectern_pulses)
         && Arc::ptr_eq(&a.lid_openers, &b.lid_openers)
         && Arc::ptr_eq(&a.inhabited_ticking, &b.inhabited_ticking)
+        && Arc::ptr_eq(&a.beehive_ticking, &b.beehive_ticking)
         && Arc::ptr_eq(&a.forced_chunks, &b.forced_chunks)
         && Arc::ptr_eq(&a.comparator_outputs, &b.comparator_outputs)
         && Arc::ptr_eq(&a.torch_toggles, &b.torch_toggles)
@@ -314,6 +315,11 @@ pub fn server_tick_globals_eq(a: &ServerTickGlobals, b: &ServerTickGlobals) -> b
 
 pub fn empty_inhabited_ticking() -> Arc<Vec<(i32, i32)>> {
     static E: OnceLock<Arc<Vec<(i32, i32)>>> = OnceLock::new();
+    Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
+}
+
+pub fn empty_beehive_ticking() -> Arc<Vec<(i32, i32, i32)>> {
+    static E: OnceLock<Arc<Vec<(i32, i32, i32)>>> = OnceLock::new();
     Arc::clone(E.get_or_init(|| Arc::new(Vec::new())))
 }
 

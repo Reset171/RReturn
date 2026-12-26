@@ -52,7 +52,7 @@ use std::{
 use super::scrub_server::*;
 
 impl ServerScrubJournal {
-    fn materialize_tick(&self, target_tick: i64) -> Option<Arc<TimelineSnapshot>> {
+    fn materialize_tick(&self, game: &Game<'_>, target_tick: i64) -> Option<Arc<TimelineSnapshot>> {
         if self.segments.is_empty() {
             return None;
         }
@@ -69,7 +69,7 @@ impl ServerScrubJournal {
             kf_idx -= 1;
         }
         let chain: Vec<&ServerSegment> = (kf_idx..=seg_idx).map(|i| &self.segments[i]).collect();
-        self.materialize_from_segment_chain(&chain, target_tick)
+        self.materialize_from_segment_chain(game, &chain, target_tick)
     }
 
     pub fn materialize_tick_with_disk(
@@ -82,7 +82,7 @@ impl ServerScrubJournal {
             .front()
             .is_some_and(|first| target_tick >= first.start_tick);
         if in_ram || self.disk_segments.is_empty() {
-            if let Some(res) = self.materialize_tick(target_tick) {
+            if let Some(res) = self.materialize_tick(game, target_tick) {
                 return Some(res);
             }
             if self.disk_segments.is_empty() {
@@ -118,11 +118,12 @@ impl ServerScrubJournal {
         }
         let loaded = scrub_disk_get_server_chain(game, &seg_ids)?;
         let chain: Vec<&ServerSegment> = loaded.iter().map(|a| a.as_ref()).collect();
-        self.materialize_from_segment_chain(&chain, target_tick)
+        self.materialize_from_segment_chain(game, &chain, target_tick)
     }
 
     fn materialize_from_segment_chain(
         &self,
+        game: &Game<'_>,
         segs: &[&ServerSegment],
         target_tick: i64,
     ) -> Option<Arc<TimelineSnapshot>> {
@@ -175,6 +176,8 @@ impl ServerScrubJournal {
             .map(|(&d, m)| (d, (**m).clone()))
             .collect();
 
+        let mut reconstructed_beehive_delta: HashMap<Dim, FxHashMap<(i32, i32, i32), i32>> =
+            HashMap::new();
         let mut reconstructed_mobs: HashMap<Dim, FxHashMap<u32, Arc<super::super::Mob>>> =
             HashMap::new();
         let mut reconstructed_mob_order: HashMap<Dim, Vec<u32>> = HashMap::new();
@@ -192,15 +195,34 @@ impl ServerScrubJournal {
                 Vec<u32>,
             ),
         > = HashMap::new();
-        for (&dim, list) in &kf_seg.header_mobs {
-            let mut map = FxHashMap::default();
-            let mut order = Vec::with_capacity(list.len());
-            for m in list {
-                order.push(m.id);
-                map.insert(m.id, Arc::clone(m));
+        if !kf_seg.header_mobs.is_empty() {
+            for (&dim, list) in &kf_seg.header_mobs {
+                let mut map = FxHashMap::default();
+                let mut order = Vec::with_capacity(list.len());
+                for m in list {
+                    order.push(m.id);
+                    map.insert(m.id, Arc::clone(m));
+                }
+                reconstructed_mobs.insert(dim, map);
+                reconstructed_mob_order.insert(dim, order);
             }
-            reconstructed_mobs.insert(dim, map);
-            reconstructed_mob_order.insert(dim, order);
+        } else if let Some(blob) = &kf_seg.sealed_full_mobs
+            && let Some(payload) = decode_segment_full_mobs(blob)
+        {
+            for (d_idx, list) in payload.header_mobs {
+                if let Some(&dim) = kf_seg.dim_table.get(d_idx as usize) {
+                    let mut map = FxHashMap::default();
+                    let mut order = Vec::with_capacity(list.len());
+                    for dm in list {
+                        if let Some(m) = disk_full_to_mob(&dm, game, false) {
+                            order.push(m.id);
+                            map.insert(m.id, Arc::new(m));
+                        }
+                    }
+                    reconstructed_mobs.insert(dim, map);
+                    reconstructed_mob_order.insert(dim, order);
+                }
+            }
         }
 
         for (rel_idx, &s) in segs.iter().enumerate() {
@@ -222,12 +244,31 @@ impl ServerScrubJournal {
                     }
                 }
             }
+            let mut decoded_spawns: HashMap<(usize, Dim), Vec<(u32, DiskMobFull)>> = HashMap::new();
+            if let Some(blob) = &s.sealed_full_mobs
+                && let Some(payload) = decode_segment_full_mobs(blob)
+            {
+                for (t_idx, d_idx, id, dm) in payload.spawn_mobs {
+                    let ti = t_idx as usize;
+                    if ti <= end_ti
+                        && let Some(&dim) = s.dim_table.get(d_idx as usize)
+                    {
+                        decoded_spawns.entry((ti, dim)).or_default().push((id, dm));
+                    }
+                }
+            }
             for (ti, rec) in s.ticks[..=end_ti].iter().enumerate() {
                 for (dim, lrec) in rec.levels.iter() {
                     if !lrec.rare.inhabited_ticking.is_empty() {
                         let inh_map = reconstructed_inhabited.entry(*dim).or_default();
                         for &k in lrec.rare.inhabited_ticking.iter() {
                             *inh_map.entry(k).or_insert(0) += 1;
+                        }
+                    }
+                    if !lrec.rare.beehive_ticking.is_empty() {
+                        let bh_map = reconstructed_beehive_delta.entry(*dim).or_default();
+                        for &pos in lrec.rare.beehive_ticking.iter() {
+                            *bh_map.entry(pos).or_insert(0) += 1;
                         }
                     }
                     if let Some(d) = lrec.deltas.as_deref() {
@@ -259,7 +300,11 @@ impl ServerScrubJournal {
                         }
                         if !d.be_changes.is_empty() {
                             let be_map = reconstructed_bes.entry(*dim).or_default();
+                            let mut bh_map = reconstructed_beehive_delta.get_mut(dim);
                             for (pos, opt_be) in d.be_changes.iter() {
+                                if let Some(ref mut bh) = bh_map {
+                                    bh.remove(pos);
+                                }
                                 match opt_be {
                                     Some(be) => {
                                         be_map.insert(*pos, Arc::clone(be));
@@ -323,6 +368,14 @@ impl ServerScrubJournal {
                             }
                         }
                     }
+                    if let Some(spawns) = decoded_spawns.remove(&(ti, *dim)) {
+                        let m_map = reconstructed_mobs.entry(*dim).or_default();
+                        for (id, dm) in spawns {
+                            if let Some(m) = disk_full_to_mob(&dm, game, false) {
+                                m_map.insert(id, Arc::new(m));
+                            }
+                        }
+                    }
                     if let Some(patches) = decoded_patches.get(&(ti, *dim)) {
                         let m_map = reconstructed_mobs.entry(*dim).or_default();
                         for patch in patches {
@@ -375,12 +428,23 @@ impl ServerScrubJournal {
                 .into_iter()
                 .map(|(k, v)| (k, (*v).clone()))
                 .collect();
-            let block_entities: FxHashMap<(i32, i32, i32), BlockEntity> = reconstructed_bes
+            let mut block_entities: FxHashMap<(i32, i32, i32), BlockEntity> = reconstructed_bes
                 .remove(dim)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(k, v)| (k, (*v).clone()))
                 .collect();
+            if let Some(bh_map) = reconstructed_beehive_delta.remove(dim) {
+                for (pos, delta) in bh_map {
+                    if delta != 0
+                        && let Some(BlockEntity::Beehive(hive)) = block_entities.get_mut(&pos)
+                    {
+                        for b in &mut hive.bees {
+                            b.ticks_in_hive = b.ticks_in_hive.wrapping_add(delta);
+                        }
+                    }
+                }
+            }
             let persist_raw: HashMap<u32, Tag> = reconstructed_raw
                 .remove(dim)
                 .unwrap_or_default()

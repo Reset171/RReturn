@@ -50,7 +50,7 @@ pub fn capture_cow_parked_direct(
     let chunk_changes = diff_chunks_via_touch(world, prev, force_full);
 
     let player_chunks = collect_dim_player_chunks(game, dim);
-    let be_changes = diff_block_entities_native_cow(
+    let (be_changes, beehive_ticking) = diff_block_entities_native_cow(
         game,
         world,
         &parked.hoppers,
@@ -415,6 +415,7 @@ pub fn capture_cow_parked_direct(
         lectern_pulses,
         lid_openers,
         inhabited_ticking,
+        beehive_ticking,
         forced_chunks,
         comparator_outputs,
         torch_toggles,

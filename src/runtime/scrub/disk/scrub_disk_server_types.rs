@@ -233,6 +233,7 @@ pub struct DiskCowLevel {
     pub lid_openers: Option<Vec<([i32; 3], i32)>>,
     pub inhabited_changes: Vec<((i32, i32), Option<i64>)>,
     pub inhabited_ticking: Option<Vec<(i32, i32)>>,
+    pub beehive_ticking: Option<Vec<[i32; 3]>>,
     pub end_clock: i64,
     pub random_state: u64,
     pub random_gauss: Option<u64>,

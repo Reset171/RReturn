@@ -263,6 +263,11 @@ pub fn disk_to_cow_level(
             d.inhabited_ticking.as_ref(),
             |v| v.clone(),
         ),
+        beehive_ticking: cow_decode_or_prev(
+            pr.map(|p| &p.beehive_ticking),
+            d.beehive_ticking.as_ref(),
+            |v| v.iter().map(|p| (p[0], p[1], p[2])).collect(),
+        ),
         forced_chunks: cow_decode_or_prev(
             pr.map(|p| &p.forced_chunks),
             d.forced_chunks.as_ref(),

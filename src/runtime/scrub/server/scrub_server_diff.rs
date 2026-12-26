@@ -61,7 +61,7 @@ pub fn capture_cow_level_direct(
     let player_chunks = collect_dim_player_chunks(game, dim);
 
     let m_be_0 = StatmMem::current();
-    let be_changes = diff_block_entities_native_cow(
+    let (be_changes, beehive_ticking) = diff_block_entities_native_cow(
         game,
         world,
         &game.hoppers,
@@ -528,6 +528,7 @@ pub fn capture_cow_level_direct(
         lectern_pulses,
         lid_openers,
         inhabited_ticking,
+        beehive_ticking,
         forced_chunks,
         comparator_outputs,
         torch_toggles,
@@ -631,6 +632,19 @@ pub fn snapshot_level_headers(
         prev.ticks_dirty_since_hdr = false;
         a
     };
+    if !prev.beehive_ticks_delta.is_empty() {
+        for (pos, delta) in prev.beehive_ticks_delta.drain() {
+            if delta != 0
+                && let Some(be_arc) = prev.block_entities.get_mut(&pos)
+                && let BlockEntity::Beehive(hive) = Arc::make_mut(be_arc)
+            {
+                for b in &mut hive.bees {
+                    b.ticks_in_hive = b.ticks_in_hive.wrapping_add(delta);
+                }
+            }
+        }
+        prev.be_dirty_since_hdr = true;
+    }
     let h_be = if !prev.be_dirty_since_hdr
         && let Some(a) = &prev.be_hdr_arc
     {

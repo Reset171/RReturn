@@ -32,6 +32,7 @@ use std::{
 pub const MAX_SERVER_SCRUB_TICKS: usize = 24_000;
 pub const SERVER_SEGMENT_TICKS: usize = RRTL_SEGMENT_TICKS;
 pub const HOT_MOB_SEGMENTS: usize = 1;
+pub const HOT_FULL_MOB_SEGMENTS: usize = 4;
 pub const HEADER_KEYFRAME_STRIDE: usize = 24;
 
 #[derive(Clone)]
@@ -256,6 +257,7 @@ pub struct CowLevelRare {
     pub lectern_pulses: Arc<Vec<((i32, i32, i32), i32)>>,
     pub lid_openers: Arc<HashMap<(i32, i32, i32), i32>>,
     pub inhabited_ticking: Arc<Vec<(i32, i32)>>,
+    pub beehive_ticking: Arc<Vec<(i32, i32, i32)>>,
     pub forced_chunks: Arc<HashSet<(i32, i32)>>,
     pub comparator_outputs: Arc<FxHashMap<BlockPos, i32>>,
     pub torch_toggles: Arc<Vec<(BlockPos, i64)>>,
@@ -568,6 +570,7 @@ pub struct ServerSegment {
     pub start_tick: i64,
     pub end_tick: i64,
     pub sealed_mob_patches: Option<RrtlBlob>,
+    pub sealed_full_mobs: Option<RrtlBlob>,
     pub dim_table: Vec<Dim>,
     pub header_chunks: HashMap<Dim, Arc<FxHashMap<(i32, i32), Arc<Chunk>>>>,
     pub header_chunk_ticks: HashMap<Dim, Arc<HashMap<(i32, i32), Arc<(ChunkTicks, ChunkTicks)>>>>,
@@ -711,6 +714,8 @@ pub struct CowLevelPrev {
     pub ticks_dirty_since_hdr: bool,
     pub ticks_hdr_arc: Option<Arc<HashMap<(i32, i32), Arc<(ChunkTicks, ChunkTicks)>>>>,
     pub block_entities: HashMap<(i32, i32, i32), Arc<BlockEntity>>,
+    pub beehive_ticks_delta: FxHashMap<(i32, i32, i32), i32>,
+    pub beehive_ticking: Option<Arc<Vec<(i32, i32, i32)>>>,
     pub be_ticker_order: Option<Arc<Vec<(i32, i32, i32)>>>,
     pub be_asleep: Option<Arc<Vec<(i32, i32, i32)>>>,
     pub be_encoded_tags: FxHashMap<(i32, i32, i32), Tag>,

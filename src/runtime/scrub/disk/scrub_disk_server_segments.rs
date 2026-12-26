@@ -108,16 +108,45 @@ pub fn server_seg_to_disk(
             .collect();
         header_block_entities.push((dim.id().to_owned(), list));
     }
-    let header_mobs = seg
-        .header_mobs
-        .iter()
-        .map(|(&dim, list)| {
-            (
-                dim.id().to_owned(),
-                list.iter().map(|m| mob_full_to_disk(m, None, reg)).collect(),
-            )
-        })
-        .collect();
+    let sealed_full_payload = seg
+        .sealed_full_mobs
+        .as_ref()
+        .and_then(decode_segment_full_mobs);
+    let header_mobs: Vec<(String, Vec<DiskMobFull>)> = if !seg.header_mobs.is_empty() {
+        seg.header_mobs
+            .iter()
+            .map(|(&dim, list)| {
+                (
+                    dim.id().to_owned(),
+                    list.iter().map(|m| mob_full_to_disk(m, None, reg)).collect(),
+                )
+            })
+            .collect()
+    } else if let Some(ref payload) = sealed_full_payload {
+        payload
+            .header_mobs
+            .iter()
+            .filter_map(|(d_idx, list)| {
+                seg.dim_table
+                    .get(*d_idx as usize)
+                    .map(|dim| (dim.id().to_owned(), list.clone()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut sealed_spawns_by_tick: HashMap<(usize, String), Vec<(u32, DiskMobFull)>> =
+        HashMap::new();
+    if let Some(payload) = sealed_full_payload {
+        for (t_idx, d_idx, id, dm) in payload.spawn_mobs {
+            if let Some(dim) = seg.dim_table.get(d_idx as usize) {
+                sealed_spawns_by_tick
+                    .entry((t_idx as usize, dim.id().to_owned()))
+                    .or_default()
+                    .push((id, dm));
+            }
+        }
+    }
     let header_persist_raw = seg
         .header_persist_raw
         .iter()
@@ -172,7 +201,7 @@ pub fn server_seg_to_disk(
     > = HashMap::new();
     let mut prev_tick: Option<&ServerTickRecord> = None;
     for (t_idx, t) in seg.ticks.iter().enumerate() {
-        ticks.push(server_tick_to_disk(
+        let mut dt = server_tick_to_disk(
             game,
             t,
             prev_tick,
@@ -181,7 +210,17 @@ pub fn server_seg_to_disk(
             &mut carts_caches,
             &mut sec_pool,
             omitted_by_tick.get(t_idx),
-        ));
+        );
+        if !sealed_spawns_by_tick.is_empty() {
+            for (dim_id, dl) in &mut dt.levels {
+                if let Some(spawns) = sealed_spawns_by_tick.remove(&(t_idx, dim_id.clone())) {
+                    for (id, dm) in spawns {
+                        dl.mob_changes.push((id, Some(dm)));
+                    }
+                }
+            }
+        }
+        ticks.push(dt);
         prev_tick = Some(t);
     }
     DiskServerSegPayload {
@@ -315,6 +354,7 @@ pub fn disk_to_server_seg(
                 data: data.clone(),
                 raw_len: *raw_len,
             }),
+        sealed_full_mobs: None,
         dim_table: d.dim_table.iter().map(|s| Dim::from_id(s)).collect(),
         header_chunks,
         header_chunk_ticks,

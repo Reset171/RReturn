@@ -244,6 +244,10 @@ pub fn get_perf_report_tree() -> String {
         rrtl.client_raw_bytes as f64 / 1_048_576.0,
         rrtl.client_sealed_segments,
     ));
+    let mem_summary = get_server_journal_mem_summary();
+    if !mem_summary.is_empty() {
+        out.push_str(&mem_summary);
+    }
 
     out
 }

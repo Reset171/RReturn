@@ -248,6 +248,11 @@ pub fn cow_level_to_disk(
             &lr.inhabited_ticking,
             |v| v.clone(),
         ),
+        beehive_ticking: cow_field_if_changed(
+            pr.map(|p| &p.beehive_ticking),
+            &lr.beehive_ticking,
+            |v| v.iter().map(|&(x, y, z)| [x, y, z]).collect(),
+        ),
         end_clock: l.end_clock,
         random_state: l.random.state(),
         random_gauss: l.random.cached_gaussian().map(f64::to_bits),

@@ -191,6 +191,11 @@ impl ServerScrubJournal {
                 disk += blob.disk_bytes();
                 raw += blob.raw_bytes();
             }
+            if let Some(blob) = &seg.sealed_full_mobs {
+                ram += blob.ram_bytes();
+                disk += blob.disk_bytes();
+                raw += blob.raw_bytes();
+            }
         }
         if scrub_disk_is_open() && ram > MAX_RRTL_SERVER_RAM_BYTES {
             let keep_hot = self.segments.len().saturating_sub(HOT_MOB_SEGMENTS + 2);
@@ -218,6 +223,8 @@ impl ServerScrubJournal {
             }
         }
         rrtl_update_server_stats(ram, disk, raw, sealed);
+        let mem_line = compute_server_journal_mem_summary(&self.segments, &self.unloaded);
+        set_server_journal_mem_summary(mem_line);
     }
 
     pub fn record_tick_inner(&mut self, game: &Game<'_>) {
@@ -768,6 +775,7 @@ impl ServerScrubJournal {
                 start_tick: now,
                 end_tick: now,
                 sealed_mob_patches: None,
+                sealed_full_mobs: None,
                 dim_table: Vec::new(),
                 header_chunks,
                 header_chunk_ticks,
@@ -783,6 +791,10 @@ impl ServerScrubJournal {
                 let mut known = std::mem::take(&mut self.seal_known_mobs);
                 self.segments[idx].seal_mobs_to_rrtl(&mut known);
                 self.seal_known_mobs = known;
+                if self.segments.len() > HOT_FULL_MOB_SEGMENTS {
+                    let fidx = self.segments.len() - HOT_FULL_MOB_SEGMENTS - 1;
+                    seal_segment_full_mobs(&mut self.segments[fidx], game);
+                }
                 self.update_rrtl_stats_and_spill();
                 horizon_threads::release_free_memory();
             }

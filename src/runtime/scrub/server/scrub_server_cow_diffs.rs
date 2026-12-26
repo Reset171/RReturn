@@ -210,10 +210,15 @@ pub fn diff_block_entities_native_cow(
     is_active_dim: bool,
     prev: &mut CowLevelPrev,
     force_full: bool,
-) -> Vec<((i32, i32, i32), Option<Arc<BlockEntity>>)> {
+) -> (
+    Vec<((i32, i32, i32), Option<Arc<BlockEntity>>)>,
+    Arc<Vec<(i32, i32, i32)>>,
+) {
     let mut changes = Vec::new();
 
     if prev.block_entities.is_empty() && !world.block_entities.is_empty() {
+        prev.beehive_ticks_delta.clear();
+        prev.beehive_ticking = None;
         for (&pos, be) in world.block_entities.iter() {
             let arc = Arc::new(be.clone());
             prev.block_entities.insert(pos, Arc::clone(&arc));
@@ -222,7 +227,7 @@ pub fn diff_block_entities_native_cow(
                 changes.push((pos, Some(arc)));
             }
         }
-        return changes;
+        return (changes, empty_beehive_ticking());
     }
 
     let mut candidates: HashSet<(i32, i32, i32)> = HashSet::new();
@@ -237,6 +242,7 @@ pub fn diff_block_entities_native_cow(
         for pos in removed_pos {
             prev.block_entities.remove(&pos);
             prev.be_encoded_tags.remove(&pos);
+            prev.beehive_ticks_delta.remove(&pos);
             prev.be_dirty_since_hdr = true;
             if !force_full {
                 changes.push((pos, None));
@@ -294,10 +300,12 @@ pub fn diff_block_entities_native_cow(
     }
 
     let facts = game.res.facts();
+    let mut ticked_hives: Vec<(i32, i32, i32)> = Vec::new();
     for pos in candidates {
         let Some(be) = world.block_entities.get(&pos) else {
             if prev.block_entities.remove(&pos).is_some() {
                 prev.be_encoded_tags.remove(&pos);
+                prev.beehive_ticks_delta.remove(&pos);
                 prev.be_dirty_since_hdr = true;
                 if !force_full {
                     changes.push((pos, None));
@@ -305,6 +313,48 @@ pub fn diff_block_entities_native_cow(
             }
             continue;
         };
+        if let BlockEntity::Beehive(live_hive) = be {
+            if let Some(prev_arc) = prev.block_entities.get(&pos)
+                && let BlockEntity::Beehive(base_hive) = prev_arc.as_ref()
+                && live_hive.flower == base_hive.flower
+                && live_hive.bees.len() == base_hive.bees.len()
+                && live_hive.bees.iter().zip(base_hive.bees.iter()).all(|(a, b)| {
+                    a.min_ticks_in_hive == b.min_ticks_in_hive && a.entity_data == b.entity_data
+                })
+            {
+                let d = prev.beehive_ticks_delta.get(&pos).copied().unwrap_or(0);
+                if live_hive
+                    .bees
+                    .iter()
+                    .zip(base_hive.bees.iter())
+                    .all(|(a, b)| a.ticks_in_hive == b.ticks_in_hive.wrapping_add(d))
+                {
+                    continue;
+                }
+                if !live_hive.bees.is_empty()
+                    && live_hive.bees.iter().zip(base_hive.bees.iter()).all(|(a, b)| {
+                        a.ticks_in_hive == b.ticks_in_hive.wrapping_add(d.wrapping_add(1))
+                    })
+                {
+                    prev.beehive_ticks_delta.insert(pos, d.wrapping_add(1));
+                    prev.be_dirty_since_hdr = true;
+                    if !force_full {
+                        ticked_hives.push(pos);
+                    }
+                    continue;
+                }
+            }
+            prev.beehive_ticks_delta.remove(&pos);
+            prev.be_encoded_tags.remove(&pos);
+            let arc = Arc::new(be.clone());
+            prev.block_entities.insert(pos, Arc::clone(&arc));
+            prev.be_dirty_since_hdr = true;
+            if !force_full {
+                changes.push((pos, Some(arc)));
+            }
+            continue;
+        }
+        prev.beehive_ticks_delta.remove(&pos);
         let is_new = !prev.block_entities.contains_key(&pos);
         let block_name = &facts.get(world.block(pos.0, pos.1, pos.2)).name;
         let encoded = block_entity_encode::encode(pos, be, block_name.as_ref());
@@ -324,7 +374,23 @@ pub fn diff_block_entities_native_cow(
         }
     }
 
-    changes
+    let beehive_ticking = if ticked_hives.is_empty() {
+        prev.beehive_ticking = None;
+        empty_beehive_ticking()
+    } else {
+        ticked_hives.sort_unstable();
+        if let Some(p) = &prev.beehive_ticking
+            && **p == ticked_hives
+        {
+            Arc::clone(p)
+        } else {
+            let arc = Arc::new(ticked_hives);
+            prev.beehive_ticking = Some(Arc::clone(&arc));
+            arc
+        }
+    };
+
+    (changes, beehive_ticking)
 }
 
 pub fn diff_persist_raw_cow(

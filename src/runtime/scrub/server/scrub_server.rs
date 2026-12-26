@@ -165,6 +165,21 @@ impl ServerScrubJournal {
         }
     }
     fn update_rrtl_stats_and_spill(&mut self) {
+        let keep_lz4_count = 4usize;
+        let sealed_indices: Vec<usize> = self
+            .segments
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.sealed_mob_patches.is_some().then_some(i))
+            .collect();
+        if sealed_indices.len() > keep_lz4_count {
+            let compact_end = sealed_indices.len() - keep_lz4_count;
+            for &idx in &sealed_indices[..compact_end] {
+                if let Some(blob) = self.segments[idx].sealed_mob_patches.as_mut() {
+                    rrtl_compact_blob_to_zlib_in_ram(blob);
+                }
+            }
+        }
         let mut ram = 0usize;
         let mut disk = 0usize;
         let mut raw = 0usize;
@@ -177,7 +192,7 @@ impl ServerScrubJournal {
                 raw += blob.raw_bytes();
             }
         }
-        if ram > MAX_RRTL_SERVER_RAM_BYTES {
+        if scrub_disk_is_open() && ram > MAX_RRTL_SERVER_RAM_BYTES {
             let keep_hot = self.segments.len().saturating_sub(HOT_MOB_SEGMENTS + 2);
             for i in 0..keep_hot {
                 if ram <= MAX_RRTL_SERVER_RAM_BYTES {
@@ -268,15 +283,14 @@ impl ServerScrubJournal {
         let t_globals_start = std::time::Instant::now();
         let m_glob_0 = StatmMem::current();
         let (guests_cow, online) =
-            cow_capture_guests(game, &mut self.cow_prev.guests, start_new_segment);
+            cow_capture_guests(game, &mut self.cow_prev.guests, false);
         let (anchor_set, policy) = with_state(|st| {
             let anchors: HashSet<u128> =
                 resolve_anchors(&st.anchor, &online, now, None).into_iter().collect();
             (anchors, st.scrub_policy)
         });
 
-        let anchor_ids = if !start_new_segment
-            && let Some(p) = &self.cow_prev.anchor_ids
+        let anchor_ids = if let Some(p) = &self.cow_prev.anchor_ids
             && **p == anchor_set
         {
             Arc::clone(p)
@@ -286,9 +300,18 @@ impl ServerScrubJournal {
             arc
         };
 
+        let rules = if let Some(p) = &self.cow_prev.rules
+            && **p == game.ui.rules
+        {
+            Arc::clone(p)
+        } else {
+            let arc = Arc::new(game.ui.rules.clone());
+            self.cow_prev.rules = Some(Arc::clone(&arc));
+            arc
+        };
+
         let gb_tag = game.border.pack();
-        let border = if !start_new_segment
-            && self.cow_prev.border_tag.as_ref() == Some(&gb_tag)
+        let border = if self.cow_prev.border_tag.as_ref() == Some(&gb_tag)
             && let Some(p) = &self.cow_prev.border
         {
             Arc::clone(p)
@@ -300,8 +323,7 @@ impl ServerScrubJournal {
         };
 
         let bb_tag = game.bosses.bars.pack();
-        let bossbars = if !start_new_segment
-            && let Some(p) = &self.cow_prev.bossbars
+        let bossbars = if let Some(p) = &self.cow_prev.bossbars
             && **p == bb_tag
         {
             Arc::clone(p)
@@ -312,8 +334,7 @@ impl ServerScrubJournal {
         };
 
         let f_tag = Some(game.fight.rreturn_pack());
-        let fight_tag = if !start_new_segment
-            && let Some(p) = &self.cow_prev.fight_tag
+        let fight_tag = if let Some(p) = &self.cow_prev.fight_tag
             && **p == f_tag
         {
             Arc::clone(p)
@@ -330,8 +351,7 @@ impl ServerScrubJournal {
         }
         let trader_tag = if let Some(live_tag) = game.creatures.trader.to_save() {
             let live_opt = Some(live_tag);
-            if !start_new_segment
-                && let Some(p) = &self.cow_prev.trader_tag
+            if let Some(p) = &self.cow_prev.trader_tag
                 && **p == live_opt
             {
                 Arc::clone(p)
@@ -349,8 +369,7 @@ impl ServerScrubJournal {
         };
 
         let sb_tag = game.score.board.pack();
-        let scoreboard = if !start_new_segment
-            && self.cow_prev.scoreboard_tag.as_ref() == Some(&sb_tag)
+        let scoreboard = if self.cow_prev.scoreboard_tag.as_ref() == Some(&sb_tag)
             && let Some(p) = &self.cow_prev.scoreboard
         {
             Arc::clone(p)
@@ -362,8 +381,7 @@ impl ServerScrubJournal {
         };
 
         let rs_tag = game.rand_sequences.to_nbt();
-        let rand_sequences = if !start_new_segment
-            && self.cow_prev.rand_seq_tag.as_ref() == Some(&rs_tag)
+        let rand_sequences = if self.cow_prev.rand_seq_tag.as_ref() == Some(&rs_tag)
             && let Some(p) = &self.cow_prev.rand_sequences
         {
             Arc::clone(p)
@@ -374,8 +392,7 @@ impl ServerScrubJournal {
             arc
         };
 
-        let command_storage = if !start_new_segment
-            && let Some(p) = &self.cow_prev.command_storage
+        let command_storage = if let Some(p) = &self.cow_prev.command_storage
             && **p == game.score.storage
         {
             Arc::clone(p)
@@ -386,8 +403,7 @@ impl ServerScrubJournal {
         };
 
         let sw_map = snapshot_stopwatches_elapsed(&game.score.stopwatches);
-        let stopwatches_elapsed = if !start_new_segment
-            && let Some(p) = &self.cow_prev.stopwatches_elapsed
+        let stopwatches_elapsed = if let Some(p) = &self.cow_prev.stopwatches_elapsed
             && **p == sw_map
         {
             Arc::clone(p)
@@ -397,8 +413,7 @@ impl ServerScrubJournal {
             arc
         };
 
-        let player_extra = if !start_new_segment
-            && let Some(p) = &self.cow_prev.player_extra
+        let player_extra = if let Some(p) = &self.cow_prev.player_extra
             && **p == game.level.player_extra
         {
             Arc::clone(p)
@@ -408,8 +423,7 @@ impl ServerScrubJournal {
             arc
         };
 
-        let shoulder_time = if !start_new_segment
-            && let Some(p) = &self.cow_prev.shoulder_time
+        let shoulder_time = if let Some(p) = &self.cow_prev.shoulder_time
             && **p == game.creatures.shoulder_time
         {
             Arc::clone(p)
@@ -420,8 +434,7 @@ impl ServerScrubJournal {
         };
 
         let gw_cd = game.end.rreturn_gateway_cooldowns();
-        let end_gateway_cooldowns = if !start_new_segment
-            && let Some(p) = &self.cow_prev.end_gateway_cooldowns
+        let end_gateway_cooldowns = if let Some(p) = &self.cow_prev.end_gateway_cooldowns
             && **p == gw_cd
         {
             Arc::clone(p)
@@ -431,8 +444,7 @@ impl ServerScrubJournal {
             arc
         };
 
-        let player_beds = if !start_new_segment
-            && let Some(p) = &self.cow_prev.player_beds
+        let player_beds = if let Some(p) = &self.cow_prev.player_beds
             && **p == game.player_beds
         {
             Arc::clone(p)
@@ -442,8 +454,7 @@ impl ServerScrubJournal {
             arc
         };
 
-        let lead_killers = if !start_new_segment
-            && let Some(p) = &self.cow_prev.lead_killers
+        let lead_killers = if let Some(p) = &self.cow_prev.lead_killers
             && **p == game.lead_killers
         {
             Arc::clone(p)
@@ -453,8 +464,7 @@ impl ServerScrubJournal {
             arc
         };
 
-        let cmd_post_effects = if !start_new_segment
-            && let Some(p) = &self.cow_prev.cmd_post_effects
+        let cmd_post_effects = if let Some(p) = &self.cow_prev.cmd_post_effects
             && **p == game.cmds.post_effects
         {
             Arc::clone(p)
@@ -469,8 +479,7 @@ impl ServerScrubJournal {
             .as_ref()
             .map(|h| h.mob_players.clone())
             .unwrap_or_default();
-        let mob_players = if !start_new_segment
-            && let Some(p) = &self.cow_prev.mob_players
+        let mob_players = if let Some(p) = &self.cow_prev.mob_players
             && **p == mp_map
         {
             Arc::clone(p)
@@ -480,13 +489,22 @@ impl ServerScrubJournal {
             arc
         };
 
-        let player_attachments = if !start_new_segment
-            && let Some(p) = &self.cow_prev.player_attachments
-        {
+        let player_attachments = if let Some(p) = &self.cow_prev.player_attachments {
             Arc::clone(p)
         } else {
             let arc = Arc::new(game.player_state.attachments.clone());
             self.cow_prev.player_attachments = Some(Arc::clone(&arc));
+            arc
+        };
+
+        let cur_ordered = game.rreturn_capture_ordered_state();
+        let ordered_state = if let Some(p) = &self.cow_prev.ordered_state
+            && p.eq_snapshot(&cur_ordered)
+        {
+            Arc::clone(p)
+        } else {
+            let arc = Arc::new(cur_ordered);
+            self.cow_prev.ordered_state = Some(Arc::clone(&arc));
             arc
         };
 
@@ -587,19 +605,36 @@ impl ServerScrubJournal {
             Arc::new(game.portals.entities.clone())
         };
         let lectern_pulses = if game.lectern_pulses.is_empty() {
+            self.cow_prev.lectern_pulses = None;
             empty_lectern_pulses()
+        } else if let Some(p) = &self.cow_prev.lectern_pulses
+            && **p == game.lectern_pulses
+        {
+            Arc::clone(p)
         } else {
-            Arc::new(game.lectern_pulses.clone())
+            let arc = Arc::new(game.lectern_pulses.clone());
+            self.cow_prev.lectern_pulses = Some(Arc::clone(&arc));
+            arc
         };
         let lid_openers = if game.lid_openers.is_empty() {
+            self.cow_prev.lid_openers = None;
             empty_lid_openers()
+        } else if let Some(p) = &self.cow_prev.lid_openers
+            && **p == game.lid_openers
+        {
+            Arc::clone(p)
         } else {
-            Arc::new(game.lid_openers.clone())
+            let arc = Arc::new(game.lid_openers.clone());
+            self.cow_prev.lid_openers = Some(Arc::clone(&arc));
+            arc
         };
         let entity_attachments = if game.entity_attachments.is_empty() {
+            self.cow_prev.entity_attachments = None;
             empty_entity_attachments()
         } else {
-            Arc::new(game.entity_attachments.clone())
+            let arc = Arc::new(game.entity_attachments.clone());
+            self.cow_prev.entity_attachments = Some(Arc::clone(&arc));
+            arc
         };
         let guest_attachments = match &game.lan {
             Some(host)
@@ -632,7 +667,7 @@ impl ServerScrubJournal {
             day_time: game.world.day_time,
             weather: game.world.weather,
             health_rules: game.world.health_rules,
-            rules: Arc::new(game.ui.rules.clone()),
+            rules,
             border,
             bossbars,
             sculk_tracker: game.sculk.tracker,
@@ -654,7 +689,7 @@ impl ServerScrubJournal {
             ticked_entities_through: game.ticked_entities_through,
             det_rng_uniquifier: current_det_rng_uniquifier(),
             tnt_seq: capture_tnt_seq_snapshot(),
-            ordered_state: game.rreturn_capture_ordered_state(),
+            ordered_state,
             cat_tick: game.creatures.cat.next_tick,
             phantom_tick: game.stats.rreturn_phantom_tick(),
             patrol_next_tick: game.rreturn_patrol_next_tick(),

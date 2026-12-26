@@ -8,6 +8,17 @@ pub struct OrderedStateSnapshot {
     pub announced: JoinSeq,
 }
 
+impl OrderedStateSnapshot {
+    pub fn eq_snapshot(&self, other: &Self) -> bool {
+        self.born == other.born
+            && self.done == other.done
+            && self.announced == other.announced
+            && self.restarts.idle_clock == other.restarts.idle_clock
+            && self.restarts.idle == other.restarts.idle
+            && self.restarts.restarted == other.restarts.restarted
+    }
+}
+
 pub trait OrderedExt {
     fn rreturn_capture_ordered_state(&self) -> OrderedStateSnapshot;
     fn rreturn_restore_ordered_state(&mut self, snap: &OrderedStateSnapshot);

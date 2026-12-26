@@ -5,6 +5,7 @@ use horizon_core::{
     random::LegacyRandom,
 };
 use horizon_world::compression::Compression;
+use super::scrub_disk_store::scrub_disk_is_open;
 use std::{
     collections::{HashMap, VecDeque},
     fs::{self, File, OpenOptions},
@@ -84,6 +85,10 @@ pub enum RrtlBlob {
         data: Vec<u8>,
         raw_len: usize,
     },
+    RamZlib {
+        data: Vec<u8>,
+        raw_len: usize,
+    },
     DiskZlib {
         slice: RrtlDiskSlice,
         raw_len: usize,
@@ -93,21 +98,23 @@ pub enum RrtlBlob {
 impl RrtlBlob {
     pub fn ram_bytes(&self) -> usize {
         match self {
-            Self::RamLz4 { data, .. } => data.len(),
+            Self::RamLz4 { data, .. } | Self::RamZlib { data, .. } => data.len(),
             Self::DiskZlib { .. } => 0,
         }
     }
 
     pub fn disk_bytes(&self) -> usize {
         match self {
-            Self::RamLz4 { .. } => 0,
+            Self::RamLz4 { .. } | Self::RamZlib { .. } => 0,
             Self::DiskZlib { slice, .. } => slice.len as usize,
         }
     }
 
     pub fn raw_bytes(&self) -> usize {
         match self {
-            Self::RamLz4 { raw_len, .. } | Self::DiskZlib { raw_len, .. } => *raw_len,
+            Self::RamLz4 { raw_len, .. }
+            | Self::RamZlib { raw_len, .. }
+            | Self::DiskZlib { raw_len, .. } => *raw_len,
         }
     }
 }
@@ -242,6 +249,9 @@ struct RrtlGlobalStore {
 
 impl RrtlGlobalStore {
     fn ensure_disk(&mut self) -> Option<&mut RrtlDiskFile> {
+        if !scrub_disk_is_open() {
+            return None;
+        }
         if self.disk.is_none() {
             let root = self.world_root.as_ref()?;
             self.disk = RrtlDiskFile::open_fresh(root, self.world_seed);
@@ -283,6 +293,9 @@ impl RrtlGlobalStore {
             RrtlBlob::RamLz4 { data, raw_len } => Compression::Lz4
                 .decode(data, raw_len.saturating_add(64).max(64 * 1024 * 1024))
                 .ok(),
+            RrtlBlob::RamZlib { data, raw_len } => Compression::Zlib
+                .decode(data, raw_len.saturating_add(64).max(64 * 1024 * 1024))
+                .ok(),
             RrtlBlob::DiskZlib { slice, raw_len } => {
                 let disk = self.disk.as_mut()?;
                 let zlib = disk.read_slice(*slice)?;
@@ -313,75 +326,139 @@ impl RrtlGlobalStore {
     }
 
     fn maybe_spill_client(&mut self) {
+        let keep_lz4 = 4usize;
+        let plen = self.particle_segments.len();
+        if plen > keep_lz4 {
+            for i in 0..(plen - keep_lz4) {
+                rrtl_compact_blob_to_zlib_in_ram(&mut self.particle_segments[i].blob);
+            }
+        }
+        let mlen = self.client_mob_segments.len();
+        if mlen > keep_lz4 {
+            for i in 0..(mlen - keep_lz4) {
+                rrtl_compact_blob_to_zlib_in_ram(&mut self.client_mob_segments[i].blob);
+            }
+        }
         self.recompute_client_stats();
+        if !scrub_disk_is_open() {
+            return;
+        }
         let branch_id = self.active_branch_id;
         let mut ram_now = self.stats.client_ram_bytes;
         if ram_now <= MAX_RRTL_CLIENT_RAM_BYTES {
             return;
         }
-        let plen = self.particle_segments.len();
         for i in 0..plen.saturating_sub(2) {
             if ram_now <= MAX_RRTL_CLIENT_RAM_BYTES {
                 break;
             }
-            let (sid, s_t, e_t, data_opt) = {
+            let (sid, s_t, e_t, raw_opt) = {
                 let seg = &self.particle_segments[i];
                 match &seg.blob {
                     RrtlBlob::RamLz4 { data, raw_len } => (
                         seg.seg_id,
                         seg.start_tick,
                         seg.end_tick,
-                        Some((data.clone(), *raw_len)),
+                        Some((false, data.clone(), *raw_len)),
+                    ),
+                    RrtlBlob::RamZlib { data, raw_len } => (
+                        seg.seg_id,
+                        seg.start_tick,
+                        seg.end_tick,
+                        Some((true, data.clone(), *raw_len)),
                     ),
                     RrtlBlob::DiskZlib { .. } => (seg.seg_id, seg.start_tick, seg.end_tick, None),
                 }
             };
-            if let Some((data, rlen)) = data_opt {
+            if let Some((is_zlib, data, rlen)) = raw_opt {
                 let freed = data.len();
-                if let Some(spilled) = self.spill_lz4_to_disk(
-                    sid,
-                    branch_id,
-                    0,
-                    RRTL_STREAM_PARTICLES,
-                    s_t,
-                    e_t,
-                    &data,
-                    rlen,
-                ) {
+                let spilled = if is_zlib {
+                    self.ensure_disk().and_then(|d| {
+                        let slice = d.append_zlib(
+                            sid,
+                            branch_id,
+                            0,
+                            RRTL_STREAM_PARTICLES,
+                            s_t,
+                            e_t,
+                            &data,
+                        )?;
+                        Some(RrtlBlob::DiskZlib { slice, raw_len: rlen })
+                    })
+                } else {
+                    self.spill_lz4_to_disk(
+                        sid,
+                        branch_id,
+                        0,
+                        RRTL_STREAM_PARTICLES,
+                        s_t,
+                        e_t,
+                        &data,
+                        rlen,
+                    )
+                };
+                if let Some(spilled) = spilled {
+                    if is_zlib {
+                        self.stats.spilled_blobs += 1;
+                    }
                     self.particle_segments[i].blob = spilled;
                     ram_now = ram_now.saturating_sub(freed);
                 }
             }
         }
-        let mlen = self.client_mob_segments.len();
         for i in 0..mlen.saturating_sub(2) {
             if ram_now <= MAX_RRTL_CLIENT_RAM_BYTES {
                 break;
             }
-            let (sid, s_t, e_t, data_opt) = {
+            let (sid, s_t, e_t, raw_opt) = {
                 let seg = &self.client_mob_segments[i];
                 match &seg.blob {
                     RrtlBlob::RamLz4 { data, raw_len } => (
                         seg.seg_id,
                         seg.start_tick,
                         seg.end_tick,
-                        Some((data.clone(), *raw_len)),
+                        Some((false, data.clone(), *raw_len)),
+                    ),
+                    RrtlBlob::RamZlib { data, raw_len } => (
+                        seg.seg_id,
+                        seg.start_tick,
+                        seg.end_tick,
+                        Some((true, data.clone(), *raw_len)),
                     ),
                     RrtlBlob::DiskZlib { .. } => (seg.seg_id, seg.start_tick, seg.end_tick, None),
                 }
             };
-            if let Some((data, rlen)) = data_opt {
+            if let Some((is_zlib, data, rlen)) = raw_opt {
                 let freed = data.len();
-                if let Some(spilled) = self.spill_lz4_to_disk(
-                    sid,
-                    branch_id,
-                    0,
-                    RRTL_STREAM_CLIENT_MOBS,
-                    s_t,
-                    e_t,
-                    &data,
-                    rlen,
-                ) {
+                let spilled = if is_zlib {
+                    self.ensure_disk().and_then(|d| {
+                        let slice = d.append_zlib(
+                            sid,
+                            branch_id,
+                            0,
+                            RRTL_STREAM_CLIENT_MOBS,
+                            s_t,
+                            e_t,
+                            &data,
+                        )?;
+                        Some(RrtlBlob::DiskZlib { slice, raw_len: rlen })
+                    })
+                } else {
+                    self.spill_lz4_to_disk(
+                        sid,
+                        branch_id,
+                        0,
+                        RRTL_STREAM_CLIENT_MOBS,
+                        s_t,
+                        e_t,
+                        &data,
+                        rlen,
+                    )
+                };
+                if let Some(spilled) = spilled {
+                    if is_zlib {
+                        self.stats.spilled_blobs += 1;
+                    }
                     self.client_mob_segments[i].blob = spilled;
                     ram_now = ram_now.saturating_sub(freed);
                 }
@@ -475,6 +552,27 @@ pub fn rrtl_update_server_stats(
     }
 }
 
+pub fn rrtl_compact_blob_to_zlib_in_ram(blob: &mut RrtlBlob) -> bool {
+    let RrtlBlob::RamLz4 { data, raw_len } = blob else {
+        return false;
+    };
+    let max_len = (*raw_len).saturating_add(64).max(64 * 1024 * 1024);
+    let Ok(raw) = Compression::Lz4.decode(data, max_len) else {
+        return false;
+    };
+    let Ok(zlib) = Compression::Zlib.encode(&raw) else {
+        return false;
+    };
+    if zlib.len() >= data.len() {
+        return false;
+    }
+    *blob = RrtlBlob::RamZlib {
+        data: zlib,
+        raw_len: *raw_len,
+    };
+    true
+}
+
 pub fn rrtl_spill_server_blob(
     seg_id: u64,
     branch_id: u32,
@@ -483,24 +581,48 @@ pub fn rrtl_spill_server_blob(
     end_tick: i64,
     blob: &mut RrtlBlob,
 ) -> bool {
-    let RrtlBlob::RamLz4 { data, raw_len } = blob else {
+    if !scrub_disk_is_open() {
         return false;
-    };
-    let raw_len = *raw_len;
-    if let Ok(mut st) = rrtl_store().lock()
-        && let Some(spilled) = st.spill_lz4_to_disk(
-            seg_id,
-            branch_id,
-            parent_seg_id,
-            RRTL_STREAM_MOBS,
-            start_tick,
-            end_tick,
-            data,
-            raw_len,
-        )
-    {
-        *blob = spilled;
-        return true;
+    }
+    match blob {
+        RrtlBlob::RamLz4 { data, raw_len } => {
+            let raw_len = *raw_len;
+            if let Ok(mut st) = rrtl_store().lock()
+                && let Some(spilled) = st.spill_lz4_to_disk(
+                    seg_id,
+                    branch_id,
+                    parent_seg_id,
+                    RRTL_STREAM_MOBS,
+                    start_tick,
+                    end_tick,
+                    data,
+                    raw_len,
+                )
+            {
+                *blob = spilled;
+                return true;
+            }
+        }
+        RrtlBlob::RamZlib { data, raw_len } => {
+            let raw_len = *raw_len;
+            if let Ok(mut st) = rrtl_store().lock()
+                && let Some(disk) = st.ensure_disk()
+                && let Some(slice) = disk.append_zlib(
+                    seg_id,
+                    branch_id,
+                    parent_seg_id,
+                    RRTL_STREAM_MOBS,
+                    start_tick,
+                    end_tick,
+                    data,
+                )
+            {
+                st.stats.spilled_blobs += 1;
+                *blob = RrtlBlob::DiskZlib { slice, raw_len };
+                return true;
+            }
+        }
+        RrtlBlob::DiskZlib { .. } => return false,
     }
     false
 }
@@ -512,7 +634,7 @@ pub fn rrtl_decode_blob_raw(blob: &RrtlBlob) -> Option<Vec<u8>> {
 pub fn rrtl_blob_to_lz4_pair(blob: &RrtlBlob) -> Option<(Vec<u8>, usize)> {
     match blob {
         RrtlBlob::RamLz4 { data, raw_len } => Some((data.clone(), *raw_len)),
-        RrtlBlob::DiskZlib { .. } => {
+        RrtlBlob::RamZlib { .. } | RrtlBlob::DiskZlib { .. } => {
             let raw = rrtl_decode_blob_raw(blob)?;
             let raw_len = raw.len();
             let data = Compression::Lz4.encode(&raw).unwrap_or(raw);

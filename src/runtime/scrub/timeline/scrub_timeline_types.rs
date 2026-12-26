@@ -282,7 +282,6 @@ pub fn mob_template_visuals_match(a: &Mob, b: &Mob) -> bool {
         && a.glowing == b.glowing
         && (a.fire_ticks > 0) == (b.fire_ticks > 0)
         && (a.ticks_frozen > 0) == (b.ticks_frozen > 0)
-        && a.standing_on == b.standing_on
         && a.extra.model_scale.to_bits() == b.extra.model_scale.to_bits()
         && a.extra.crouching == b.extra.crouching
         && a.extra.avatar_pose == b.extra.avatar_pose
@@ -325,10 +324,6 @@ pub fn mob_template_visuals_match(a: &Mob, b: &Mob) -> bool {
         && a.extra.swing_stab == b.extra.swing_stab
         && a.extra.flag == b.extra.flag
         && a.extra.flag2 == b.extra.flag2
-        && a.extra.ints == b.extra.ints
-        && a.extra.scratch == b.extra.scratch
-        && a.extra.counter == b.extra.counter
-        && a.extra.counter2 == b.extra.counter2
         && a.extra.mount == b.extra.mount
         && a.extra.rider == b.extra.rider
         && a.extra.left_handed == b.extra.left_handed

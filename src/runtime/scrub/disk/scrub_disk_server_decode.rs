@@ -159,7 +159,7 @@ pub fn disk_to_server_tick(
         ticked_entities_through: d.ticked_entities_through,
         det_rng_uniquifier: d.det_rng_uniquifier,
         tnt_seq: Arc::new(d.tnt_seq.clone()),
-        ordered_state: OrderedStateSnapshot::default(),
+        ordered_state: Arc::new(OrderedStateSnapshot::default()),
         cat_tick: d.cat_tick,
         phantom_tick: d.phantom_tick,
         patrol_next_tick: d.patrol_next_tick,

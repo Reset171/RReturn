@@ -14,6 +14,7 @@ use super::scrub_disk_store::{
 use super::scrub_disk_types::DiskServerSegMeta;
 use super::scrub_perf::*;
 use super::scrub_server_diff::*;
+use super::scrub_server_entity_cow::*;
 use super::scrub_server_journal::*;
 use super::scrub_server_types::*;
 use super::snapshots::*;
@@ -374,17 +375,21 @@ impl ServerScrubJournal {
                     block_events: (*lrec.block_events).clone(),
                     hoppers: (*lrec.hoppers).clone(),
                     mobs: Arc::new(mobs),
-                    dropped: Arc::clone(&lrec.dropped),
-                    orbs: Arc::clone(&lrec.orbs),
+                    dropped: materialize_dropped(&lrec.dropped, lrec.dropped_age_delta),
+                    orbs: materialize_orbs(&lrec.orbs, lrec.orbs_age_delta),
                     projectiles: Arc::clone(&lrec.projectiles),
                     boats: Arc::clone(&lrec.boats),
-                    carts: Arc::clone(&lrec.carts),
+                    carts: materialize_carts(
+                        &lrec.carts,
+                        lrec.carts_tick_delta,
+                        lrec.carts_last_tick,
+                    ),
                     tnts: Arc::clone(&lrec.tnts),
                     falling: Arc::clone(&lrec.falling),
                     paintings: Arc::clone(&lrec.paintings),
                     item_frames: Arc::clone(&lrec.item_frames),
                     armor_stands: Arc::clone(&lrec.armor_stands),
-                    cushions: Arc::clone(&lrec.cushions),
+                    cushions: materialize_cushions(&lrec.cushions, lrec.cushions_check_delta),
                     others: Arc::clone(&lrec.others),
                     crystals: Arc::clone(&lrec.crystals),
                     join_stamps: [None; 13],
@@ -445,7 +450,7 @@ impl ServerScrubJournal {
             world_spawn_angle: rec.world_spawn_angle,
             next_entity: rec.next_entity,
             ticked_entities_through: rec.ticked_entities_through,
-            ordered_state: rec.ordered_state.clone(),
+            ordered_state: (*rec.ordered_state).clone(),
             cat_tick: rec.cat_tick,
             phantom_tick: rec.phantom_tick,
             patrol_next_tick: rec.patrol_next_tick,

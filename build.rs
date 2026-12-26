@@ -76,6 +76,7 @@ const RUNTIME_FILES: &[&str] = &[
     "scrub/server/scrub_server_journal.rs",
     "scrub/server/scrub_server_cow.rs",
     "scrub/server/scrub_server_cow_diffs.rs",
+    "scrub/server/scrub_server_entity_cow.rs",
     "scrub/server/scrub_server_diff.rs",
     "scrub/server/scrub_server_parked.rs",
     "scrub/server/scrub_server.rs",

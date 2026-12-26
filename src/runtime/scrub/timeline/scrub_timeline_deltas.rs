@@ -68,7 +68,7 @@ use super::scrub_timeline::*;
 
 impl ScrubHistoryRing {
     pub fn maybe_seal_client_segment(&mut self) {
-        if !self.startup_pools_resolved || self.unsealed_inline_frames < RRTL_SEGMENT_TICKS * 2 {
+        if !self.startup_pools_resolved || self.unsealed_inline_frames < RRTL_SEGMENT_TICKS {
             return;
         }
         let mut indices = Vec::with_capacity(RRTL_SEGMENT_TICKS);

@@ -35,6 +35,7 @@ use std::{
 
 use super::scrub_server_cow::*;
 use super::scrub_server_cow_diffs::*;
+use super::scrub_server_entity_cow::*;
 
 pub fn capture_cow_level_direct(
     game: &Game<'_>,
@@ -81,8 +82,7 @@ pub fn capture_cow_level_direct(
     );
     let (be_ticker_order, be_asleep) = diff_be_tick_meta_cow(world, prev, force_full);
 
-    let block_names = if !force_full
-        && prev.world_revision == world.revision
+    let block_names = if prev.world_revision == world.revision
         && let Some(p) = &prev.block_names
         && p.len() == world.block_names.len()
     {
@@ -93,8 +93,7 @@ pub fn capture_cow_level_direct(
         arc
     };
 
-    let be_attachments = if !force_full
-        && chunk_changes.is_empty()
+    let be_attachments = if chunk_changes.is_empty()
         && be_changes.is_empty()
         && let Some(p) = &prev.be_attachments
     {
@@ -109,8 +108,7 @@ pub fn capture_cow_level_direct(
         arc
     };
 
-    let world_attachments = if !force_full
-        && prev.world_revision == world.revision
+    let world_attachments = if prev.world_revision == world.revision
         && let Some(p) = &prev.world_attachments
     {
         Arc::clone(p)
@@ -122,8 +120,7 @@ pub fn capture_cow_level_direct(
     prev.world_revision = world.revision;
 
     let b_tag = game.border.pack();
-    let border = if !force_full
-        && prev.border_tag.as_ref() == Some(&b_tag)
+    let border = if prev.border_tag.as_ref() == Some(&b_tag)
         && let Some(p) = &prev.border
     {
         Arc::clone(p)
@@ -136,8 +133,7 @@ pub fn capture_cow_level_direct(
 
     let inhabited_changes = diff_inhabited_cow(&world.inhabited, prev, force_full);
 
-    let forced_chunks = if !force_full
-        && let Some(p) = &prev.forced_chunks
+    let forced_chunks = if let Some(p) = &prev.forced_chunks
         && **p == game.streaming.forced
     {
         Arc::clone(p)
@@ -147,20 +143,6 @@ pub fn capture_cow_level_direct(
         arc
     };
 
-    macro_rules! cow_stamped {
-        ($field:ident, $stamp_field:ident, $live:expr) => {{
-            let st = $live.stamp();
-            if !force_full && prev.$stamp_field == Some(st) && prev.$field.is_some() {
-                Arc::clone(prev.$field.as_ref().unwrap())
-            } else {
-                let arc = Arc::new($live.clone());
-                prev.$stamp_field = Some(st);
-                prev.$field = Some(Arc::clone(&arc));
-                arc
-            }
-        }};
-    }
-
     macro_rules! cow_stamped_or_empty {
         ($field:ident, $stamp_field:ident, $live:expr, $empty_fn:expr) => {{
             if $live.is_empty() {
@@ -169,7 +151,7 @@ pub fn capture_cow_level_direct(
                 $empty_fn()
             } else {
                 let st = $live.stamp();
-                if !force_full && prev.$stamp_field == Some(st) && prev.$field.is_some() {
+                if prev.$stamp_field == Some(st) && prev.$field.is_some() {
                     Arc::clone(prev.$field.as_ref().unwrap())
                 } else {
                     let arc = Arc::new($live.clone());
@@ -187,14 +169,15 @@ pub fn capture_cow_level_direct(
     let m_mobs_1 = StatmMem::current();
     record_mem_cow_mobs(game.world.game_time, m_mobs_0, m_mobs_1, mob_changes.len());
 
-    let dropped = cow_stamped!(dropped, dropped_stamp, game.dropped);
-    let orbs = cow_stamped!(orbs, orbs_stamp, game.orbs);
-    let tnts = cow_stamped!(tnts, tnts_stamp, game.tnts);
-    let paintings = cow_stamped!(paintings, paintings_stamp, game.paintings);
-    let item_frames = cow_stamped!(item_frames, frames_stamp, game.item_frames);
-    let armor_stands = cow_stamped!(armor_stands, stands_stamp, game.armor_stands);
-    let cushions = cow_stamped!(cushions, cushions_stamp, game.cushions);
-    let crystals = cow_stamped!(crystals, crystals_stamp, game.crystals);
+    let (dropped, dropped_age_delta) = cow_capture_dropped(&game.dropped, prev);
+    let (orbs, orbs_age_delta) = cow_capture_orbs(&game.orbs, prev);
+    let tnts = cow_stamped_or_empty!(tnts, tnts_stamp, game.tnts, empty_tnts);
+    let paintings = cow_capture_paintings(&game.paintings, prev);
+    let item_frames = cow_capture_item_frames(&game.item_frames, prev);
+    let armor_stands =
+        cow_stamped_or_empty!(armor_stands, stands_stamp, game.armor_stands, empty_armor_stands);
+    let (cushions, cushions_check_delta) = cow_capture_cushions(&game.cushions, prev);
+    let crystals = cow_stamped_or_empty!(crystals, crystals_stamp, game.crystals, empty_crystals);
 
     let projectiles = cow_stamped_or_empty!(
         projectiles,
@@ -203,7 +186,7 @@ pub fn capture_cow_level_direct(
         empty_proj
     );
     let boats = cow_stamped_or_empty!(boats, boats_stamp, game.boats, empty_boats);
-    let carts = cow_stamped_or_empty!(carts, carts_stamp, game.carts, empty_carts);
+    let (carts, carts_tick_delta, carts_last_tick) = cow_capture_carts(&game.carts, prev);
     let falling = cow_stamped_or_empty!(falling, falling_stamp, game.falling, empty_falling);
 
     let others = if game.others.is_empty() {
@@ -359,8 +342,7 @@ pub fn capture_cow_level_direct(
         Arc::new(game.hoppers.clone())
     };
 
-    let knot_ids = if !force_full
-        && let Some(p) = &prev.knot_ids
+    let knot_ids = if let Some(p) = &prev.knot_ids
         && **p == game.knot_ids
     {
         Arc::clone(p)
@@ -382,6 +364,7 @@ pub fn capture_cow_level_direct(
     );
 
     let raids_mem = if game.raiding.raids.map.is_empty() {
+        prev.raids_mem = None;
         Some(empty_raids())
     } else {
         let arc = Arc::new(game.raiding.raids.clone());
@@ -389,8 +372,7 @@ pub fn capture_cow_level_direct(
         Some(arc)
     };
     let cur_raid_runtime = capture_raiding_runtime(&game.raiding, dim);
-    let raid_runtime = if !force_full
-        && let Some(prev_rt) = prev.raid_runtime.as_ref()
+    let raid_runtime = if let Some(prev_rt) = prev.raid_runtime.as_ref()
         && **prev_rt == cur_raid_runtime
     {
         Arc::clone(prev_rt)
@@ -401,66 +383,122 @@ pub fn capture_cow_level_direct(
     };
 
     let chest_openers = if world.chest_openers.is_empty() {
+        prev.chest_openers = None;
         empty_chest_openers()
+    } else if let Some(p) = &prev.chest_openers
+        && p.len() == world.chest_openers.len()
+        && p.iter().all(|(k, v)| world.chest_openers.get(k) == Some(v))
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(world.chest_openers.iter().map(|(&k, &v)| (k, v)).collect())
+        let arc = Arc::new(world.chest_openers.iter().map(|(&k, &v)| (k, v)).collect());
+        prev.chest_openers = Some(Arc::clone(&arc));
+        arc
     };
     let shulker_anims = if game.be_anims.shulkers.is_empty() {
+        prev.shulker_anims = None;
         empty_shulker_anims()
     } else {
-        Arc::new(
+        let arc = Arc::new(
             game.be_anims
                 .shulkers
                 .iter()
                 .map(|(&k, v)| (k, v.clone()))
                 .collect(),
-        )
+        );
+        prev.shulker_anims = Some(Arc::clone(&arc));
+        arc
     };
     let gateway_anims = if game.be_anims.gateway_servers.is_empty() {
+        prev.gateway_anims = None;
         empty_gateway_anims()
     } else {
-        Arc::new(
+        let arc = Arc::new(
             game.be_anims
                 .gateway_servers
                 .iter()
                 .map(|(&k, &v)| (k, v))
                 .collect(),
-        )
+        );
+        prev.gateway_anims = Some(Arc::clone(&arc));
+        arc
     };
     let portals_entities = if game.portals.entities.is_empty() {
+        prev.portals_entities = None;
         empty_portals_entities()
     } else {
-        Arc::new(game.portals.entities.clone())
+        let arc = Arc::new(game.portals.entities.clone());
+        prev.portals_entities = Some(Arc::clone(&arc));
+        arc
     };
     let lectern_pulses = if game.lectern_pulses.is_empty() {
+        prev.lectern_pulses = None;
         empty_lectern_pulses()
+    } else if let Some(p) = &prev.lectern_pulses
+        && **p == game.lectern_pulses
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.lectern_pulses.clone())
+        let arc = Arc::new(game.lectern_pulses.clone());
+        prev.lectern_pulses = Some(Arc::clone(&arc));
+        arc
     };
     let lid_openers = if game.lid_openers.is_empty() {
+        prev.lid_openers = None;
         empty_lid_openers()
+    } else if let Some(p) = &prev.lid_openers
+        && **p == game.lid_openers
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.lid_openers.clone())
+        let arc = Arc::new(game.lid_openers.clone());
+        prev.lid_openers = Some(Arc::clone(&arc));
+        arc
     };
     let persist_passenger_slots = if game.persist.passenger_slots.is_empty() {
+        prev.persist_passenger_slots = None;
         empty_passenger_slots()
     } else {
-        Arc::new(game.persist.passenger_slots.clone())
+        let arc = Arc::new(game.persist.passenger_slots.clone());
+        prev.persist_passenger_slots = Some(Arc::clone(&arc));
+        arc
     };
     let last_hurt_by_player = if game.last_hurt_by_player.is_empty() {
+        prev.last_hurt_by_player = None;
         empty_hurt_by_player()
+    } else if let Some(p) = &prev.last_hurt_by_player
+        && **p == game.last_hurt_by_player
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.last_hurt_by_player.clone())
+        let arc = Arc::new(game.last_hurt_by_player.clone());
+        prev.last_hurt_by_player = Some(Arc::clone(&arc));
+        arc
     };
     let love_cause = if game.love_cause.is_empty() {
+        prev.love_cause = None;
         empty_love_cause()
+    } else if let Some(p) = &prev.love_cause
+        && **p == game.love_cause
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.love_cause.clone())
+        let arc = Arc::new(game.love_cause.clone());
+        prev.love_cause = Some(Arc::clone(&arc));
+        arc
     };
     let died = if game.died.is_empty() {
+        prev.died = None;
         empty_died()
+    } else if let Some(p) = &prev.died
+        && p.len() == game.died.len()
+        && p.iter().all(|id| game.died.contains(id))
+    {
+        Arc::clone(p)
     } else {
-        Arc::new(game.died.iter().copied().collect())
+        let arc = Arc::new(game.died.iter().copied().collect());
+        prev.died = Some(Arc::clone(&arc));
+        arc
     };
 
     CowLevelRecord {
@@ -495,16 +533,21 @@ pub fn capture_cow_level_direct(
         mob_changes,
         mob_order_changed,
         dropped,
+        dropped_age_delta,
         orbs,
+        orbs_age_delta,
         projectiles,
         boats,
         carts,
+        carts_tick_delta,
+        carts_last_tick,
         tnts,
         falling,
         paintings,
         item_frames,
         armor_stands,
         cushions,
+        cushions_check_delta,
         others,
         crystals,
         dragon: game

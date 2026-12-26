@@ -35,6 +35,7 @@ use std::{
 
 use super::scrub_server_cow::*;
 use super::scrub_server_cow_diffs::*;
+use super::scrub_server_entity_cow::*;
 
 pub fn capture_cow_parked_direct(
     game: &Game<'_>,
@@ -128,20 +129,6 @@ pub fn capture_cow_parked_direct(
         arc
     };
 
-    macro_rules! cow_stamped {
-        ($field:ident, $stamp_field:ident, $live:expr) => {{
-            let st = $live.stamp();
-            if !force_full && prev.$stamp_field == Some(st) && prev.$field.is_some() {
-                Arc::clone(prev.$field.as_ref().unwrap())
-            } else {
-                let arc = Arc::new($live.clone());
-                prev.$stamp_field = Some(st);
-                prev.$field = Some(Arc::clone(&arc));
-                arc
-            }
-        }};
-    }
-
     macro_rules! cow_stamped_or_empty {
         ($field:ident, $stamp_field:ident, $live:expr, $empty_fn:expr) => {{
             if $live.is_empty() {
@@ -150,7 +137,7 @@ pub fn capture_cow_parked_direct(
                 $empty_fn()
             } else {
                 let st = $live.stamp();
-                if !force_full && prev.$stamp_field == Some(st) && prev.$field.is_some() {
+                if prev.$stamp_field == Some(st) && prev.$field.is_some() {
                     Arc::clone(prev.$field.as_ref().unwrap())
                 } else {
                     let arc = Arc::new($live.clone());
@@ -164,14 +151,15 @@ pub fn capture_cow_parked_direct(
 
     let (mob_changes, mob_order_changed) =
         diff_mobs_cow(&parked.mobs, &mut prev.mobs, &mut prev.mob_order, force_full);
-    let dropped = cow_stamped!(dropped, dropped_stamp, parked.dropped);
-    let orbs = cow_stamped!(orbs, orbs_stamp, parked.orbs);
-    let tnts = cow_stamped!(tnts, tnts_stamp, parked.tnts);
-    let paintings = cow_stamped!(paintings, paintings_stamp, parked.paintings);
-    let item_frames = cow_stamped!(item_frames, frames_stamp, parked.item_frames);
-    let armor_stands = cow_stamped!(armor_stands, stands_stamp, parked.armor_stands);
-    let cushions = cow_stamped!(cushions, cushions_stamp, parked.cushions);
-    let crystals = cow_stamped!(crystals, crystals_stamp, parked.crystals);
+    let (dropped, dropped_age_delta) = cow_capture_dropped(&parked.dropped, prev);
+    let (orbs, orbs_age_delta) = cow_capture_orbs(&parked.orbs, prev);
+    let tnts = cow_stamped_or_empty!(tnts, tnts_stamp, parked.tnts, empty_tnts);
+    let paintings = cow_capture_paintings(&parked.paintings, prev);
+    let item_frames = cow_capture_item_frames(&parked.item_frames, prev);
+    let armor_stands =
+        cow_stamped_or_empty!(armor_stands, stands_stamp, parked.armor_stands, empty_armor_stands);
+    let (cushions, cushions_check_delta) = cow_capture_cushions(&parked.cushions, prev);
+    let crystals = cow_stamped_or_empty!(crystals, crystals_stamp, parked.crystals, empty_crystals);
 
     let projectiles = cow_stamped_or_empty!(
         projectiles,
@@ -180,7 +168,7 @@ pub fn capture_cow_parked_direct(
         empty_proj
     );
     let boats = cow_stamped_or_empty!(boats, boats_stamp, parked.boats, empty_boats);
-    let carts = cow_stamped_or_empty!(carts, carts_stamp, parked.carts, empty_carts);
+    let (carts, carts_tick_delta, carts_last_tick) = cow_capture_carts(&parked.carts, prev);
     let falling = cow_stamped_or_empty!(falling, falling_stamp, parked.falling, empty_falling);
 
     let others = if parked.others.is_empty() {
@@ -439,16 +427,21 @@ pub fn capture_cow_parked_direct(
         mob_changes,
         mob_order_changed,
         dropped,
+        dropped_age_delta,
         orbs,
+        orbs_age_delta,
         projectiles,
         boats,
         carts,
+        carts_tick_delta,
+        carts_last_tick,
         tnts,
         falling,
         paintings,
         item_frames,
         armor_stands,
         cushions,
+        cushions_check_delta,
         others,
         crystals,
         dragon: parked

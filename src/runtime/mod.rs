@@ -142,6 +142,8 @@ pub mod scrub_server_journal;
 pub mod scrub_server_cow;
 #[path = "scrub/server/scrub_server_cow_diffs.rs"]
 pub mod scrub_server_cow_diffs;
+#[path = "scrub/server/scrub_server_entity_cow.rs"]
+pub mod scrub_server_entity_cow;
 #[path = "scrub/server/scrub_server_diff.rs"]
 pub mod scrub_server_diff;
 #[path = "scrub/server/scrub_server_parked.rs"]
@@ -310,6 +312,7 @@ pub use scrub_server_types::*;
 pub use scrub_server_journal::*;
 pub use scrub_server_cow::*;
 pub use scrub_server_cow_diffs::*;
+pub use scrub_server_entity_cow::*;
 pub use scrub_server_diff::*;
 pub use scrub_server_parked::*;
 pub use scrub_server::*;

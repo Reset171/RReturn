@@ -286,12 +286,22 @@ pub fn cow_level_to_disk(
             .map(|(id, opt)| (*id, opt.as_deref().map(|m| mob_full_to_disk(m, None, reg))))
             .collect(),
         mob_order_changed: l.mob_order_changed.as_deref().cloned(),
-        dropped_nbt: cow_field_if_changed(prev.map(|p| &p.dropped), &l.dropped, |j| {
-            j.iter().map(item_entity_to_disk_server).collect()
-        }),
-        orbs_nbt: cow_field_if_changed(prev.map(|p| &p.orbs), &l.orbs, |j| {
-            j.iter().map(orb_to_disk_server).collect()
-        }),
+        dropped_nbt: {
+            let mat = materialize_dropped(&l.dropped, l.dropped_age_delta);
+            let p = prev
+                .filter(|p| p.dropped_age_delta == 0 && l.dropped_age_delta == 0)
+                .map(|p| &p.dropped);
+            cow_field_if_changed(p, &mat, |j| {
+                j.iter().map(item_entity_to_disk_server).collect()
+            })
+        },
+        orbs_nbt: {
+            let mat = materialize_orbs(&l.orbs, l.orbs_age_delta);
+            let p = prev
+                .filter(|p| p.orbs_age_delta == 0 && l.orbs_age_delta == 0)
+                .map(|p| &p.orbs);
+            cow_field_if_changed(p, &mat, |j| j.iter().map(orb_to_disk_server).collect())
+        },
         projectiles_nbt: cow_field_if_changed(
             prev.map(|p| &p.projectiles),
             &l.projectiles,
@@ -300,9 +310,18 @@ pub fn cow_level_to_disk(
         boats_nbt: cow_field_if_changed(prev.map(|p| &p.boats), &l.boats, |j| {
             j.iter().map(boat_to_disk_server).collect()
         }),
-        carts_nbt: cow_field_if_changed(prev.map(|p| &p.carts), &l.carts, |j| {
-            j.iter().map(cart_to_disk_server).collect()
-        }),
+        carts_nbt: {
+            let mat = materialize_carts(&l.carts, l.carts_tick_delta, l.carts_last_tick);
+            let p = prev
+                .filter(|p| {
+                    p.carts_tick_delta == 0
+                        && l.carts_tick_delta == 0
+                        && p.carts_last_tick.is_none()
+                        && l.carts_last_tick.is_none()
+                })
+                .map(|p| &p.carts);
+            cow_field_if_changed(p, &mat, |j| j.iter().map(cart_to_disk_server).collect())
+        },
         tnts_nbt: cow_field_if_changed(prev.map(|p| &p.tnts), &l.tnts, |j| {
             j.iter().map(tnt_to_disk_server).collect()
         }),
@@ -361,19 +380,25 @@ pub fn cow_level_to_disk(
                     .collect()
             },
         ),
-        cushions_nbt: cow_field_if_changed(prev.map(|p| &p.cushions), &l.cushions, |j| {
-            j.iter()
-                .map(|c| {
-                    (
-                        c.id,
-                        [c.position.x, c.position.y, c.position.z],
-                        c.pos,
-                        c.yaw,
-                        c.color,
-                    )
-                })
-                .collect()
-        }),
+        cushions_nbt: {
+            let mat = materialize_cushions(&l.cushions, l.cushions_check_delta);
+            let p = prev
+                .filter(|p| p.cushions_check_delta == 0 && l.cushions_check_delta == 0)
+                .map(|p| &p.cushions);
+            cow_field_if_changed(p, &mat, |j| {
+                j.iter()
+                    .map(|c| {
+                        (
+                            c.id,
+                            [c.position.x, c.position.y, c.position.z],
+                            c.pos,
+                            c.yaw,
+                            c.color,
+                        )
+                    })
+                    .collect()
+            })
+        },
         others: cow_field_if_changed(prev.map(|p| &p.others), &l.others, |j| {
             j.iter()
                 .map(|o| DiskOtherEntityEntry {

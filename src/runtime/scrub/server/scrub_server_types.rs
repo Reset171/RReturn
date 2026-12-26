@@ -32,7 +32,7 @@ use std::{
 pub const MAX_SERVER_SCRUB_TICKS: usize = 24_000;
 pub const SERVER_SEGMENT_TICKS: usize = RRTL_SEGMENT_TICKS;
 pub const HOT_MOB_SEGMENTS: usize = 1;
-pub const HEADER_KEYFRAME_STRIDE: usize = 5;
+pub const HEADER_KEYFRAME_STRIDE: usize = 24;
 
 #[derive(Clone)]
 pub struct CowGuestRecord {
@@ -226,6 +226,8 @@ pub struct CowGuestPrev {
     pub saved: Option<Arc<Option<Tag>>>,
     pub attachments: Option<Arc<horizon_mod_runtime::attachments::ResidentAttachments>>,
     pub recipe_book: Option<Arc<horizon_client::recipe_book::Settings>>,
+    pub effects: Option<Arc<Vec<horizon_client::effects::EffectInstance>>>,
+    pub cooldowns: Option<Arc<horizon_client::cooldowns::Cooldowns>>,
     pub motion: Option<Arc<horizon_client::motion::PlayerMotion>>,
     pub play_continuity: Option<Arc<GuestPlayContinuitySnapshot>>,
 }
@@ -263,17 +265,22 @@ pub struct CowLevelRecord {
     pub mob_changes: Vec<(u32, Option<Arc<super::super::Mob>>)>,
     pub mob_order_changed: Option<Arc<Vec<u32>>>,
     pub dropped: Arc<horizon_client::join_seq::JoinList<super::super::ItemEntity>>,
+    pub dropped_age_delta: u32,
     pub orbs: Arc<horizon_client::join_seq::JoinList<super::super::ExperienceOrb>>,
+    pub orbs_age_delta: u32,
     pub projectiles:
         Arc<horizon_client::join_seq::JoinList<horizon_client::projectiles::Projectile, false>>,
     pub boats: Arc<horizon_client::join_seq::JoinList<horizon_gameplay::boats::Boat, false>>,
     pub carts: Arc<horizon_client::join_seq::JoinList<horizon_gameplay::minecarts::Minecart, false>>,
+    pub carts_tick_delta: i32,
+    pub carts_last_tick: Option<Option<u64>>,
     pub tnts: Arc<horizon_client::join_seq::JoinList<horizon_gameplay::tnt::PrimedTnt>>,
     pub falling: Arc<horizon_client::join_seq::JoinList<Box<super::super::FallingBlock>, false>>,
     pub paintings: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Painting>>,
     pub item_frames: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>>,
     pub armor_stands: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>>,
     pub cushions: Arc<horizon_client::join_seq::JoinList<horizon_client::entities::Cushion>>,
+    pub cushions_check_delta: u32,
     pub others: Arc<horizon_client::join_seq::ResidentList<super::super::commands::OtherEntity>>,
     pub crystals: Arc<horizon_client::join_seq::JoinList<super::super::dragon::Crystal>>,
     pub dragon: Option<Arc<DragonSnapshot>>,
@@ -322,7 +329,7 @@ pub struct ServerTickRecord {
     pub ticked_entities_through: u32,
     pub det_rng_uniquifier: i64,
     pub tnt_seq: Arc<Vec<(u64, [i32; 3], u32)>>,
-    pub ordered_state: OrderedStateSnapshot,
+    pub ordered_state: Arc<OrderedStateSnapshot>,
     pub cat_tick: i32,
     pub phantom_tick: i32,
     pub patrol_next_tick: i32,
@@ -549,11 +556,43 @@ pub struct CowLevelPrev {
     pub persist_raw_hdr_arc: Option<Arc<HashMap<u32, Arc<Tag>>>>,
     pub raids_mem: Option<Arc<Raids>>,
     pub raid_runtime: Option<Arc<RaidRuntimeSnapshot>>,
+    pub died: Option<Arc<HashSet<u32>>>,
+    pub last_hurt_by_player: Option<Arc<HashMap<u32, super::super::combat::PlayerCredit>>>,
+    pub love_cause: Option<Arc<HashMap<u32, Option<u32>>>>,
+    pub persist_passenger_slots:
+        Option<Arc<HashMap<u32, Vec<super::super::persist::PassengerSlot>>>>,
+    pub lid_openers: Option<Arc<HashMap<(i32, i32, i32), i32>>>,
+    pub lectern_pulses: Option<Arc<Vec<((i32, i32, i32), i32)>>>,
+    pub portals_entities:
+        Option<Arc<HashMap<u32, horizon_client::nether_portal::PortalState>>>,
+    pub chest_openers: Option<Arc<Vec<((i32, i32, i32), (i32, f64))>>>,
+    pub shulker_anims:
+        Option<Arc<Vec<([i32; 3], horizon_client::block_entity_anim::Shulker)>>>,
+    pub gateway_anims:
+        Option<Arc<Vec<([i32; 3], horizon_client::block_entity_anim::EndGateway)>>>,
+    pub hoppers: Option<Arc<FxHashMap<(i32, i32, i32), super::super::machines::HopperState>>>,
+    pub comparator_outputs: Option<Arc<FxHashMap<BlockPos, i32>>>,
+    pub torch_toggles: Option<Arc<Vec<(BlockPos, i64)>>>,
+    pub moving_pistons: Option<Arc<Vec<(BlockPos, MovingPiston)>>>,
+    pub piston_pushes: Option<Arc<Vec<(BlockPos, MovingPiston, f32)>>>,
+    pub block_events: Option<Arc<VecDeque<BlockEventData>>>,
 }
 
 #[derive(Default)]
 pub struct CowGlobalPrev {
     pub anchor_ids: Option<Arc<HashSet<u128>>>,
+    pub rules: Option<Arc<GameRules>>,
+    pub ordered_state: Option<Arc<OrderedStateSnapshot>>,
+    pub command_clocks: Option<Arc<BTreeMap<String, (i64, super::super::chat::WorldClock)>>>,
+    pub fangs: Option<Arc<horizon_client::join_seq::ResidentList<super::super::fangs::Fangs>>>,
+    pub ominous_spawners: Option<Arc<Vec<(u32, Tag)>>>,
+    pub portals_entities:
+        Option<Arc<HashMap<u32, horizon_client::nether_portal::PortalState>>>,
+    pub lectern_pulses: Option<Arc<Vec<((i32, i32, i32), i32)>>>,
+    pub lid_openers: Option<Arc<HashMap<(i32, i32, i32), i32>>>,
+    pub entity_attachments: Option<Arc<FxHashMap<u32, Attachments>>>,
+    pub guest_attachments: Option<Arc<HashMap<u128, Attachments>>>,
+    pub scheduled_events: Option<Arc<Vec<Scheduled>>>,
     pub border_tag: Option<Tag>,
     pub border: Option<Arc<WorldBorder>>,
     pub bossbars: Option<Arc<Tag>>,

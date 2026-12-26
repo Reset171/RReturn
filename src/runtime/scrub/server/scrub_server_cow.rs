@@ -201,6 +201,61 @@ pub fn cow_capture_guests(
             p.saved = Some(Arc::clone(&arc));
             arc
         };
+        let effects = if g.effects.is_empty() {
+            if let Some(prev) = &p.effects
+                && prev.is_empty()
+            {
+                Arc::clone(prev)
+            } else {
+                static EMPTY_EFF: OnceLock<Arc<Vec<horizon_client::effects::EffectInstance>>> =
+                    OnceLock::new();
+                let arc = Arc::clone(EMPTY_EFF.get_or_init(|| Arc::new(Vec::new())));
+                p.effects = Some(Arc::clone(&arc));
+                arc
+            }
+        } else if let Some(prev) = &p.effects
+            && **prev == g.effects
+        {
+            Arc::clone(prev)
+        } else {
+            let arc = Arc::new(g.effects);
+            p.effects = Some(Arc::clone(&arc));
+            arc
+        };
+        let cooldowns = if g.cooldowns.is_empty() {
+            if let Some(prev) = &p.cooldowns
+                && prev.is_empty()
+            {
+                Arc::clone(prev)
+            } else {
+                static EMPTY_CD: OnceLock<Arc<horizon_client::cooldowns::Cooldowns>> =
+                    OnceLock::new();
+                let arc = Arc::clone(EMPTY_CD.get_or_init(|| Arc::new(Default::default())));
+                p.cooldowns = Some(Arc::clone(&arc));
+                arc
+            }
+        } else {
+            let same = p.cooldowns.as_ref().is_some_and(|prev| {
+                if prev.is_empty() {
+                    return false;
+                }
+                let mut a: Vec<(&str, i32)> = prev.remaining().map(|(k, v)| (k.as_ref(), v)).collect();
+                let mut b: Vec<(&str, i32)> = g.cooldowns.remaining().map(|(k, v)| (k.as_ref(), v)).collect();
+                if a.len() != b.len() {
+                    return false;
+                }
+                a.sort_unstable();
+                b.sort_unstable();
+                a == b
+            });
+            if same {
+                Arc::clone(p.cooldowns.as_ref().unwrap())
+            } else {
+                let arc = Arc::new(g.cooldowns);
+                p.cooldowns = Some(Arc::clone(&arc));
+                arc
+            }
+        };
         let attachments = if !force_full
             && let Some(prev) = &p.attachments
         {
@@ -305,11 +360,11 @@ pub fn cow_capture_guests(
             selected: g.selected,
             craft_grid,
             craft_result,
-            effects: Arc::new(g.effects),
+            effects,
             effects_tick_count: g.effects_tick_count,
             effects_changes: g.effects_changes,
             shield_cooldown: g.shield_cooldown,
-            cooldowns: Arc::new(g.cooldowns),
+            cooldowns,
             recipe_book,
             advancements,
             stats,

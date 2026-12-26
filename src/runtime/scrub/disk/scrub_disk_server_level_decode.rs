@@ -277,11 +277,13 @@ pub fn disk_to_cow_level(
                 .filter_map(|(id, nbt, rt)| disk_server_to_item_entity(*id, nbt, rt))
                 .collect()
         }),
+        dropped_age_delta: 0,
         orbs: cow_decode_or_prev(prev.map(|p| &p.orbs), d.orbs_nbt.as_ref(), |v| {
             v.iter()
                 .filter_map(|(id, nbt, ticks)| disk_server_to_orb(*id, nbt, *ticks))
                 .collect()
         }),
+        orbs_age_delta: 0,
         projectiles: cow_decode_or_prev(
             prev.map(|p| &p.projectiles),
             d.projectiles_nbt.as_ref(),
@@ -293,6 +295,8 @@ pub fn disk_to_cow_level(
         carts: cow_decode_or_prev(prev.map(|p| &p.carts), d.carts_nbt.as_ref(), |v| {
             v.iter().filter_map(disk_server_to_cart).collect()
         }),
+        carts_tick_delta: 0,
+        carts_last_tick: None,
         tnts: cow_decode_or_prev(prev.map(|p| &p.tnts), d.tnts_nbt.as_ref(), |v| {
             v.iter().map(disk_server_to_tnt).collect()
         }),
@@ -372,6 +376,7 @@ pub fn disk_to_cow_level(
                 })
                 .collect()
         }),
+        cushions_check_delta: 0,
         others: cow_decode_or_prev(prev.map(|p| &p.others), d.others.as_ref(), |v| {
             v.iter()
                 .filter_map(|o| {

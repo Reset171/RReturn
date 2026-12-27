@@ -68,7 +68,46 @@ fn record_live_file_sha(path: &Path, sha: &str) {
     }
 }
 
-fn file_matches_sha_stat_cached(path: &Path, expected_len: u64, expected_sha: &str) -> bool {
+fn read_full_or_eof(f: &mut fs::File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut total = 0usize;
+    while total < buf.len() {
+        match f.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(total)
+}
+
+fn files_equal_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    let mut fa = fs::File::open(a)?;
+    let mut fb = fs::File::open(b)?;
+    let mut ba = [0u8; 64 * 1024];
+    let mut bb = [0u8; 64 * 1024];
+    loop {
+        let na = read_full_or_eof(&mut fa, &mut ba)?;
+        let nb = read_full_or_eof(&mut fb, &mut bb)?;
+        if na != nb {
+            return Ok(false);
+        }
+        if na == 0 {
+            return Ok(true);
+        }
+        if ba[..na] != bb[..nb] {
+            return Ok(false);
+        }
+    }
+}
+
+fn file_matches_object_stat_cached(
+    path: &Path,
+    obj: &Path,
+    expected_len: u64,
+    expected_sha: &str,
+    force: bool,
+) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
@@ -76,31 +115,33 @@ fn file_matches_sha_stat_cached(path: &Path, expected_len: u64, expected_sha: &s
         return false;
     }
     let stamp = read_file_stat_stamp(&meta);
-    let now_nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as i128)
-        .unwrap_or(0);
-    let racy = now_nanos <= 0
-        || (now_nanos - stamp.mtime_nanos).abs() < RACY_STAT_GUARD_NANOS
-        || (now_nanos - stamp.ctime_nanos).abs() < RACY_STAT_GUARD_NANOS;
-    if !racy
-        && let Ok(map) = live_file_sha_cache().lock()
-        && let Some((c_stamp, c_sha)) = map.get(path)
-        && *c_stamp == stamp
-    {
-        return c_sha == expected_sha;
+    if !force {
+        let now_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as i128)
+            .unwrap_or(0);
+        let racy = now_nanos <= 0
+            || (now_nanos - stamp.mtime_nanos).abs() < RACY_STAT_GUARD_NANOS
+            || (now_nanos - stamp.ctime_nanos).abs() < RACY_STAT_GUARD_NANOS;
+        if !racy
+            && let Ok(map) = live_file_sha_cache().lock()
+            && let Some((c_stamp, c_sha)) = map.get(path)
+            && *c_stamp == stamp
+        {
+            return c_sha == expected_sha;
+        }
     }
-    match sha256_file(path) {
-        Ok(live_sha) => {
+    match files_equal_bytes(path, obj) {
+        Ok(true) => {
             if let Ok(mut map) = live_file_sha_cache().lock() {
                 if map.len() >= MAX_LIVE_FILE_SHA_CACHE && !map.contains_key(path) {
                     map.clear();
                 }
-                map.insert(path.to_path_buf(), (stamp, live_sha.clone()));
+                map.insert(path.to_path_buf(), (stamp, expected_sha.to_owned()));
             }
-            live_sha == expected_sha
+            true
         }
-        Err(_) => false,
+        _ => false,
     }
 }
 
@@ -526,9 +567,9 @@ pub fn restore_commit_world_files(
             continue;
         }
         let dst = world_root.join(rel);
-        let skip = if !force && dst.is_file() {
+        let skip = if dst.is_file() {
             if let Ok(m_obj) = obj.metadata() {
-                file_matches_sha_stat_cached(&dst, m_obj.len(), sha)
+                file_matches_object_stat_cached(&dst, &obj, m_obj.len(), sha, force)
             } else {
                 false
             }

@@ -27,8 +27,8 @@ use std::{
 };
 
 use super::restore_streaming::{
-    resolve_rollback_target_dim, restore_future_mca_and_streaming,
-    sync_streaming_lit_from_world,
+    rebuild_streaming_with_fresh_save, resolve_rollback_target_dim,
+    restore_future_mca_and_streaming, sync_streaming_lit_from_world,
 };
 
 pub fn rollback_checkpoint_on_server(game: &mut Game<'_>) -> bool {
@@ -299,7 +299,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
         dim_override,
     );
 
-    let (need_force_disk, is_hot_rollback, disk_files_changed, disk_mca_changed) = match origin {
+    let (need_force_disk, is_hot_rollback, _disk_files_changed, disk_mca_changed) = match origin {
         RollbackOrigin::Commit { commit_id, .. } => {
             let need_force = !snap.disk_restored;
             let is_hot = game.dim == target_dim
@@ -316,22 +316,6 @@ pub fn apply_timeline_snapshot_on_server_opts(
         }
         RollbackOrigin::ScrubSnapshot { .. } => (false, true, 0, false),
     };
-
-    if need_disk_restore || !is_hot_rollback || disk_files_changed > 0 {
-        let t_savedir = std::time::Instant::now();
-        let new_save = horizon_client::save::SaveDir::new(
-            game.save.root.clone(),
-            game.save.shape,
-        );
-        if let Some(tables) = game.save.tables.get() {
-            let _ = new_save.tables.set(Arc::clone(tables));
-        } else {
-            let tables = Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets));
-            let _ = new_save.tables.set(tables);
-        }
-        game.save = Arc::new(new_save);
-        bench_accum(Phase::SaveDirStreaming, t_savedir);
-    }
 
     bench_add_players(snap.guests.len());
 
@@ -725,19 +709,12 @@ pub fn apply_timeline_snapshot_on_server_opts(
         if let Some(level_snap) = snap.levels.get(&dim)
             && game.enter_level(dim).is_ok()
         {
-            if need_disk_restore || !is_hot_rollback || disk_files_changed > 0 {
-                let new_save = horizon_client::save::SaveDir::new(
-                    game.save.root.clone(),
-                    game.save.shape,
-                );
-                if let Some(tables) = game.save.tables.get() {
-                    let _ = new_save.tables.set(Arc::clone(tables));
-                } else {
-                    let tables =
-                        Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets));
-                    let _ = new_save.tables.set(tables);
-                }
-                game.save = Arc::new(new_save);
+            let dim_rebuilt = disk_mca_changed || deleted_region_files;
+            if dim_rebuilt {
+                let t_stream = std::time::Instant::now();
+                game.streaming.abort_generation();
+                rebuild_streaming_with_fresh_save(game, dim);
+                bench_accum(Phase::SaveDirStreaming, t_stream);
             }
             let diff = apply_level_snapshot_in_place_opts(
                 game,
@@ -747,15 +724,16 @@ pub fn apply_timeline_snapshot_on_server_opts(
                 snap.game_time,
                 is_scrub,
                 need_disk_restore,
-                need_streaming_rebuild,
+                need_streaming_rebuild || dim_rebuilt,
             );
-            let touched_chunks = if need_streaming_rebuild {
+            let touched_chunks = if need_streaming_rebuild || dim_rebuilt {
                 sync_streaming_lit_from_world(game)
             } else {
                 if !diff.removed_chunks.is_empty() {
                     let gone: FxHashSet<(i32, i32)> =
                         diff.removed_chunks.iter().copied().collect();
                     game.streaming.forget_columns(&mut game.world, &gone);
+                    let _ = game.streaming.release_columns(diff.removed_chunks.iter().copied());
                 }
                 sync_streaming_lit_for_chunks(game, &diff.changed_chunks)
             };
@@ -779,19 +757,6 @@ pub fn apply_timeline_snapshot_on_server_opts(
     }
     if game.dim != target_dim {
         let _ = game.enter_level(target_dim);
-        if need_disk_restore || !is_hot_rollback || disk_files_changed > 0 {
-            let new_save = horizon_client::save::SaveDir::new(
-                game.save.root.clone(),
-                game.save.shape,
-            );
-            if let Some(tables) = game.save.tables.get() {
-                let _ = new_save.tables.set(Arc::clone(tables));
-            } else {
-                let tables = Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets));
-                let _ = new_save.tables.set(tables);
-            }
-            game.save = Arc::new(new_save);
-        }
     }
 
     let mut active_diff: Option<LevelRestoreDiff> = None;
@@ -815,6 +780,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
             if !diff.removed_chunks.is_empty() {
                 let gone: FxHashSet<(i32, i32)> = diff.removed_chunks.iter().copied().collect();
                 game.streaming.forget_columns(&mut game.world, &gone);
+                let _ = game.streaming.release_columns(diff.removed_chunks.iter().copied());
             }
             sync_streaming_lit_for_chunks(game, &diff.changed_chunks)
         };
@@ -916,6 +882,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
         if let Some(pos) = restored_pos {
             game.streaming.center = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
         }
+        game.lan_update_streaming();
     }
     if ext.det_rng && snap.det_rng_uniquifier != 0 {
         set_det_rng_uniquifier(snap.det_rng_uniquifier);

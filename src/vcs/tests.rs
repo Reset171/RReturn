@@ -296,3 +296,63 @@ fn restore_world_files_racy_same_len_edit_is_never_skipped() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn restore_world_files_byte_exact_skips_identical_and_catches_tail_mca_edit() {
+    let root = temp_repo("byte_exact_mca");
+    let region_dir = root.join("dimensions/minecraft/overworld/region");
+    fs::create_dir_all(&region_dir).unwrap();
+    let mca_rel = "dimensions/minecraft/overworld/region/r.0.0.mca";
+    let mca_path = root.join(mca_rel);
+    let orig_mca = vec![0x5Au8; 192 * 1024 + 13];
+    fs::write(&mca_path, &orig_mca).unwrap();
+    fs::write(root.join("level.dat"), b"level_v1").unwrap();
+
+    let mut cache = HashMap::new();
+    let mut blobs = BTreeMap::new();
+    blobs.insert(
+        mca_rel.to_owned(),
+        ingest_file_to_store(&root, &mca_path, mca_rel, &mut cache).unwrap(),
+    );
+    blobs.insert(
+        "level.dat".to_owned(),
+        ingest_file_to_store(&root, &root.join("level.dat"), "level.dat", &mut cache).unwrap(),
+    );
+    let (rec, _) = prepare_new_commit_target(
+        &root,
+        None,
+        CommitKind::Manual,
+        "mca_exact".to_owned(),
+        10,
+        10,
+        1,
+        1,
+        "minecraft:overworld",
+        blobs,
+    )
+    .unwrap();
+
+    // Even with force=true, byte-identical files must not be rewritten or flag mca_changed.
+    let (changed0, mca0) = restore_commit_world_files(&root, &rec, true).unwrap();
+    assert_eq!(changed0, 0);
+    assert!(!mca0);
+
+    // Mutate only the very last byte of the .mca file (same length, inside racy window).
+    let mut edited_mca = orig_mca.clone();
+    *edited_mca.last_mut().unwrap() ^= 0xFF;
+    fs::write(&mca_path, &edited_mca).unwrap();
+
+    let (changed1, mca1) = restore_commit_world_files(&root, &rec, false).unwrap();
+    assert_eq!(changed1, 1);
+    assert!(mca1);
+    assert_eq!(fs::read(&mca_path).unwrap(), orig_mca);
+
+    // Mutate only non-.mca metadata -> changed=1, mca_changed=false.
+    fs::write(root.join("level.dat"), b"level_v2").unwrap();
+    let (changed2, mca2) = restore_commit_world_files(&root, &rec, false).unwrap();
+    assert_eq!(changed2, 1);
+    assert!(!mca2);
+    assert_eq!(fs::read(root.join("level.dat")).unwrap(), b"level_v1");
+
+    let _ = fs::remove_dir_all(&root);
+}

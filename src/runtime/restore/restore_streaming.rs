@@ -138,6 +138,172 @@ pub fn sync_streaming_lit_from_world(game: &mut Game<'_>) -> bool {
 }
 
 
+fn copy_streaming_settings_from(
+    dst: &mut horizon_client::streaming::Streaming,
+    src: &horizon_client::streaming::Streaming,
+    fallback_radius: i32,
+) {
+    dst.center = src.center;
+    dst.radius = if src.radius >= 0 {
+        src.radius
+    } else {
+        fallback_radius
+    };
+    dst.extra = src.extra.clone();
+    dst.mesh = src.mesh;
+    dst.paused = src.paused;
+    dst.forced = src.forced.clone();
+    dst.biome_zoom = src.biome_zoom;
+    dst.biome_blend = src.biome_blend;
+    dst.smooth_lighting = src.smooth_lighting;
+    dst.cutout_leaves = src.cutout_leaves;
+    dst.better_grass_mode = src.better_grass_mode;
+    dst.opaque_ice = src.opaque_ice;
+    dst.distant_detail.from = src.distant_detail.from;
+    dst.leaf_culling = src.leaf_culling;
+    dst.sky_light = src.sky_light;
+    dst.nether_shading = src.nether_shading;
+    dst.shader_pack = src.shader_pack;
+    dst.shader_pack_lighting = src.shader_pack_lighting;
+    dst.separate_ao = src.separate_ao;
+    dst.looks = src.looks;
+    dst.ray_looks = src.ray_looks;
+    dst.translucent_layers = Arc::clone(&src.translucent_layers);
+    dst.block_layers = Arc::clone(&src.block_layers);
+}
+
+fn try_rebuild_streaming_reusing_terrain(
+    game: &mut Game<'_>,
+    target_dim: Dim,
+    alias: &horizon_core::chunk_alias::LevelAlias,
+) -> bool {
+    if game.dim != target_dim || game.options.test_terrain {
+        return false;
+    }
+    let Some(terrain) = game.end.locator() else {
+        return false;
+    };
+    if terrain.is_flat() {
+        return false;
+    }
+    let Ok(mut save) = horizon_client::save::SaveDir::for_world(
+        &game.world_root,
+        target_dim.id(),
+        game.world.shape,
+    ) else {
+        return false;
+    };
+    save.enable_trusted_fluid_load();
+    if let Some(tables) = game.save.tables.get() {
+        let _ = save.tables.set(Arc::clone(tables));
+    } else if let Some(tables) = super::super::world_loading::build_save_tables(
+        &game.pack.assets,
+        &game.options.resources,
+        &game.res.core.item_data,
+        game.options.dedicated.is_none(),
+    ) {
+        let _ = save.tables.set(Arc::new(tables));
+    } else {
+        let tables = Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets));
+        let _ = save.tables.set(tables);
+    }
+    save.share_section_palettes(&game.save);
+    save.set_provenance(game.save.provenance_on());
+    if target_dim == Dim::End {
+        let _ = save.migrate_end_gateway_exits();
+    }
+    let fresh_save = Arc::new(save);
+    if target_dim == Dim::Overworld {
+        let old = Arc::new(horizon_client::old_world::SavedOldWorld::new(
+            Arc::clone(&fresh_save),
+            Arc::clone(&game.pack.assets),
+            Arc::clone(game.res.biomes()),
+            Arc::clone(terrain.generator_data()),
+        ));
+        let weak = Arc::downgrade(&old);
+        fresh_save.set_blending_lookup(Box::new(move |x, z| {
+            weak.upgrade().and_then(|o| o.calculated(x, z))
+        }));
+        terrain.set_old_world(old);
+    }
+    terrain.set_alias(alias.clone());
+    let save_ref = Arc::clone(&fresh_save);
+    terrain.set_saved_references(Arc::new(move |name, x, z| {
+        save_ref.start_references(x, z, name)
+    }));
+    let mut fresh_streaming = horizon_client::streaming::Streaming::new(
+        Arc::new(horizon_client::save::Persistent {
+            inner: terrain,
+            save: Arc::clone(&fresh_save),
+            registry: Arc::clone(&game.pack.assets),
+            biomes: Arc::clone(game.res.biomes()),
+        }),
+        game.pack.context_with(Arc::clone(game.res.biomes())),
+        game.res.threads(),
+    );
+    fresh_streaming.set_alias(alias.clone());
+    let slot_of = |id: &str| mod_api::TicketController::from_id(id).map(|c| c.slot());
+    fresh_streaming.load_forced(
+        fresh_save.load_forced_chunks(),
+        fresh_save.load_mod_tickets(slot_of),
+    );
+    if fresh_save.carries_mod_tickets().is_none() {
+        fresh_streaming.track_released_mod_tickets();
+    }
+    let fallback_radius = if game.options.execution_role.is_dedicated_server() {
+        -1
+    } else {
+        game.settings.render_distance
+    };
+    copy_streaming_settings_from(&mut fresh_streaming, &game.streaming, fallback_radius);
+    game.streaming = fresh_streaming;
+    game.save = fresh_save;
+    true
+}
+
+pub fn rebuild_streaming_with_fresh_save(game: &mut Game<'_>, target_dim: Dim) {
+    let alias = horizon_core::chunk_alias::LevelAlias::new(
+        super::super::chunk_alias::level_chunk_alias_for(target_dim.id(), game.level.seed),
+    );
+    if try_rebuild_streaming_reusing_terrain(game, target_dim, &alias) {
+        return;
+    }
+    if let Ok((mut fresh_streaming, fresh_save, _, _)) =
+        super::super::world_loading::make_streaming(
+            &game.res,
+            &game.pack,
+            &game.options,
+            &game.settings,
+            &game.world_root,
+            target_dim,
+            game.world.shape,
+            horizon_world::worldgen::decoration::DecorationSeeds::salted(
+                game.level.seed,
+                game.levels.feature_seed_salt(),
+            ),
+            game.levels.structure_seed_salt(),
+            &game.level.enabled_features,
+            game.res.biomes().clone(),
+            None,
+            Some(&game.save),
+            &alias,
+            game.level.world_gen_settings.as_ref(),
+            None,
+        )
+    {
+        let fallback_radius = fresh_streaming.radius;
+        copy_streaming_settings_from(&mut fresh_streaming, &game.streaming, fallback_radius);
+        if let Some(tables) = game.save.tables.get() {
+            let _ = fresh_save.tables.set(Arc::clone(tables));
+        } else {
+            let tables = Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets));
+            let _ = fresh_save.tables.set(tables);
+        }
+        game.streaming = fresh_streaming;
+        game.save = fresh_save;
+    }
+}
+
 pub fn restore_future_mca_and_streaming(
     game: &mut Game<'_>,
     snap: &TimelineSnapshot,
@@ -145,7 +311,7 @@ pub fn restore_future_mca_and_streaming(
     policy: &RollbackPolicy,
     target_dim: Dim,
     need_disk_restore: bool,
-    is_hot_rollback: bool,
+    _is_hot_rollback: bool,
     disk_mca_changed: bool,
     is_scrub: bool,
 ) -> (bool, bool) {
@@ -433,67 +599,47 @@ pub fn restore_future_mca_and_streaming(
     }
     bench_accum(Phase::FutureMca, t_mca);
 
+    if matches!(*origin, RollbackOrigin::Commit { .. })
+        && need_disk_restore
+        && !snap.offline_player_data.is_empty()
+    {
+        restore_offline_files(&snap.offline_player_data, policy, is_scrub);
+    }
+
     let streaming_active = game.streaming.busy()
         || game.streaming.terrain_loading()
         || game.streaming.pending() > 0;
-    let need_streaming_rebuild = need_disk_restore
-        || target_dim != game.dim
+    let need_fresh_save_dir = target_dim != game.dim
+        || !snap.levels.contains_key(&target_dim)
         || deleted_region_files
         || restored_unloaded_count > 0
-        || disk_mca_changed
-        || !is_hot_rollback
-        || streaming_active;
+        || disk_mca_changed;
+    let need_streaming_rebuild = need_fresh_save_dir || streaming_active;
     if need_streaming_rebuild {
         let t_stream = std::time::Instant::now();
-        if matches!(*origin, RollbackOrigin::Commit { .. })
-            && need_disk_restore
-            && !snap.offline_player_data.is_empty()
-        {
-            restore_offline_files(&snap.offline_player_data, policy, is_scrub);
-        }
         game.streaming.abort_generation();
         if game.dim != target_dim {
             let _ = game.enter_level(target_dim);
         }
-        let alias = horizon_core::chunk_alias::LevelAlias::new(
-            super::super::chunk_alias::level_chunk_alias_for(target_dim.id(), game.level.seed),
-        );
-        if let Ok((mut fresh_streaming, fresh_save, _, _)) =
-            super::super::world_loading::make_streaming(
-                &game.res,
-                &game.pack,
-                &game.options,
-                &game.settings,
-                &game.world_root,
-                target_dim,
-                game.world.shape,
-                horizon_world::worldgen::decoration::DecorationSeeds::salted(
-                    game.level.seed,
-                    game.levels.feature_seed_salt(),
-                ),
-                game.levels.structure_seed_salt(),
-                &game.level.enabled_features,
-                game.res.biomes().clone(),
-                None,
-                Some(&game.save),
-                &alias,
-                game.level.world_gen_settings.as_ref(),
-                None,
-            )
-        {
-            fresh_streaming.center = game.streaming.center;
-            fresh_streaming.extra = game.streaming.extra.clone();
-            fresh_streaming.mesh = game.streaming.mesh;
-            fresh_streaming.paused = game.streaming.paused;
-            fresh_streaming.forced = game.streaming.forced.clone();
-            if let Some(tables) = game.save.tables.get() {
-                let _ = fresh_save.tables.set(Arc::clone(tables));
-            } else {
-                let tables = Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets));
-                let _ = fresh_save.tables.set(tables);
+        if !need_fresh_save_dir {
+            let mut fresh_streaming = game.streaming.fork();
+            let slot_of = |id: &str| mod_api::TicketController::from_id(id).map(|c| c.slot());
+            fresh_streaming.load_forced(
+                game.save.load_forced_chunks(),
+                game.save.load_mod_tickets(slot_of),
+            );
+            if game.save.carries_mod_tickets().is_none() {
+                fresh_streaming.track_released_mod_tickets();
             }
+            let fallback_radius = if game.options.execution_role.is_dedicated_server() {
+                -1
+            } else {
+                game.settings.render_distance
+            };
+            copy_streaming_settings_from(&mut fresh_streaming, &game.streaming, fallback_radius);
             game.streaming = fresh_streaming;
-            game.save = fresh_save;
+        } else {
+            rebuild_streaming_with_fresh_save(game, target_dim);
         }
         bench_accum(Phase::SaveDirStreaming, t_stream);
     }

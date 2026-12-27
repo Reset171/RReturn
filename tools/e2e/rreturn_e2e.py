@@ -48,6 +48,7 @@ from tools.e2e.tests.gameplay.test_slots import (
     test_124_disk_checkpoint_reopen_entity_type_client_sync,
     test_155_fast_cow_hot_rollback_and_rrch_cold_load,
     test_157_slots_ui_management_and_screenshots,
+    test_165_chunk_unload_disk_rollback_fast_and_exact,
 )
 from tools.e2e.tests.gameplay.test_policies import test_12_policy_selective_inventory
 from tools.e2e.tests.gameplay.test_mod_api import (
@@ -505,6 +506,7 @@ def build_test_catalog():
         (162, "Test 162: Mod API Selective Player Merge and World Globals", "mod_api", test_162_api_selective_player_and_globals),
         (163, "Test 163: Mod API Scrub CLI and Scrub-Only Rules", "mod_api", test_163_api_scrub_cli_and_scrub_only_rules),
         (164, "Test 164: Operation Status HUD Badge and Settings Toggle", "world_settings", test_164_operation_status_hud_badge_and_toggle),
+        (165, "Test 165: Chunk Unload Disk Rollback Fast and Byte-Exact", "slots", test_165_chunk_unload_disk_rollback_fast_and_exact),
     ]
 
 

@@ -1187,3 +1187,116 @@ def test_157_slots_ui_management_and_screenshots(h):
         h.command("fill 7 69 7 14 74 16 minecraft:air")
         h.wait(2)
 
+
+def test_165_chunk_unload_disk_rollback_fast_and_exact(h):
+    """Test 165: Byte-exact disk rollback after chunk unloads avoids slow SHA-256 and full terrain reparse."""
+    setup_clean_env(h)
+    slot = "unload_fast_165"
+
+    def wait_streaming_idle(max_iters=35):
+        for _ in range(max_iters):
+            st = h.rreturn("status --json")
+            if isinstance(st, dict) and not st.get("streaming_busy", False):
+                return
+            h.wait(2)
+
+    try:
+        # Prepare far checkpoint region B (2920, 65, 2600) so it persists to .mca on disk.
+        h.tp(2920.5, 65.0, 2600.5)
+        wait_streaming_idle()
+        h.command("fill 2918 64 2598 2922 64 2602 minecraft:stone")
+        h.command("fill 2918 65 2598 2922 69 2602 minecraft:air")
+        h.command("kill @e[tag=t165_far]")
+        h.command("kill @e[tag=t165_future_far]")
+        h.command("setblock 2920 65 2601 minecraft:emerald_block")
+        h.command("summon minecraft:cow 2921.5 65.0 2600.5 {NoAI:1b,Tags:['t165_far']}")
+        h.wait(6)
+        assert "emerald_block" in h.block(2920, 65, 2601).get("block", ""), "Setup failed in region B"
+        assert h.has_entity("@e[tag=t165_far]"), "Setup cow missing in region B"
+
+        # Move to home region A (2600, 65, 2600) -> region B unloads & flushes to disk before save.
+        h.tp(2600.5, 65.0, 2600.5)
+        wait_streaming_idle()
+        h.command("fill 2598 64 2598 2602 64 2602 minecraft:stone")
+        h.command("fill 2598 65 2598 2602 69 2602 minecraft:air")
+        h.command("kill @e[tag=t165_home]")
+        h.command("setblock 2600 65 2601 minecraft:diamond_block")
+        h.command("summon minecraft:sheep 2601.5 65.0 2600.5 {NoAI:1b,Tags:['t165_home']}")
+        h.wait(8)
+        wait_streaming_idle()
+
+        h.rreturn(f"save {slot}")
+        h.wait(6)
+
+        # Phase 1: Mutate far region B, then travel far away so region B unloads mutated .mca to disk.
+        h.tp(2920.5, 65.0, 2600.5)
+        wait_streaming_idle()
+        h.command("setblock 2920 65 2601 minecraft:obsidian")
+        h.command("kill @e[tag=t165_far]")
+        h.command("summon minecraft:zombie 2921.5 65.0 2600.5 {NoAI:1b,Tags:['t165_future_far']}")
+        h.wait(4)
+        assert "obsidian" in h.block(2920, 65, 2601).get("block", ""), "Region B mutation failed"
+        assert not h.has_entity("@e[tag=t165_far]"), "Region B cow kill failed"
+        assert h.has_entity("@e[tag=t165_future_far]"), "Region B future zombie spawn failed"
+
+        h.tp(3450.5, 65.0, 2600.5)
+        wait_streaming_idle()
+        h.wait(6)
+
+        # Roll back to slot: must restore modified .mca cleanly and fast (reusing terrain + byte compare).
+        h.rreturn(f"load {slot}")
+        h.wait(6)
+        bj1 = (h.rreturn("bench --json") or {}).get("last_benchmark") or {}
+        assert bj1.get("disk_restored") is True, f"Expected disk restore after far chunk unloads: {bj1}"
+        assert bj1.get("streaming_ns", 999_999_999) < 25_000_000, (
+            f"Streaming rebuild still reparsed full terrain (>25 ms): {bj1}"
+        )
+        assert bj1.get("disk_files_ns", 999_999_999) < 40_000_000, (
+            f"Disk file restore too slow (>40 ms): {bj1}"
+        )
+        assert "diamond_block" in h.block(2600, 65, 2601).get("block", ""), "Home block not restored"
+        assert h.has_entity("@e[tag=t165_home]"), "Home sheep not restored"
+
+        # Phase 2: Immediate follow-up rollback (inside 2s racy window) must stay HOT RAM with no chain unload.
+        wait_streaming_idle()
+        h.command("setblock 2600 65 2601 minecraft:gold_block")
+        h.wait(2)
+        h.rreturn(f"load {slot}")
+        h.wait(4)
+        bj2 = (h.rreturn("bench --json") or {}).get("last_benchmark") or {}
+        assert bj2.get("is_hot_ram") is True and bj2.get("disk_restored") is False, (
+            f"Follow-up rollback after disk restore fell back to COLD DISK (chain unload bug): {bj2}"
+        )
+        assert bj2.get("streaming_ns", 999) == 0 and bj2.get("disk_files_ns", 999) == 0, (
+            f"Follow-up hot rollback should not rebuild streaming or touch disk files: {bj2}"
+        )
+        assert "diamond_block" in h.block(2600, 65, 2601).get("block", ""), "Follow-up rollback failed"
+
+        # Phase 3: Verify 100% zero-loss accuracy of unloaded region B on disk!
+        h.tp(2920.5, 65.0, 2600.5)
+        wait_streaming_idle()
+        h.wait(6)
+        b_far = h.block(2920, 65, 2601)
+        assert "emerald_block" in b_far.get("block", ""), (
+            f"Unloaded region B .mca was not restored byte-exact (got {b_far})"
+        )
+        assert h.has_entity("@e[tag=t165_far]"), "Unloaded region B saved cow missing after disk rollback"
+        assert not h.has_entity("@e[tag=t165_future_far]"), (
+            "Unloaded region B future zombie leaked after disk rollback"
+        )
+    finally:
+        h.rreturn("branch switch main")
+        h.rreturn(f"branch delete {slot}")
+        h.tp(2920.5, 65.0, 2600.5)
+        h.wait(4)
+        h.command("kill @e[tag=t165_far]")
+        h.command("kill @e[tag=t165_future_far]")
+        h.command("fill 2918 64 2598 2922 69 2602 minecraft:air")
+        h.tp(2600.5, 65.0, 2600.5)
+        h.wait(4)
+        h.command("kill @e[tag=t165_home]")
+        h.command("fill 2598 64 2598 2602 69 2602 minecraft:air")
+        h.tp(0.5, 65.0, 0.5)
+        h.wait(2)
+
+

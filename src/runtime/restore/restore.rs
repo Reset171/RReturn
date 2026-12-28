@@ -676,9 +676,46 @@ pub fn apply_timeline_snapshot_on_server_opts(
     }
     bench_accum(Phase::Bosses, t_bosses);
 
+    let live_center = game
+        .player
+        .as_ref()
+        .map(|p| ((p.position.x.floor() as i32) >> 4, (p.position.z.floor() as i32) >> 4))
+        .or_else(|| {
+            let owner_uuid = game.serving.as_ref().map(|s| s.owner);
+            game.lan.as_ref().and_then(|lan| {
+                owner_uuid
+                    .and_then(|u| lan.hub.guests.iter().find(|g| g.uuid == u))
+                    .or_else(|| lan.hub.guests.first())
+                    .map(|g| ((g.position[0].floor() as i32) >> 4, (g.position[2].floor() as i32) >> 4))
+            })
+        })
+        .unwrap_or(game.streaming.center);
+    let restored_center = {
+        let owner_uuid = game.serving.as_ref().map(|s| s.owner);
+        let guest_pos = owner_uuid
+            .and_then(|u| snap.guests.get(&u))
+            .filter(|g| Dim::from_id(&g.dimension) == target_dim)
+            .or_else(|| {
+                snap.guests
+                    .values()
+                    .find(|g| Dim::from_id(&g.dimension) == target_dim)
+            })
+            .map(|g| g.position);
+        guest_pos.map(|pos| ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4))
+    };
+
     let (deleted_region_files, need_streaming_rebuild) = restore_future_mca_and_streaming(
-        game, snap, &origin, policy, target_dim, need_disk_restore,
-        is_hot_rollback, disk_mca_changed, is_scrub,
+        game,
+        snap,
+        &origin,
+        policy,
+        target_dim,
+        need_disk_restore,
+        is_hot_rollback,
+        disk_mca_changed,
+        is_scrub,
+        live_center,
+        restored_center,
     );
 
     if game.dim != target_dim {
@@ -864,7 +901,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
 
     let t_player = std::time::Instant::now();
     restore_players_on_rollback(game, snap, policy, prev_dim, target_dim, is_scrub);
-    if !is_scrub {
+    {
         let restored_pos = game
             .player
             .as_ref()
@@ -883,6 +920,7 @@ pub fn apply_timeline_snapshot_on_server_opts(
             game.streaming.center = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
         }
         game.lan_update_streaming();
+        game.update_chunk_tickets();
     }
     if ext.det_rng && snap.det_rng_uniquifier != 0 {
         set_det_rng_uniquifier(snap.det_rng_uniquifier);

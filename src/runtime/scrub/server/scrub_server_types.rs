@@ -317,6 +317,8 @@ pub struct CowLevelRare {
     pub last_hurt_by_player: Arc<HashMap<u32, super::super::combat::PlayerCredit>>,
     pub love_cause: Arc<HashMap<u32, Option<u32>>>,
     pub died: Arc<HashSet<u32>>,
+    pub spawn_tracker_history: Arc<Vec<Vec<(u128, [i32; 3])>>>,
+    pub sculk_runtime: Option<Arc<SculkRuntimeSnapshot>>,
 }
 
 #[derive(Clone)]
@@ -409,6 +411,9 @@ pub struct CowLevelRecord {
     pub cushions_check_delta: u32,
     pub dropped_is_full: bool,
     pub carts_is_full: bool,
+    pub light_edits: Vec<((i32, i32, i32), u32, u32)>,
+    pub dirty_light: Vec<(i32, i32)>,
+    pub seam_light: Vec<(i32, i32)>,
     pub rare: Arc<CowLevelRare>,
     pub deltas: Option<Box<CowLevelDeltas>>,
 }
@@ -608,6 +613,57 @@ impl ServerTickRecord {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct ChunkRuntimeMeta {
+    pub structure_refs: Vec<(Arc<str>, (i32, i32))>,
+    pub structure_starts: Vec<Arc<horizon_world::worldgen::structure::start::StructureStart>>,
+    pub saved: Option<Arc<horizon_client::save::ChunkExtras>>,
+    pub container_stack_limits: HashMap<(i32, i32, i32), u32>,
+    pub dynamic_emission: FxHashMap<u32, u8>,
+    pub dynamic_pending: bool,
+}
+
+impl ChunkRuntimeMeta {
+    pub fn capture_if_non_empty(c: &Chunk) -> Option<Self> {
+        if c.structure_refs.is_empty()
+            && c.structure_starts.is_empty()
+            && c.saved.is_none()
+            && c.container_stack_limits.is_empty()
+            && c.dynamic_emission.is_empty()
+            && !c.dynamic_pending
+        {
+            return None;
+        }
+        Some(Self {
+            structure_refs: c.structure_refs.clone(),
+            structure_starts: c.structure_starts.clone(),
+            saved: c.saved.clone(),
+            container_stack_limits: c.container_stack_limits.clone(),
+            dynamic_emission: c.dynamic_emission.clone(),
+            dynamic_pending: c.dynamic_pending,
+        })
+    }
+
+    pub fn apply_to(&self, c: &mut Chunk) {
+        if c.structure_refs.is_empty() && !self.structure_refs.is_empty() {
+            c.structure_refs = self.structure_refs.clone();
+        }
+        if c.structure_starts.is_empty() && !self.structure_starts.is_empty() {
+            c.structure_starts = self.structure_starts.clone();
+        }
+        if c.saved.is_none() && self.saved.is_some() {
+            c.saved = self.saved.clone();
+        }
+        if c.container_stack_limits.is_empty() && !self.container_stack_limits.is_empty() {
+            c.container_stack_limits = self.container_stack_limits.clone();
+        }
+        if c.dynamic_emission.is_empty() && !self.dynamic_emission.is_empty() {
+            c.dynamic_emission = self.dynamic_emission.clone();
+            c.dynamic_pending = self.dynamic_pending;
+        }
+    }
+}
+
 pub struct ServerSegment {
     pub seg_id: u64,
     pub branch_id: u32,
@@ -622,6 +678,7 @@ pub struct ServerSegment {
     pub sealed_world_counts: [u32; 5],
     pub dim_table: Vec<Dim>,
     pub header_chunks: HashMap<Dim, Arc<FxHashMap<(i32, i32), Arc<Chunk>>>>,
+    pub header_chunk_meta: HashMap<Dim, FxHashMap<(i32, i32), ChunkRuntimeMeta>>,
     pub header_chunk_ticks: HashMap<Dim, Arc<HashMap<(i32, i32), Arc<(ChunkTicks, ChunkTicks)>>>>,
     pub header_block_entities: HashMap<Dim, Arc<HashMap<(i32, i32, i32), Arc<BlockEntity>>>>,
     pub header_mobs: HashMap<Dim, Vec<Arc<super::super::Mob>>>,

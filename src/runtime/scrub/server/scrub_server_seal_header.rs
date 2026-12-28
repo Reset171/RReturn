@@ -6,11 +6,11 @@ use super::rrbin::{rrbin_decode, rrbin_encode};
 use super::rrtl::{RrtlBlob, rrtl_decode_blob_raw};
 use super::scrub_disk_codec::{
     DiskSectionPoolEncoder, decode_section_pool_parallel, disk_to_pooled_chunk, pack_tag_bytes,
-    pooled_chunk_to_disk, unpack_tag_bytes,
+    pooled_chunk_to_disk, reuse_or_wrap_decoded_chunk, unpack_tag_bytes,
 };
 use super::scrub_disk_server_entities::{decode_be_from_disk, encode_be_for_disk};
 use super::scrub_disk_types::{DiskPooledChunk, DiskSectionData};
-use super::scrub_server_types::ServerSegment;
+use super::scrub_server_types::{ChunkRuntimeMeta, ServerSegment};
 use horizon_client::{chunk::Chunk, containers::BlockEntity, fast_hash::FxHashMap};
 use horizon_core::{nbt::Tag, ticks::ChunkTicks};
 use std::collections::HashMap;
@@ -174,14 +174,24 @@ pub fn seal_segment_header(seg: &mut ServerSegment, game: &Game<'_>) {
     let mut sec_pool = DiskSectionPoolEncoder::default();
 
     let mut header_chunks = Vec::with_capacity(seg.header_chunks.len());
+    let mut header_chunk_meta: HashMap<Dim, FxHashMap<(i32, i32), ChunkRuntimeMeta>> =
+        HashMap::new();
     for (&dim, map) in &seg.header_chunks {
         let d_idx = seg_dim_idx(&mut seg.dim_table, dim);
         let mut entries = Vec::with_capacity(map.len());
+        let mut meta_map = FxHashMap::default();
         for (&pos, ch) in map.iter() {
+            if let Some(meta) = ChunkRuntimeMeta::capture_if_non_empty(ch) {
+                meta_map.insert(pos, meta);
+            }
             entries.push((pos, pooled_chunk_to_disk(ch, &mut sec_pool)));
+        }
+        if !meta_map.is_empty() {
+            header_chunk_meta.insert(dim, meta_map);
         }
         header_chunks.push((d_idx, entries));
     }
+    seg.header_chunk_meta = header_chunk_meta;
 
     let mut header_chunk_block_ticks = Vec::new();
     let mut header_chunk_fluid_ticks = Vec::new();
@@ -205,39 +215,11 @@ pub fn seal_segment_header(seg: &mut ServerSegment, game: &Game<'_>) {
         }
     }
 
-    let mut header_block_entities = Vec::with_capacity(seg.header_block_entities.len());
-    for (&dim, map) in &seg.header_block_entities {
-        let d_idx = seg_dim_idx(&mut seg.dim_table, dim);
-        let hdr_chunks = seg.header_chunks.get(&dim);
-        let live_chunks = if game.dim == dim {
-            Some(&game.world.chunks)
-        } else {
-            game.levels.parked.get(&dim).map(|p| &p.world.chunks)
-        };
-        let list = map
-            .iter()
-            .map(|(&pos, be)| {
-                let bn = if pos.1 == horizon_gameplay::minecarts::CART_KEY_Y {
-                    "minecraft:chest".to_owned()
-                } else {
-                    let key = (pos.0 >> 4, pos.2 >> 4);
-                    hdr_chunks
-                        .and_then(|m| m.get(&key))
-                        .or_else(|| live_chunks.and_then(|m| m.get(&key)))
-                        .map(|c| {
-                            facts
-                                .get(c.block(pos.0 & 15, pos.1, pos.2 & 15))
-                                .name
-                                .as_ref()
-                                .to_owned()
-                        })
-                        .unwrap_or_else(|| "minecraft:stone".to_owned())
-                };
-                encode_be_for_disk(pos, be, &bn)
-            })
-            .collect();
-        header_block_entities.push((d_idx, list));
-    }
+    // Keep live `header_block_entities` in RAM keyframes (just like `header_mobs`) so
+    // non-NBT runtime fields on CreakingHeart/TrialSpawner/Sculk/Beacon/Spawner/Sign/Jukebox
+    // survive segment sealing with zero precision loss.
+    let header_block_entities: Vec<(u16, Vec<([i32; 3], String, Vec<u8>)>)> = Vec::new();
+    let _ = facts;
 
     let mut header_persist_raw = Vec::with_capacity(seg.header_persist_raw.len());
     for (&dim, map) in &seg.header_persist_raw {
@@ -275,8 +257,6 @@ pub fn seal_segment_header(seg: &mut ServerSegment, game: &Game<'_>) {
     seg.header_chunks.shrink_to_fit();
     seg.header_chunk_ticks.clear();
     seg.header_chunk_ticks.shrink_to_fit();
-    seg.header_block_entities.clear();
-    seg.header_block_entities.shrink_to_fit();
     seg.header_persist_raw.clear();
     seg.header_persist_raw.shrink_to_fit();
     seg.header_persist_uuids.clear();
@@ -294,6 +274,13 @@ pub fn decode_segment_header_payload(blob: &RrtlBlob) -> Option<SealedHeaderPayl
 }
 
 pub fn decode_segment_header(seg: &ServerSegment) -> DecodedSegHeader {
+    decode_segment_header_with_game(seg, None)
+}
+
+pub fn decode_segment_header_with_game(
+    seg: &ServerSegment,
+    game: Option<&Game<'_>>,
+) -> DecodedSegHeader {
     if let Some(handle) = &seg.sealed_header
         && let Some(p) = handle.decode_payload()
     {
@@ -301,10 +288,22 @@ pub fn decode_segment_header(seg: &ServerSegment) -> DecodedSegHeader {
         let mut chunks = HashMap::with_capacity(p.header_chunks.len());
         for (d_idx, list) in &p.header_chunks {
             if let Some(&dim) = seg.dim_table.get(*d_idx as usize) {
+                let meta_map = seg.header_chunk_meta.get(&dim);
+                let live_map = game.and_then(|g| {
+                    if g.dim == dim {
+                        Some(&g.world.chunks)
+                    } else {
+                        g.levels.parked.get(&dim).map(|pk| &pk.world.chunks)
+                    }
+                });
                 let mut map = FxHashMap::default();
                 for (pos, pc) in list {
-                    if let Some(ch) = disk_to_pooled_chunk(pc, &sec_pool) {
-                        map.insert(*pos, Arc::new(ch));
+                    if let Some(mut ch) = disk_to_pooled_chunk(pc, &sec_pool) {
+                        if let Some(meta) = meta_map.and_then(|m| m.get(pos)) {
+                            meta.apply_to(&mut ch);
+                        }
+                        let live_opt = live_map.and_then(|m| m.get(pos));
+                        map.insert(*pos, reuse_or_wrap_decoded_chunk(ch, live_opt));
                     }
                 }
                 chunks.insert(dim, map);
@@ -334,18 +333,27 @@ pub fn decode_segment_header(seg: &ServerSegment) -> DecodedSegHeader {
                 }
             }
         }
-        let mut block_entities = HashMap::with_capacity(p.header_block_entities.len());
-        for (d_idx, list) in &p.header_block_entities {
-            if let Some(&dim) = seg.dim_table.get(*d_idx as usize) {
-                let mut map = HashMap::new();
-                for &(pos, ref bn, ref bytes) in list {
-                    if let Some((_, be)) = decode_be_from_disk(bn, bytes) {
-                        map.insert((pos[0], pos[1], pos[2]), Arc::new(be));
+        let mut block_entities = if !seg.header_block_entities.is_empty() {
+            seg.header_block_entities
+                .iter()
+                .map(|(&d, m)| (d, (**m).clone()))
+                .collect()
+        } else {
+            let mut bes = HashMap::with_capacity(p.header_block_entities.len());
+            for (d_idx, list) in &p.header_block_entities {
+                if let Some(&dim) = seg.dim_table.get(*d_idx as usize) {
+                    let mut map = HashMap::new();
+                    for &(pos, ref bn, ref bytes) in list {
+                        if let Some((_, be)) = decode_be_from_disk(bn, bytes) {
+                            map.insert((pos[0], pos[1], pos[2]), Arc::new(be));
+                        }
                     }
+                    bes.insert(dim, map);
                 }
-                block_entities.insert(dim, map);
             }
-        }
+            bes
+        };
+        let _ = &mut block_entities;
         let mut persist_raw = HashMap::with_capacity(p.header_persist_raw.len());
         for (d_idx, list) in &p.header_persist_raw {
             if let Some(&dim) = seg.dim_table.get(*d_idx as usize) {
@@ -432,9 +440,13 @@ pub fn decode_segment_header_chunks(
     let mut chunks = HashMap::with_capacity(p.header_chunks.len());
     for (d_idx, list) in &p.header_chunks {
         if let Some(&dim) = seg.dim_table.get(*d_idx as usize) {
+            let meta_map = seg.header_chunk_meta.get(&dim);
             let mut map = FxHashMap::default();
             for (pos, pc) in list {
-                if let Some(ch) = disk_to_pooled_chunk(pc, &sec_pool) {
+                if let Some(mut ch) = disk_to_pooled_chunk(pc, &sec_pool) {
+                    if let Some(meta) = meta_map.and_then(|m| m.get(pos)) {
+                        meta.apply_to(&mut ch);
+                    }
                     map.insert(*pos, Arc::new(ch));
                 }
             }

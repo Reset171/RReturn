@@ -335,7 +335,17 @@ def test_135_trial_spawner_creaking_and_raid_determinism(h):
 
         h.tp(2323.5, 65.0, 2300.5)
         _stabilize_chunks(h)
-        h.wait(45)
+        home_bound = False
+        for _ in range(80):
+            brain_raw = h.data_get_entity("@e[tag=test135_villager,limit=1]", "Brain")
+            if "minecraft:home" in brain_raw:
+                home_bound = True
+                break
+            h.wait(5)
+        assert home_bound, (
+            f"test135_villager did not bind to bed (minecraft:home) before save: "
+            f"{h.data_get_entity('@e[tag=test135_villager,limit=1]', 'Brain')}"
+        )
         # Keep player in the same chunk (144, 143) as target (2308.5, 65.0, 2300.5) to prevent
         # async background chunk streaming racing mid-sprint, while staying >10 blocks from TrialSpawner.
         h.tp(2316.5, 65.0, 2302.5)
@@ -594,5 +604,150 @@ def test_136_custom_spawner_schedules_rollback_determinism(h):
         h.command("gamerule spawn_mobs true")
         h.command("kill @e[type=!player,distance=..100]")
         h.command("fill 2560 65 2560 2640 76 2640 minecraft:air")
+        h.command("gamemode survival")
+        h.wait(2)
+
+
+def test_166_mob_determinism_light_path_and_chunk_walk(h):
+    """Mob AI, path_type_cache, cross-chunk lighting (set_section_light), pending light_edits, and SpawnScratch OpenOrder must stay byte-exact across RAM loads and Scrub commit."""
+    setup_clean_env(h)
+    try:
+        h.command("gamemode creative")
+        h.command("difficulty hard")
+        h.command("time set 18000")
+        h.command("gamerule spawn_mobs true")
+        h.command("gamerule mob_griefing false")
+
+        # Anchor near chunk boundary x=2896 (cx=180 | cx=181), z=2896 (cz=180 | cz=181)
+        h.tp(2896.5, 72.0, 2896.5)
+        h.ensure_loaded(2864, 64, 2864, timeout_ticks=120)
+        h.ensure_loaded(2960, 64, 2960, timeout_ticks=120)
+        h.command("kill @e[type=!player,distance=..120]")
+
+        # Stone deck + enclosed combat/navigation arena straddling chunk border x=2896
+        h.command("fill 2880 64 2880 2916 64 2916 minecraft:stone")
+        h.command("fill 2880 65 2880 2916 76 2916 minecraft:air")
+        h.command("fill 2888 65 2888 2904 69 2904 minecraft:stone")
+        h.command("fill 2889 65 2889 2903 68 2903 minecraft:air")
+        # Dividing wall with two corridors at z=2893 and z=2899 so mobs pathfind around obstacles
+        h.command("fill 2896 65 2889 2896 68 2903 minecraft:stone")
+        h.command("fill 2896 65 2892 2896 67 2894 minecraft:air")
+        h.command("fill 2896 65 2898 2896 67 2900 minecraft:air")
+        # Glass observer booth above arena (prevents knockback while keeping LOS)
+        h.command("fill 2895 71 2895 2897 74 2897 minecraft:glass")
+        h.command("fill 2896 72 2896 2896 73 2896 minecraft:air")
+        h.command("effect give @s minecraft:resistance infinite 4 true")
+
+        # Place glowstone on cx=180 edge (x=2895) so its light spills into cx=181 without block edits there
+        h.command("setblock 2895 66 2895 minecraft:glowstone")
+        # Place sculk sensor + shrieker so SculkState entity-step/damage trackers are primed across rollbacks
+        h.command("setblock 2891 65 2896 minecraft:sculk_sensor")
+        h.command("setblock 2893 65 2896 minecraft:sculk_shrieker[can_summon=true]")
+        h.tp(2896.5, 72.0, 2896.5)
+        h.command("gamemode survival")
+        _stabilize_chunks(h)
+        h.command("kill @e[type=!player,distance=..120]")
+
+        h.command("tick freeze")
+        h.wait(2)
+
+        # Spawn active AI mobs (combat, pathfinding, jumping, target selection)
+        h.command("summon minecraft:iron_golem 2891.5 65.0 2896.5 {NoAI:0b,PersistenceRequired:1b}")
+        h.command("summon minecraft:zombie 2901.5 65.0 2893.5 {NoAI:0b,PersistenceRequired:1b}")
+        h.command("summon minecraft:zombie 2901.5 65.0 2899.5 {NoAI:0b,PersistenceRequired:1b}")
+        h.command("summon minecraft:skeleton 2902.5 65.0 2896.5 {NoAI:0b,PersistenceRequired:1b}")
+        h.command("summon minecraft:creeper 2891.5 65.0 2891.5 {NoAI:0b,PersistenceRequired:1b}")
+        h.command("summon minecraft:slime 2891.5 65.0 2901.5 {NoAI:0b,Size:2,PersistenceRequired:1b}")
+        h.command("summon minecraft:wolf 2900.5 65.0 2896.5 {NoAI:0b,PersistenceRequired:1b}")
+        # Run 5 warmup ticks so sculk entity trackers are primed before the anchor save
+        _sprint_ticks(h, 5, "warmup_sculk")
+        # Trigger pending light_edits immediately before save (glowstone removal on chunk boundary)
+        h.command("setblock 2895 66 2895 minecraft:air")
+        h.rreturn("save mobs166_base")
+        h.wait(2)
+
+        def _run_166_seq(label, do_future_perturbation=False):
+            # Step 1: let pending light_edits settle and mobs engage through open corridors
+            _sprint_ticks(h, 40, f"{label}_phase1")
+            # Step 2: mutate arena pathfinding blocks (wall/lava) + cross-chunk light source on cx=180 edge
+            h.command("fill 2896 65 2892 2896 67 2894 minecraft:cobblestone")
+            h.command("setblock 2895 66 2899 minecraft:sea_lantern")
+            h.command("setblock 2896 65 2899 minecraft:lava")
+            _sprint_ticks(h, 50, f"{label}_phase2")
+            # Step 3: restore corridor and run natural spawning + combat
+            h.command("fill 2896 65 2892 2896 67 2894 minecraft:air")
+            h.command("setblock 2896 65 2899 minecraft:air")
+            _sprint_ticks(h, 60, f"{label}_phase3")
+            st = h.rreturn("status --json")
+            records = _capture_zone_mob_fingerprints(h, 2896.5, 65.0, 2896.5, radius=140)
+            assert len(records) >= 5, f"{label}: unexpectedly few mobs: {len(records)}"
+            # Optionally walk across chunks AFTER capturing, so SpawnScratch OpenOrder + future light mutate before rollback
+            if do_future_perturbation:
+                h.command("setblock 2895 66 2895 minecraft:glowstone")
+                h.command("fill 2896 65 2892 2896 67 2900 minecraft:obsidian")
+                h.command("tp @s 2930.5 72.0 2930.5")
+                _sprint_ticks(h, 10, f"{label}_walk1")
+                h.command("tp @s 2962.5 72.0 2896.5")
+                _sprint_ticks(h, 10, f"{label}_walk2")
+                h.command("tp @s 2896.5 72.0 2896.5")
+                _sprint_ticks(h, 5, f"{label}_walk3")
+            return {
+                "rng": st.get("level_rng"),
+                "det_u": st.get("det_rng_uniquifier"),
+                "digest": st.get("server_entities_digest"),
+                "records": records,
+            }
+
+        def _assert_run_eq(label, got, base):
+            assert got["rng"] == base["rng"], f"{label}: level_rng diverged! base={base['rng']} got={got['rng']}"
+            assert got["det_u"] == base["det_u"], f"{label}: det_rng_uniquifier diverged! base={base['det_u']} got={got['det_u']}"
+            assert got["digest"] == base["digest"], f"{label}: server_entities_digest diverged! base={base['digest']} got={got['digest']}"
+            _assert_records_match(label, got["records"], base["records"])
+
+        base = _run_166_seq("run1_baseline", do_future_perturbation=True)
+
+        h.rreturn("load mobs166_base")
+        _stabilize_chunks(h)
+        ram1 = _run_166_seq("run2_ram_load_1", do_future_perturbation=True)
+        _assert_run_eq("RAM load #1 after light/path/chunk-walk perturbation", ram1, base)
+
+        h.rreturn("load mobs166_base")
+        _stabilize_chunks(h)
+        ram2 = _run_166_seq("run3_ram_load_2", do_future_perturbation=False)
+        _assert_run_eq("RAM load #2 repeat determinism", ram2, base)
+
+        h.rreturn("load mobs166_base")
+        _stabilize_chunks(h)
+        h.rreturn("scrub on")
+        h.wait(3)
+        gt0 = _game_time(h)
+        _run_166_seq("run4_pre_scrub", do_future_perturbation=True)
+        gt1 = _game_time(h)
+        delta = gt1 - gt0
+        assert delta > 100, f"Unexpected scrub delta {delta}"
+
+        h.rreturn("scrub start")
+        h.wait(2)
+        h.rreturn(f"scrub rewind_ticks {delta}")
+        h.wait(2)
+        h.rreturn("scrub commit")
+        h.wait(2)
+        h.rreturn("scrub off")
+        _stabilize_chunks(h)
+        scrub_run = _run_166_seq("run4_after_scrub_commit", do_future_perturbation=False)
+        _assert_run_eq("Post-scrub commit light/path/chunk-walk determinism", scrub_run, base)
+    finally:
+        try:
+            h.rreturn("scrub cancel")
+        except Exception:
+            pass
+        h.rreturn("scrub off")
+        h.command("tick unfreeze")
+        h.command("effect clear @s")
+        h.command("time set day")
+        h.command("gamerule spawn_mobs true")
+        h.command("gamerule mob_griefing true")
+        h.command("kill @e[type=!player,distance=..160]")
+        h.command("fill 2880 65 2880 2916 76 2916 minecraft:air")
         h.command("gamemode survival")
         h.wait(2)

@@ -167,11 +167,13 @@ pub fn restore_level_be_and_ticks(
         for &key in changed_chunks.iter().chain(removed_chunks.iter()) {
             game.random_tick_sections.remove(&key);
             game.portals.sections.remove(&key);
+            game.portals.travel_sections.remove(&key);
         }
     } else {
         for &key in old_chunks.keys().chain(game.world.chunks.keys()) {
             game.random_tick_sections.remove(&key);
             game.portals.sections.remove(&key);
+            game.portals.travel_sections.remove(&key);
         }
     }
 

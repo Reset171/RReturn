@@ -231,7 +231,7 @@ use crate::game::recipe_book::rreturn_recipe_book::{RecipeBookExt, RecipeUiSnaps
 use crate::game::remote::rreturn_remote::{
     ClientDimVisualState, GameRemoteContainerExt, RemoteExt, RemoteMiningSnapshot,
 };
-use crate::game::sculk::rreturn_sculk::SculkExt;
+use crate::game::sculk::rreturn_sculk::{SculkExt, SculkRuntimeSnapshot};
 use crate::game::screenshot_writer::rreturn_thumb::{
     rreturn_decode_png_rgba, rreturn_encode_png_rgba, ThumbExt,
 };
@@ -241,6 +241,7 @@ use crate::game::stations::rreturn_stations::{
 };
 use crate::game::stats::rreturn_stats::StatsExt;
 use crate::game::wandering_trader::rreturn_trader::WanderingTraderExt;
+use crate::game::natural_spawning::rreturn_spawn_scratch::SpawnScratchExt;
 use horizon_mod_runtime::attachments::{Attachments, ResidentAttachments};
 use horizon_client::{
     advancements::Progress,

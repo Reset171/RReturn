@@ -141,14 +141,9 @@ pub fn sync_streaming_lit_from_world(game: &mut Game<'_>) -> bool {
 fn copy_streaming_settings_from(
     dst: &mut horizon_client::streaming::Streaming,
     src: &horizon_client::streaming::Streaming,
-    fallback_radius: i32,
 ) {
     dst.center = src.center;
-    dst.radius = if src.radius >= 0 {
-        src.radius
-    } else {
-        fallback_radius
-    };
+    dst.radius = src.radius;
     dst.extra = src.extra.clone();
     dst.mesh = src.mesh;
     dst.paused = src.paused;
@@ -250,12 +245,7 @@ fn try_rebuild_streaming_reusing_terrain(
     if fresh_save.carries_mod_tickets().is_none() {
         fresh_streaming.track_released_mod_tickets();
     }
-    let fallback_radius = if game.options.execution_role.is_dedicated_server() {
-        -1
-    } else {
-        game.settings.render_distance
-    };
-    copy_streaming_settings_from(&mut fresh_streaming, &game.streaming, fallback_radius);
+    copy_streaming_settings_from(&mut fresh_streaming, &game.streaming);
     game.streaming = fresh_streaming;
     game.save = fresh_save;
     true
@@ -291,8 +281,7 @@ pub fn rebuild_streaming_with_fresh_save(game: &mut Game<'_>, target_dim: Dim) {
             None,
         )
     {
-        let fallback_radius = fresh_streaming.radius;
-        copy_streaming_settings_from(&mut fresh_streaming, &game.streaming, fallback_radius);
+        copy_streaming_settings_from(&mut fresh_streaming, &game.streaming);
         if let Some(tables) = game.save.tables.get() {
             let _ = fresh_save.tables.set(Arc::clone(tables));
         } else {
@@ -314,6 +303,8 @@ pub fn restore_future_mca_and_streaming(
     _is_hot_rollback: bool,
     disk_mca_changed: bool,
     is_scrub: bool,
+    live_center: (i32, i32),
+    restored_center: Option<(i32, i32)>,
 ) -> (bool, bool) {
     let t_mca = std::time::Instant::now();
     let (allow_future_mca, allow_unloaded) = with_active_api_plan(|p| {
@@ -608,13 +599,16 @@ pub fn restore_future_mca_and_streaming(
 
     let streaming_active = game.streaming.busy()
         || game.streaming.terrain_loading()
-        || game.streaming.pending() > 0;
+        || game.streaming.pending() > 0
+        || game.streaming.has_results();
+    let center_changed = restored_center
+        .is_some_and(|c| c != game.streaming.center || c != live_center);
     let need_fresh_save_dir = target_dim != game.dim
         || !snap.levels.contains_key(&target_dim)
         || deleted_region_files
         || restored_unloaded_count > 0
         || disk_mca_changed;
-    let need_streaming_rebuild = need_fresh_save_dir || streaming_active;
+    let need_streaming_rebuild = need_fresh_save_dir || streaming_active || center_changed;
     if need_streaming_rebuild {
         let t_stream = std::time::Instant::now();
         game.streaming.abort_generation();
@@ -631,15 +625,14 @@ pub fn restore_future_mca_and_streaming(
             if game.save.carries_mod_tickets().is_none() {
                 fresh_streaming.track_released_mod_tickets();
             }
-            let fallback_radius = if game.options.execution_role.is_dedicated_server() {
-                -1
-            } else {
-                game.settings.render_distance
-            };
-            copy_streaming_settings_from(&mut fresh_streaming, &game.streaming, fallback_radius);
+            copy_streaming_settings_from(&mut fresh_streaming, &game.streaming);
             game.streaming = fresh_streaming;
         } else {
             rebuild_streaming_with_fresh_save(game, target_dim);
+        }
+        if let Some(c) = restored_center {
+            game.streaming.center = c;
+            game.streaming.extra.clear();
         }
         bench_accum(Phase::SaveDirStreaming, t_stream);
     }

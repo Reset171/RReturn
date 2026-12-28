@@ -562,6 +562,8 @@ pub fn disk_to_cow_level(
         died: cow_decode_or_prev(pr.map(|p| &p.died), d.died.as_ref(), |v| {
             v.iter().copied().collect()
         }),
+        spawn_tracker_history: empty_spawn_tracker_history_arc(),
+        sculk_runtime: None,
     };
     let rare = if let Some(prev_r) = pr
         && cow_level_rare_ptr_eq(prev_r, &rare_cand)
@@ -581,6 +583,9 @@ pub fn disk_to_cow_level(
         cushions_check_delta: 0,
         dropped_is_full: d.dropped_nbt.is_some(),
         carts_is_full: d.carts_nbt.is_some(),
+        light_edits: Vec::new(),
+        dirty_light: Vec::new(),
+        seam_light: Vec::new(),
         rare,
         deltas: CowLevelDeltas::from_vecs(
             chunk_changes,

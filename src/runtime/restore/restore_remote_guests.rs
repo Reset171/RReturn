@@ -721,24 +721,46 @@ pub fn restore_lan_guests_on_rollback(
                             x: new_cx,
                             z: new_cz,
                         }));
-                    } else if !is_scrub
-                        && let Some(active_snap_chunks) = snap.levels.get(&game.dim).map(|l| &l.chunks)
+                    } else if let Some(active_snap_chunks) =
+                        snap.levels.get(&game.dim).map(|l| &l.chunks)
                     {
-                        if g.sent_chunks.iter().any(|k| !active_snap_chunks.contains_key(k)) {
-                            let forget: Vec<_> = g
-                                .sent_chunks
-                                .iter()
-                                .copied()
-                                .filter(|k| !active_snap_chunks.contains_key(k))
-                                .collect();
-                            for (x, z) in forget {
-                                g.sent_chunks.remove(&(x, z));
-                                g.far_sent_chunks.remove(&(x, z));
-                                g.send(&C::ForgetLevelChunk(play::ForgetLevelChunk {
-                                    pos: [x, z],
+                        let new_cx = (gs.position[0].floor() as i32) >> 4;
+                        let new_cz = (gs.position[2].floor() as i32) >> 4;
+                        let chunks_stale = g
+                            .sent_chunks
+                            .iter()
+                            .any(|k| !active_snap_chunks.contains_key(k));
+                        let center_stale = g.center != Some((new_cx, new_cz));
+                        if chunks_stale || (is_scrub && center_stale) {
+                            if is_scrub && is_owner {
+                                g.sent_chunks = active_snap_chunks.keys().copied().collect();
+                                g.far_sent_chunks.clear();
+                                g.chunk_queue.clear();
+                                g.far_queue.clear();
+                                g.center = None;
+                                g.center_sent = Some((new_cx, new_cz));
+                                g.send(&C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+                                    x: new_cx,
+                                    z: new_cz,
                                 }));
+                            } else {
+                                let forget: Vec<_> = g
+                                    .sent_chunks
+                                    .iter()
+                                    .copied()
+                                    .filter(|k| !active_snap_chunks.contains_key(k))
+                                    .collect();
+                                for (x, z) in forget {
+                                    g.sent_chunks.remove(&(x, z));
+                                    g.far_sent_chunks.remove(&(x, z));
+                                    g.send(&C::ForgetLevelChunk(play::ForgetLevelChunk {
+                                        pos: [x, z],
+                                    }));
+                                }
+                                g.chunk_queue.clear();
+                                g.far_queue.clear();
+                                g.center = None;
                             }
-                            g.center = None;
                         }
                     }
 

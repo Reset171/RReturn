@@ -295,6 +295,11 @@ fn capture_parked_snapshot_cow(
         last_hurt_by_player: HashMap::new(),
         love_cause: HashMap::new(),
         died: Default::default(),
+        light_edits: p.world.light_edits.clone(),
+        dirty_light: p.world.dirty_light.clone(),
+        seam_light: p.world.seam_light.clone(),
+        spawn_tracker_history: capture_spawn_tracker_history(dim),
+        sculk_runtime: None,
     };
     (snap, chunks_reused, ent_reused, be_ns, entities_ns)
 }

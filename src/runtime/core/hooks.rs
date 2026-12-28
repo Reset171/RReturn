@@ -151,6 +151,7 @@ pub fn handle_lifecycle(game: &mut Game<'_>, phase: WorldPhase) {
             set_player_head_skins(Default::default());
             clear_chat_journal();
             clear_all_slots();
+            clear_spawn_tracker_history();
             clear_session_entity_ids();
             clear_client_snapshots();
             with_scrub_ring_mut(|r| r.clear());
@@ -368,6 +369,9 @@ pub fn handle_tick(game: &mut Game<'_>) {
 
 pub fn handle_server_tick_start(game: &mut Game<'_>) {
     dispatch_pending_disk_persists(game);
+    if game.clock.runs_normally() {
+        record_spawn_tracker_step(game);
+    }
 }
 
 pub fn handle_server_tick(game: &mut Game<'_>, world_running: bool) {

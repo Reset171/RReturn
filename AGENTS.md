@@ -79,7 +79,7 @@ Verify ALL of these **before** running `native-build` (saves 35 s per failed bui
 
 - `horizon-mod.toml` & `src/hooks/<area>/hook_*.rs` — Unified manifest, mixin declarations, and thin hook helpers grouped by area (`det/`, `input/`, `ui/`, `render/`, `tick/`, `network/`, `lifecycle/`).
 - `src/ext/` — Engine extension traits:
-  - `world/`: `dragon_ext.rs`, `end_ext.rs`, `fangs_ext.rs`, `fishing_ext.rs`, `potions_ext.rs`, `ordered_ext.rs`, `creatures_ext.rs`, `persist_ext.rs`, `raids_ext.rs`, `sculk_ext.rs`, `trader_ext.rs`, `trial_spawner_ext.rs`, `lightning_ext.rs`, `pickups_ext.rs`.
+  - `world/`: `dragon_ext.rs`, `end_ext.rs`, `fangs_ext.rs`, `fishing_ext.rs`, `potions_ext.rs`, `ordered_ext.rs`, `creatures_ext.rs`, `persist_ext.rs`, `raids_ext.rs`, `sculk_ext.rs`, `trader_ext.rs`, `trial_spawner_ext.rs`, `lightning_ext.rs`, `pickups_ext.rs`, `spawn_scratch_ext.rs`.
   - `client/`: `remote_ext.rs`, `lan_menus_ext.rs`, `lan_play_ext.rs`, `hand_ext.rs`, `perspective_ext.rs`, `pointer_capture_ext.rs`, `books_ext.rs`, `command_blocks_ext.rs`, `mount_menu_ext.rs`, `recipe_book_ext.rs`, `sign_edit_ext.rs`, `stations_ext.rs`, `startup_menu_ext.rs`, `stats_ext.rs`, `thumb_ext.rs`.
 - `src/runtime/` — Modular runtime:
   - `core/`: `types.rs`, `policy.rs`, `snapshots.rs`, `ui.rs`, `status_hud.rs`, `commands_vcs.rs`, `commands_admin.rs`, `commands_scrub.rs`, `commands.rs`, `telemetry.rs`, `hooks_hotkeys.rs`, `hooks.rs`, `hooks_input.rs`, `adaptive.rs`, `tracker.rs`, `benchmark.rs`.

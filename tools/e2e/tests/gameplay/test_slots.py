@@ -113,9 +113,12 @@ def test_11_slots_branching(h):
     h.command("tp @s 0.5 65.0 0.5")
     h.command("kill @e[type=!player,distance=..16]")
     h.command("effect clear @s")
-    for _ in range(10):
+    h.wait(4)
+    for _ in range(15):
         p = h.state().get("player", {})
-        if p.get("health", 0) >= 19.5 and p.get("on_ground", False):
+        pos = p.get("position", [999.0, 999.0, 999.0])
+        at_platform = abs(pos[0] - 0.5) < 2.0 and abs(pos[1] - 65.0) < 2.0 and abs(pos[2] - 0.5) < 2.0
+        if p.get("health", 0) >= 19.5 and p.get("on_ground", False) and at_platform:
             break
         h.command("effect give @s minecraft:instant_health 1 10 true")
         h.wait(2)
@@ -248,6 +251,12 @@ def test_44_disk_checkpoint_singleplayer_uuid_fallback(h):
     import zlib
     setup_clean_env(h)
     h.tp(500.5, 65.0, 500.5)
+    h.command("fill 498 64 498 502 64 502 minecraft:stone")
+    h.command("fill 498 65 498 502 70 502 minecraft:air")
+    h.command("tp @s 500.5 65.0 500.5")
+    h.command("effect give @s minecraft:instant_health 1 10 true")
+    h.wait(4)
+    h.command("effect clear @s")
     h.wait(4)
     hp_saved = h.state()["player"]["health"]
     live_uuid = h.rreturn("json")["player"]["uuid"]
@@ -617,7 +626,15 @@ def test_155_fast_cow_hot_rollback_and_rrch_cold_load(h):
     assert "emerald_block" in h.block(1802, 65, 1801).get("block", ""), "Async hot F8 did not restore emerald_block"
     hk_cli = (hk_bj or {}).get("last_client_rollback_benchmark") or {}
     hk_le2e = (hk_bj or {}).get("last_load_e2e_benchmark") or {}
-    assert hk_cli.get("used_delta_cursor") is True, f"Expected delta cursor on hot F8: {hk_cli}"
+    assert hk_cli.get("sections_dirtied", 9999) <= 16, (
+        f"Expected bounded dirty sections on hot F8 CoW scan: {hk_cli}"
+    )
+    assert hk_cli.get("chunks_swapped", 9999) < max(96, hk_cli.get("chunks_total", 100) // 2), (
+        f"Expected CoW Arc::ptr_eq skip on hot F8: {hk_cli}"
+    )
+    assert hk_cli.get("scan_swap_ns", 999_999_999) < 20_000_000, (
+        f"Expected fast hot F8 client scan_swap_ns (<20ms): {hk_cli}"
+    )
     assert hk_le2e.get("client_ns", 0) > 0, f"Expected positive client_ns on hot F8: {hk_le2e}"
 
     h.command("setblock 1802 65 1801 minecraft:gold_block")

@@ -199,6 +199,12 @@ file = "crates/horizon-client/src/game/interface/screenshot_writer.rs"
 name = "rreturn_thumb"
 source = "src/ext/client/thumb_ext.rs"
 
+[[native.module]]
+id = "spawn_scratch_ext"
+file = "crates/horizon-client/src/game/mobs/natural_spawning.rs"
+name = "rreturn_spawn_scratch"
+source = "src/ext/world/spawn_scratch_ext.rs"
+
 [[native.mixin]]
 id = "remote-spawn-entity-post"
 target = "horizon_client::game::remote::Game<'_>::spawn_entity"

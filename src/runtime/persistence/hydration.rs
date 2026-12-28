@@ -199,6 +199,11 @@ pub fn hydrate_level_from_disk(
         last_hurt_by_player: entities_res.last_hurt_by_player,
         love_cause: entities_res.love_cause,
         died: entities_res.died,
+        light_edits: Vec::new(),
+        dirty_light: Default::default(),
+        seam_light: Default::default(),
+        spawn_tracker_history: empty_spawn_tracker_history_arc(),
+        sculk_runtime: None,
     })
 }
 

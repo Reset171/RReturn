@@ -1,4 +1,5 @@
 use super::super::{Dim, Game, Mob, dragon::Crystal, fangs::Fangs};
+use super::det_rng::{det_rng_raw_state, mark_det_rng_server_thread, set_det_rng_uniquifier};
 use super::disk_schema::*;
 use super::mob_disk_extra::DiskMobExtra;
 use super::potions_ext::{potion_victims_from_disk, potion_victims_to_disk};
@@ -484,6 +485,14 @@ impl DiskSectionPoolEncoder {
 
 pub fn pooled_chunk_to_disk(c: &Chunk, enc: &mut DiskSectionPoolEncoder) -> DiskPooledChunk {
     let section_ids = c.sections.iter().map(|s| enc.intern(s)).collect();
+    let structure_refs = if c.structure_refs.is_empty() {
+        Vec::new()
+    } else {
+        c.structure_refs
+            .iter()
+            .map(|(id, pos)| (id.as_ref().to_owned(), *pos))
+            .collect()
+    };
     DiskPooledChunk {
         x: c.x,
         z: c.z,
@@ -493,6 +502,8 @@ pub fn pooled_chunk_to_disk(c: &Chunk, enc: &mut DiskSectionPoolEncoder) -> Disk
         light_loaded: c.light_loaded,
         fresh: c.fresh,
         generated: c.generated,
+        postprocess: c.postprocess.clone(),
+        structure_refs,
     }
 }
 
@@ -516,7 +527,58 @@ pub fn pooled_chunk_remap_raw(
         light_loaded: d.light_loaded,
         fresh: d.fresh,
         generated: d.generated,
+        postprocess: d.postprocess.clone(),
+        structure_refs: d.structure_refs.clone(),
     }
+}
+
+pub fn attach_chunk_immutable_meta_from_live(dst: &mut Chunk, live: &Chunk) {
+    if dst.structure_refs.is_empty() && !live.structure_refs.is_empty() {
+        dst.structure_refs = live.structure_refs.clone();
+    }
+    if dst.structure_starts.is_empty() && !live.structure_starts.is_empty() {
+        dst.structure_starts = live.structure_starts.clone();
+    }
+    if dst.saved.is_none() && live.saved.is_some() {
+        dst.saved = live.saved.clone();
+    }
+    if dst.container_stack_limits.is_empty() && !live.container_stack_limits.is_empty() {
+        dst.container_stack_limits = live.container_stack_limits.clone();
+    }
+    if dst.dynamic_emission.is_empty() && !live.dynamic_emission.is_empty() {
+        dst.dynamic_emission = live.dynamic_emission.clone();
+        dst.dynamic_pending = live.dynamic_pending;
+    }
+}
+
+pub fn reuse_or_wrap_decoded_chunk(
+    mut disk_chunk: Chunk,
+    live_chunk_opt: Option<&Arc<Chunk>>,
+) -> Arc<Chunk> {
+    if let Some(live_chunk) = live_chunk_opt {
+        let mut all_live = live_chunk.sections.len() == disk_chunk.sections.len()
+            && live_chunk.lit == disk_chunk.lit
+            && live_chunk.light_loaded == disk_chunk.light_loaded
+            && live_chunk.fresh == disk_chunk.fresh
+            && live_chunk.generated == disk_chunk.generated
+            && live_chunk.postprocess == disk_chunk.postprocess;
+        for (s_idx, disk_sec) in disk_chunk.sections.iter_mut().enumerate() {
+            if let Some(live_sec) = live_chunk.sections.get(s_idx)
+                && live_sec.blocks == disk_sec.blocks
+                && live_sec.biomes == disk_sec.biomes
+                && live_sec.light.same_as(&disk_sec.light)
+            {
+                *disk_sec = Arc::clone(live_sec);
+            } else {
+                all_live = false;
+            }
+        }
+        if all_live {
+            return Arc::clone(live_chunk);
+        }
+        attach_chunk_immutable_meta_from_live(&mut disk_chunk, live_chunk);
+    }
+    Arc::new(disk_chunk)
 }
 
 pub fn disk_to_pooled_chunk(d: &DiskPooledChunk, pool: &[Arc<Section>]) -> Option<Chunk> {
@@ -532,6 +594,16 @@ pub fn disk_to_pooled_chunk(d: &DiskPooledChunk, pool: &[Arc<Section>]) -> Optio
     chunk.light_loaded = d.light_loaded;
     chunk.fresh = d.fresh;
     chunk.generated = d.generated;
+    if !d.postprocess.is_empty() {
+        chunk.postprocess = d.postprocess.clone();
+    }
+    if !d.structure_refs.is_empty() {
+        chunk.structure_refs = d
+            .structure_refs
+            .iter()
+            .map(|(id, pos)| (Arc::from(id.as_str()), *pos))
+            .collect();
+    }
     Some(chunk)
 }
 
@@ -568,6 +640,16 @@ pub fn disk_to_pooled_chunk_lazy(
     chunk.light_loaded = d.light_loaded;
     chunk.fresh = d.fresh;
     chunk.generated = d.generated;
+    if !d.postprocess.is_empty() {
+        chunk.postprocess = d.postprocess.clone();
+    }
+    if !d.structure_refs.is_empty() {
+        chunk.structure_refs = d
+            .structure_refs
+            .iter()
+            .map(|(id, pos)| (Arc::from(id.as_str()), *pos))
+            .collect();
+    }
     Some(chunk)
 }
 
@@ -684,11 +766,16 @@ pub fn disk_full_to_mob(
             mob_from_nbt_remote(&tag, mob_types, d.id, registry)?
         }
     } else {
+        let (saved_det_active, saved_det_u) = det_rng_raw_state();
+        mark_det_rng_server_thread(false);
         let rand = EntityRandom::own(LegacyRandom::from((
             d.rt.rng_state,
             d.rt.rng_gaussian_bits.map(f64::from_bits),
         )));
-        mob_from_nbt_with_random(&tag, mob_types, d.id, registry, rand)?
+        let loaded = mob_from_nbt_with_random(&tag, mob_types, d.id, registry, rand);
+        set_det_rng_uniquifier(saved_det_u);
+        mark_det_rng_server_thread(saved_det_active);
+        loaded?
     };
     m.id = d.id;
     m.yaw = d.yaw;
@@ -729,8 +816,32 @@ pub fn disk_full_to_mob(
     m.swell = d.rt.swell;
     m.previous_swell = d.rt.previous_swell;
     m.ambient_timer = d.rt.ambient_timer;
+    if !remote && (d.rt.rng_state != 0 || d.rt.rng_gaussian_bits.is_some()) {
+        m.random = EntityRandom::own(LegacyRandom::from((
+            d.rt.rng_state,
+            d.rt.rng_gaussian_bits.map(f64::from_bits),
+        )));
+    }
+    m.extra.anger = d.rt.anger;
+    m.extra.anger_end = d.rt.anger_end;
+    m.extra.anger_stamp = d.rt.anger_stamp;
+    m.extra.counter = d.rt.counter;
+    m.extra.counter2 = d.rt.counter2;
+    m.extra.anim_ticks = d.rt.anim_ticks;
+    m.extra.egg_time = d.rt.egg_time;
+    m.extra.flag = d.rt.flag;
+    m.extra.flag2 = d.rt.flag2;
+    m.extra.vector = [
+        f64::from_bits(d.rt.vector_bits[0]),
+        f64::from_bits(d.rt.vector_bits[1]),
+        f64::from_bits(d.rt.vector_bits[2]),
+    ];
+    m.extra.ints = d.rt.ints;
     if let Some(ext) = &d.rt.extra {
         ext.apply_to_mob_with_orig(&mut m, d.id);
+    }
+    if d.rt.body_adopted {
+        horizon_client::mobs::sulfur_cube::adopt_body(&mut m);
     }
     Some(m)
 }

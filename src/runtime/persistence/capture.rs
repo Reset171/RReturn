@@ -228,28 +228,17 @@ pub fn cow_capture_chunks(
     let (arc, reused) = CAPTURE_COW_CACHE.with(|cell| {
         let mut cache_map = cell.borrow_mut();
         let entry = cache_map.entry(dim).or_default();
-        if let (Some(cached_arc), Some(prev_cursor)) = (&entry.chunks, entry.chunk_cursor)
-            && let Some(iter) = chunk_map.touched_since(prev_cursor)
+        // NOTE: Horizon's ChunkMap::set_section_light mutates sections with touch=false,
+        // so touched_since() misses light-only mutations. Direct Arc::ptr_eq scan over
+        // chunk_map (~10 us for 870 chunks) catches every block, biome, and light mutation.
+        if let Some(cached_arc) = &entry.chunks
+            && cached_arc.len() == live_len
+            && chunk_map
+                .iter()
+                .all(|(k, c)| cached_arc.get(k).is_some_and(|old| Arc::ptr_eq(old, c)))
         {
-            let touched: Vec<(i32, i32)> = iter.copied().collect();
-            if touched.is_empty() && cached_arc.len() == live_len {
-                entry.chunk_cursor = Some(cursor);
-                return (Arc::clone(cached_arc), true);
-            }
-            let mut next = (**cached_arc).clone();
-            for key in touched {
-                if let Some(ch) = chunk_map.get(&key) {
-                    next.insert(key, Arc::clone(ch));
-                } else {
-                    next.remove(&key);
-                }
-            }
-            if next.len() == live_len {
-                let arc = Arc::new(next);
-                entry.chunks = Some(Arc::clone(&arc));
-                entry.chunk_cursor = Some(cursor);
-                return (arc, false);
-            }
+            entry.chunk_cursor = Some(cursor);
+            return (Arc::clone(cached_arc), true);
         }
         let fresh: FxHashMap<(i32, i32), Arc<Chunk>> =
             chunk_map.iter().map(|(&k, c)| (k, Arc::clone(c))).collect();
@@ -532,6 +521,11 @@ fn capture_level_snapshot_cow(
         last_hurt_by_player: game.last_hurt_by_player.clone(),
         love_cause: game.love_cause.clone(),
         died: game.died.iter().copied().collect(),
+        light_edits: game.world.light_edits.clone(),
+        dirty_light: game.world.dirty_light.clone(),
+        seam_light: game.world.seam_light.clone(),
+        spawn_tracker_history: capture_spawn_tracker_history(dim),
+        sculk_runtime: game.rreturn_capture_sculk_runtime().map(Arc::new),
     };
     (snap, chunks_reused, ent_reused, be_ns, entities_ns)
 }

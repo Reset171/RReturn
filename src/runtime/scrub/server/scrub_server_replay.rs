@@ -141,7 +141,7 @@ impl ServerScrubJournal {
             Err(i) => (i - 1).min(target_seg.ticks.len() - 1),
         };
 
-        let decoded_hdr = decode_segment_header(kf_seg);
+        let decoded_hdr = decode_segment_header_with_game(kf_seg, Some(game));
         let mut reconstructed_chunks = decoded_hdr.chunks;
         let mut reconstructed_ticks = decoded_hdr.chunk_ticks;
         let mut reconstructed_bes = decoded_hdr.block_entities;
@@ -293,7 +293,20 @@ impl ServerScrubJournal {
                             for (pos, opt_chunk) in d.chunk_changes.iter() {
                                 match opt_chunk {
                                     Some(c) => {
-                                        c_map.insert(*pos, Arc::clone(c));
+                                        let mut arc = Arc::clone(c);
+                                        if let Some(prev) = c_map.get(pos)
+                                            && ((arc.structure_starts.is_empty()
+                                                && !prev.structure_starts.is_empty())
+                                                || (arc.saved.is_none() && prev.saved.is_some())
+                                                || (arc.structure_refs.is_empty()
+                                                    && !prev.structure_refs.is_empty()))
+                                        {
+                                            attach_chunk_immutable_meta_from_live(
+                                                Arc::make_mut(&mut arc),
+                                                prev,
+                                            );
+                                        }
+                                        c_map.insert(*pos, arc);
                                     }
                                     None => {
                                         c_map.remove(pos);
@@ -569,6 +582,11 @@ impl ServerScrubJournal {
                     last_hurt_by_player: (*lr.last_hurt_by_player).clone(),
                     love_cause: (*lr.love_cause).clone(),
                     died: (*lr.died).clone(),
+                    light_edits: lrec.light_edits.clone(),
+                    dirty_light: lrec.dirty_light.iter().copied().collect(),
+                    seam_light: lrec.seam_light.iter().copied().collect(),
+                    spawn_tracker_history: Arc::clone(&lr.spawn_tracker_history),
+                    sculk_runtime: lr.sculk_runtime.clone(),
                 },
             );
         }

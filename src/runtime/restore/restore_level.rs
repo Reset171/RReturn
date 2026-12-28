@@ -381,10 +381,16 @@ pub fn apply_level_snapshot_in_place_opts(
         game.dropped_index = Default::default();
         game.falling_index = Default::default();
         game.orb_index = Default::default();
+        game.orb_grid = Default::default();
         game.tnt_index = Default::default();
     }
     let t_sculk = std::time::Instant::now();
-    game.rreturn_reset_sculk_for_rollback(&changed_chunks, &removed_chunks, full_rescan);
+    let sculk_snap = if policy.blocks && policy.block_entities && policy.entities_presence {
+        snap.sculk_runtime.as_deref()
+    } else {
+        None
+    };
+    game.rreturn_restore_sculk_for_rollback(sculk_snap, &changed_chunks, &removed_chunks, full_rescan);
     let sculk_ns = t_sculk.elapsed().as_nanos().min(u64::MAX as u128) as u64;
     bench_add_ns(Phase::SculkReset, sculk_ns);
     game.world.loaded_entities.clear();
@@ -415,11 +421,14 @@ pub fn apply_level_snapshot_in_place_opts(
             writes.clear();
         }
         if policy.biomes {
-            game.world.light_edits.clear();
-            game.world.dirty_light.clear();
-            game.world.seam_light.clear();
+            game.world.light_edits = snap.light_edits.clone();
+            game.world.light_checks.clear();
+            game.world.dirty_light = snap.dirty_light.clone();
+            game.world.seam_light = snap.seam_light.clone();
         }
     }
+    game.postprocess_ready = Default::default();
+    restore_spawn_tracker_history(game, dim, &snap.spawn_tracker_history);
     if (policy.blocks || policy.biomes || policy.block_entities)
         && (!changed_chunks.is_empty() || !removed_chunks.is_empty() || full_rescan)
     {

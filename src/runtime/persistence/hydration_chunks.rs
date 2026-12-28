@@ -246,7 +246,7 @@ pub fn hydrate_chunks_from_disk(
         chunks.reserve(fast_dim.chunks.len());
         chunk_ticks.reserve(fast_dim.chunks.len());
         for ((cx, cz), pc) in &fast_dim.chunks {
-            let Some(mut disk_chunk) = disk_to_pooled_chunk(pc, &decoded_pool) else {
+            let Some(disk_chunk) = disk_to_pooled_chunk(pc, &decoded_pool) else {
                 fast_ok = false;
                 break;
             };
@@ -266,30 +266,7 @@ pub fn hydrate_chunks_from_disk(
                     .and_then(|p| p.world.chunks.get(&(*cx, *cz)))
             };
 
-            let mut all_live = false;
-            if let Some(live_chunk) = live_chunk_opt {
-                all_live = live_chunk.sections.len() == disk_chunk.sections.len()
-                    && live_chunk.lit == disk_chunk.lit
-                    && live_chunk.light_loaded == disk_chunk.light_loaded
-                    && live_chunk.fresh == disk_chunk.fresh
-                    && live_chunk.generated == disk_chunk.generated;
-                for (s_idx, disk_sec) in disk_chunk.sections.iter_mut().enumerate() {
-                    if let Some(live_sec) = live_chunk.sections.get(s_idx)
-                        && live_sec.blocks == disk_sec.blocks
-                        && live_sec.biomes == disk_sec.biomes
-                        && live_sec.light.same_as(&disk_sec.light)
-                    {
-                        *disk_sec = Arc::clone(live_sec);
-                    } else {
-                        all_live = false;
-                    }
-                }
-            }
-            let chunk_arc = if all_live && let Some(live_chunk) = live_chunk_opt {
-                Arc::clone(live_chunk)
-            } else {
-                Arc::new(disk_chunk)
-            };
+            let chunk_arc = reuse_or_wrap_decoded_chunk(disk_chunk, live_chunk_opt);
             chunks.insert((*cx, *cz), chunk_arc);
         }
 

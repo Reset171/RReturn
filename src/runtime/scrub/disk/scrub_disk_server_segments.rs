@@ -53,7 +53,10 @@ pub fn server_seg_to_disk(
     known_seed: Option<&HashMap<Dim, HashSet<u32>>>,
     base_chunks_seed: Option<&HashMap<Dim, FxHashMap<(i32, i32), Arc<Chunk>>>>,
 ) -> DiskServerSegPayload {
-    let decoded_hdr_opt = seg.sealed_header.is_some().then(|| decode_segment_header(seg));
+    let decoded_hdr_opt = seg
+        .sealed_header
+        .is_some()
+        .then(|| decode_segment_header_with_game(seg, Some(game)));
     let mut chunk_caches: HashMap<Dim, HashMap<(i32, i32), Arc<Chunk>>> = HashMap::new();
     let mut sec_pool = DiskSectionPoolEncoder::default();
     let facts = game.res.facts();
@@ -427,13 +430,20 @@ pub fn disk_to_server_seg(
     let decoded_sec_pool: Vec<Arc<Section>> = decode_section_pool_parallel(&d.section_pool);
     let mut header_chunks = HashMap::with_capacity(d.header_chunks.len());
     for (dim_id, list) in &d.header_chunks {
+        let dim = Dim::from_id(dim_id);
+        let live_map = if game.dim == dim {
+            Some(&game.world.chunks)
+        } else {
+            game.levels.parked.get(&dim).map(|pk| &pk.world.chunks)
+        };
         let mut map = FxHashMap::default();
         for (pos, pc) in list {
             if let Some(ch) = disk_to_pooled_chunk(pc, &decoded_sec_pool) {
-                map.insert(*pos, Arc::new(ch));
+                let live_opt = live_map.and_then(|m| m.get(pos));
+                map.insert(*pos, reuse_or_wrap_decoded_chunk(ch, live_opt));
             }
         }
-        header_chunks.insert(Dim::from_id(dim_id), Arc::new(map));
+        header_chunks.insert(dim, Arc::new(map));
     }
     let mut header_chunk_ticks: HashMap<Dim, Arc<HashMap<(i32, i32), Arc<(ChunkTicks, ChunkTicks)>>>> =
         HashMap::new();
@@ -534,6 +544,7 @@ pub fn disk_to_server_seg(
         sealed_world_counts: [0; 5],
         dim_table: d.dim_table.iter().map(|s| Dim::from_id(s)).collect(),
         header_chunks,
+        header_chunk_meta: HashMap::new(),
         header_chunk_ticks,
         header_block_entities,
         header_mobs,

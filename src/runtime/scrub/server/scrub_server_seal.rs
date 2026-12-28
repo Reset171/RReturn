@@ -5,8 +5,8 @@ use super::persistence::encode_chunk_ticks_entry;
 use super::rrbin::{rrbin_decode, rrbin_encode};
 use super::rrtl::{RrtlBlob, rrtl_decode_blob_raw};
 use super::scrub_disk_codec::{
-    DiskSectionPoolEncoder, decode_section_pool_parallel, disk_to_pooled_chunk, disk_to_section,
-    pooled_chunk_to_disk, section_to_disk,
+    DiskSectionPoolEncoder, attach_chunk_immutable_meta_from_live, decode_section_pool_parallel,
+    disk_to_pooled_chunk, disk_to_section, pooled_chunk_to_disk, section_to_disk,
 };
 use super::scrub_disk_server_entities::{
     cart_to_disk_server, decode_be_from_disk, disk_server_to_cart, disk_server_to_item_entity,
@@ -59,6 +59,8 @@ pub struct SealedSectionPatch {
 pub struct SealedChunkPatch {
     pub flags: u8,
     pub sections: Vec<SealedSectionPatch>,
+    #[serde(default)]
+    pub postprocess: Option<Vec<[i32; 3]>>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -296,6 +298,9 @@ pub fn apply_sealed_chunk_patch(old: &Chunk, patch: &SealedChunkPatch) -> Chunk 
     chunk.light_loaded = patch.flags & 2 != 0;
     chunk.fresh = patch.flags & 4 != 0;
     chunk.generated = patch.flags & 8 != 0;
+    if let Some(pp) = &patch.postprocess {
+        chunk.postprocess = pp.clone();
+    }
     chunk
 }
 
@@ -378,9 +383,12 @@ pub fn seal_segment_world_deltas(
                                     }
                                 }
                                 ch_patch = ch_patch.saturating_add(1);
+                                let postprocess = (old_c.postprocess != new_c.postprocess)
+                                    .then(|| new_c.postprocess.clone());
                                 SealedChunkDelta::Patch(SealedChunkPatch {
                                     flags: pack_chunk_flags(&new_c),
                                     sections: sec_patches,
+                                    postprocess,
                                 })
                             } else {
                                 ch_full = ch_full.saturating_add(1);
@@ -399,7 +407,24 @@ pub fn seal_segment_world_deltas(
                     game.levels.parked.get(dim).map(|p| &p.world.chunks)
                 };
                 let be_box = std::mem::take(&mut d.be_changes);
+                let mut kept_bes = Vec::new();
                 for (pos, opt_be) in be_box.into_vec() {
+                    if let Some(ref be) = opt_be
+                        && matches!(
+                            be.as_ref(),
+                            BlockEntity::CreakingHeart(_)
+                                | BlockEntity::TrialSpawner(_)
+                                | BlockEntity::Spawner(_)
+                                | BlockEntity::Sculk(_)
+                                | BlockEntity::Beacon(_)
+                                | BlockEntity::Jukebox(_)
+                                | BlockEntity::Brewing(_)
+                                | BlockEntity::Sign(_)
+                        )
+                    {
+                        kept_bes.push((pos, Some(Arc::clone(be))));
+                        continue;
+                    }
                     let enc = opt_be.map(|be| {
                         let bname = if pos.1 == CART_KEY_Y {
                             "minecraft:chest".to_owned()
@@ -420,6 +445,9 @@ pub fn seal_segment_world_deltas(
                         (rname, bytes)
                     });
                     be_deltas.push((t_idx as u16, d_idx, [pos.0, pos.1, pos.2], enc));
+                }
+                if !kept_bes.is_empty() {
+                    d.be_changes = kept_bes.into_boxed_slice();
                 }
             }
             if !d.chunk_tick_changes.is_empty() {
@@ -606,7 +634,10 @@ pub fn apply_sealed_chunk_delta_to_map(
             c_map.remove(&pos);
         }
         SealedChunkDelta::Full(pc) => {
-            if let Some(ch) = disk_to_pooled_chunk(pc, sec_pool) {
+            if let Some(mut ch) = disk_to_pooled_chunk(pc, sec_pool) {
+                if let Some(prev) = c_map.get(&pos) {
+                    attach_chunk_immutable_meta_from_live(&mut ch, prev);
+                }
                 c_map.insert(pos, Arc::new(ch));
             }
         }

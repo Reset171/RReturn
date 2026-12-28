@@ -472,114 +472,17 @@ fn apply_client_level_rollback_inner(
         let chunks_total = client_snap.chunks.len();
         let num_sections = game.world.layout().sections() as i32;
         let client_rd = game.settings.render_distance.max(2) + 2;
-        let client_cursor = get_client_slot_cursor(slot, game.dim);
-        let mut used_delta_cursor = false;
+        let _ = get_client_slot_cursor(slot, game.dim);
+        let used_delta_cursor = false;
         let mut chunks_swapped = 0usize;
         let mut sections_dirtied = 0usize;
         let mut lit_dirty_keys: Vec<(i32, i32)> = Vec::new();
         let mut removed_keys: Vec<(i32, i32)> = Vec::new();
         let mut new_chunks_to_insert: Vec<(i32, i32)> = Vec::new();
 
-        if let Some((touch_cur, mem_rev)) = client_cursor
-            && let Some(srv_changed) = client_snap.changed_hint.as_deref()
-            && let Some(srv_removed) = client_snap.removed_hint.as_deref()
-            && let Some(mut candidates) = game
-                .world
-                .chunks
-                .touched_since(touch_cur)
-                .map(|iter| iter.copied().collect::<Vec<_>>())
-                .or_else(|| {
-                    let deltas = game.world.chunks.deltas_since(mem_rev)?;
-                    let mut out: Vec<(i32, i32)> = Vec::new();
-                    for (_, delta) in deltas {
-                        match delta {
-                            ChunkMembershipDelta::Added(k)
-                            | ChunkMembershipDelta::Returned(k)
-                            | ChunkMembershipDelta::Removed(k) => {
-                                out.push(k);
-                            }
-                            ChunkMembershipDelta::Reset => return None,
-                        }
-                    }
-                    out.extend(game.world.modified.iter().copied());
-                    Some(out)
-                })
-        {
-            candidates.extend(srv_changed.iter().copied());
-            candidates.extend(srv_removed.iter().copied());
-            if candidates.len() > 1 {
-                candidates.sort_unstable();
-                candidates.dedup();
-            }
-            for (cx, cz) in candidates {
-                match (
-                    game.world.chunks.get(&(cx, cz)).cloned(),
-                    client_snap.chunks.get(&(cx, cz)),
-                ) {
-                    (Some(live_chunk), Some(snap_chunk)) => {
-                        if !Arc::ptr_eq(&live_chunk, snap_chunk) {
-                            let sec_diff = mark_changed_chunk_sections(
-                                &mut game.world.dirty_sections,
-                                &live_chunk,
-                                snap_chunk,
-                                cx,
-                                cz,
-                                num_sections,
-                            );
-                            sections_dirtied += sec_diff;
-                            game.world.chunks.insert((cx, cz), Arc::clone(snap_chunk));
-                            if sec_diff > 0 {
-                                lit_dirty_keys.push((cx, cz));
-                            }
-                            chunks_swapped += 1;
-                        }
-                    }
-                    (Some(_), None) => {
-                        for s_idx in 0..(num_sections.max(0) as usize) {
-                            mark_section_3x3x3(
-                                &mut game.world.dirty_sections,
-                                cx,
-                                s_idx,
-                                cz,
-                                num_sections,
-                            );
-                        }
-                        game.world.chunks.remove(&(cx, cz));
-                        removed_keys.push((cx, cz));
-                    }
-                    (None, Some(_)) => {
-                        if (cx - px).abs().max((cz - pz).abs()) <= client_rd {
-                            new_chunks_to_insert.push((cx, cz));
-                        }
-                    }
-                    (None, None) => {}
-                }
-            }
-            for dz in -2..=2 {
-                for dx in -2..=2 {
-                    let key = (px + dx, pz + dz);
-                    if !game.world.chunks.contains_key(&key)
-                        && client_snap.chunks.contains_key(&key)
-                        && !new_chunks_to_insert.contains(&key)
-                    {
-                        new_chunks_to_insert.push(key);
-                    }
-                }
-            }
-            if !new_chunks_to_insert.is_empty() {
-                insert_missing_client_chunks(
-                    game,
-                    &client_snap,
-                    &new_chunks_to_insert,
-                    num_sections,
-                    &mut sections_dirtied,
-                    &mut lit_dirty_keys,
-                    &mut chunks_swapped,
-                );
-            }
-            used_delta_cursor = true;
-        }
-
+        // NOTE: ChunkMap::set_section_light mutates sections with touch=false, so
+        // touched_since() misses light-only edits on client chunks too. Direct Arc::ptr_eq
+        // scan over client_snap.chunks (~10 us) catches every light/block/biome delta.
         if !used_delta_cursor {
             for &(cx, cz) in game.world.chunks.keys() {
                 if !client_snap.chunks.contains_key(&(cx, cz)) {

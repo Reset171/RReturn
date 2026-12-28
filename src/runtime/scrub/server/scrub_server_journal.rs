@@ -610,43 +610,17 @@ impl UnloadedChunkJournal {
         if !self.regions_initialized {
             self.scan_regions(&game.world_root, tick);
         }
-        let active_cursor = self.touch_cursors.get(&game.dim).copied();
-        let active_touched: Option<Vec<(i32, i32)>> = active_cursor
-            .and_then(|c| game.world.chunks.touched_since(c).map(|it| it.copied().collect()));
-        if let Some(keys) = active_touched {
-            let mut seen = HashSet::with_capacity(keys.len());
-            for (cx, cz) in keys {
-                if seen.insert((cx, cz))
-                    && let Some(chunk) = game.world.chunks.get(&(cx, cz))
-                {
-                    self.observe_chunk_active(game, cx, cz, chunk, tick);
-                }
-            }
-        } else {
-            for (&(cx, cz), chunk) in game.world.chunks.iter() {
-                self.observe_chunk_active(game, cx, cz, chunk, tick);
-            }
+        // NOTE: ChunkMap::set_section_light mutates sections with touch=false, so
+        // touched_since() misses light-only mutations; observe_chunk_* checks Arc::ptr_eq in O(1).
+        for (&(cx, cz), chunk) in game.world.chunks.iter() {
+            self.observe_chunk_active(game, cx, cz, chunk, tick);
         }
         self.touch_cursors
             .insert(game.dim, game.world.chunks.touch_cursor());
 
         for (&dim, parked) in &game.levels.parked {
-            let p_cursor = self.touch_cursors.get(&dim).copied();
-            let p_touched: Option<Vec<(i32, i32)>> = p_cursor
-                .and_then(|c| parked.world.chunks.touched_since(c).map(|it| it.copied().collect()));
-            if let Some(keys) = p_touched {
-                let mut seen = HashSet::with_capacity(keys.len());
-                for (cx, cz) in keys {
-                    if seen.insert((cx, cz))
-                        && let Some(chunk) = parked.world.chunks.get(&(cx, cz))
-                    {
-                        self.observe_chunk_parked(game, dim, parked, cx, cz, chunk, tick);
-                    }
-                }
-            } else {
-                for (&(cx, cz), chunk) in parked.world.chunks.iter() {
-                    self.observe_chunk_parked(game, dim, parked, cx, cz, chunk, tick);
-                }
+            for (&(cx, cz), chunk) in parked.world.chunks.iter() {
+                self.observe_chunk_parked(game, dim, parked, cx, cz, chunk, tick);
             }
             self.touch_cursors
                 .insert(dim, parked.world.chunks.touch_cursor());

@@ -27,6 +27,7 @@ from tools.e2e.tests.mobs.test_mob_spawn_determinism import (
     test_134_mob_creation_rng_and_uuid_determinism,
     test_135_trial_spawner_creaking_and_raid_determinism,
     test_136_custom_spawner_schedules_rollback_determinism,
+    test_166_mob_determinism_light_path_and_chunk_walk,
 )
 from tools.e2e.tests.mobs.test_mobs_ai import (
     test_6_remote_chunks_mob_cleanup,
@@ -507,6 +508,7 @@ def build_test_catalog():
         (163, "Test 163: Mod API Scrub CLI and Scrub-Only Rules", "mod_api", test_163_api_scrub_cli_and_scrub_only_rules),
         (164, "Test 164: Operation Status HUD Badge and Settings Toggle", "world_settings", test_164_operation_status_hud_badge_and_toggle),
         (165, "Test 165: Chunk Unload Disk Rollback Fast and Byte-Exact", "slots", test_165_chunk_unload_disk_rollback_fast_and_exact),
+        (166, "Test 166: Mob Determinism Light, Path Cache, and Chunk Walk", "determinism", test_166_mob_determinism_light_path_and_chunk_walk),
     ]
 
 

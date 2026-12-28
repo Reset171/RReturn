@@ -30,7 +30,7 @@ use std::{
 };
 
 const RRCH_MAGIC: [u8; 4] = *b"RRCH";
-const RRCH_VERSION: u16 = 2;
+const RRCH_VERSION: u16 = 3;
 const RRCH_HEADER_LEN: usize = 20;
 const RRCH_MAX_RAW: usize = 512 * 1024 * 1024;
 

@@ -560,6 +560,8 @@ pub fn capture_cow_parked_direct(
         last_hurt_by_player: empty_hurt_by_player(),
         love_cause: empty_love_cause(),
         died: empty_died(),
+        spawn_tracker_history: capture_spawn_tracker_history(dim),
+        sculk_runtime: None,
     };
     let rare = if let Some(prev_r) = &prev.rare
         && cow_level_rare_ptr_eq(prev_r, &rare_cand)
@@ -579,6 +581,9 @@ pub fn capture_cow_parked_direct(
         cushions_check_delta,
         dropped_is_full,
         carts_is_full,
+        light_edits: world.light_edits.clone(),
+        dirty_light: world.dirty_light.iter().copied().collect(),
+        seam_light: world.seam_light.iter().copied().collect(),
         rare,
         deltas: CowLevelDeltas::from_vecs(
             chunk_changes,

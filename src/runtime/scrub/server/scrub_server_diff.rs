@@ -652,6 +652,19 @@ pub fn capture_cow_level_direct(
         last_hurt_by_player,
         love_cause,
         died,
+        spawn_tracker_history: capture_spawn_tracker_history(game.dim),
+        sculk_runtime: match game.rreturn_capture_sculk_runtime() {
+            None => None,
+            Some(cur) => {
+                if let Some(prev_arc) = prev.rare.as_ref().and_then(|r| r.sculk_runtime.as_ref())
+                    && **prev_arc == cur
+                {
+                    Some(Arc::clone(prev_arc))
+                } else {
+                    Some(Arc::new(cur))
+                }
+            }
+        },
     };
     let rare = if let Some(prev_r) = &prev.rare
         && cow_level_rare_ptr_eq(prev_r, &rare_cand)
@@ -671,6 +684,9 @@ pub fn capture_cow_level_direct(
         cushions_check_delta,
         dropped_is_full,
         carts_is_full,
+        light_edits: world.light_edits.clone(),
+        dirty_light: world.dirty_light.iter().copied().collect(),
+        seam_light: world.seam_light.iter().copied().collect(),
         rare,
         deltas: CowLevelDeltas::from_vecs(
             chunk_changes,

@@ -468,26 +468,11 @@ pub fn seal_segment_full_mobs(seg: &mut ServerSegment, game: &Game<'_>) {
         return;
     }
     let reg = Some(game.pack.assets.registry);
-    let mut header_mobs_enc: Vec<(u16, Vec<DiskMobFull>)> = Vec::new();
-    for (dim, list) in std::mem::take(&mut seg.header_mobs) {
-        if list.is_empty() {
-            continue;
-        }
-        let d_idx = match seg.dim_table.iter().position(|d| *d == dim) {
-            Some(i) => i as u16,
-            None => {
-                let i = seg.dim_table.len() as u16;
-                seg.dim_table.push(dim);
-                i
-            }
-        };
-        let enc: Vec<DiskMobFull> = list
-            .iter()
-            .map(|m| mob_full_to_disk(m, None, reg))
-            .collect();
-        header_mobs_enc.push((d_idx, enc));
-    }
-    seg.header_mobs.shrink_to_fit();
+    // Keep live `Arc<Mob>` in RAM keyframe `header_mobs` (at most ~5 keyframes over 20 min
+    // with `HEADER_KEYFRAME_STRIDE_RAM = 48`): round-tripping live mobs through NBT drops
+    // private Horizon fields (`villager_brain::Brain`, `GoalSelector`/`Navigation` timers)
+    // and breaks byte-exact scrub commit determinism. Still Zlib-seal per-tick `spawn_mobs`.
+    let header_mobs_enc: Vec<(u16, Vec<DiskMobFull>)> = Vec::new();
 
     let mut spawn_mobs_enc: Vec<(u16, u16, u32, DiskMobFull)> = Vec::new();
     for (t_idx, rec) in seg.ticks.iter_mut().enumerate() {

@@ -825,6 +825,7 @@ impl ServerScrubJournal {
                 sealed_world_counts: [0; 5],
                 dim_table: Vec::new(),
                 header_chunks,
+                header_chunk_meta: HashMap::new(),
                 header_chunk_ticks,
                 header_block_entities,
                 header_mobs,

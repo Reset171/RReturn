@@ -258,6 +258,8 @@ pub fn cow_level_rare_ptr_eq(a: &CowLevelRare, b: &CowLevelRare) -> bool {
         && Arc::ptr_eq(&a.last_hurt_by_player, &b.last_hurt_by_player)
         && Arc::ptr_eq(&a.love_cause, &b.love_cause)
         && Arc::ptr_eq(&a.died, &b.died)
+        && Arc::ptr_eq(&a.spawn_tracker_history, &b.spawn_tracker_history)
+        && srv_opt_arc_ptr_eq(&a.sculk_runtime, &b.sculk_runtime)
 }
 
 pub fn server_tick_globals_eq(a: &ServerTickGlobals, b: &ServerTickGlobals) -> bool {

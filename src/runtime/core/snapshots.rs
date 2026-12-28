@@ -291,6 +291,11 @@ pub struct LevelSnapshot {
     pub last_hurt_by_player: HashMap<u32, super::super::combat::PlayerCredit>,
     pub love_cause: HashMap<u32, Option<u32>>,
     pub died: HashSet<u32>,
+    pub light_edits: Vec<((i32, i32, i32), u32, u32)>,
+    pub dirty_light: horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+    pub seam_light: horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+    pub spawn_tracker_history: Arc<Vec<Vec<(u128, [i32; 3])>>>,
+    pub sculk_runtime: Option<Arc<SculkRuntimeSnapshot>>,
 }
 
 #[derive(Clone)]
@@ -550,6 +555,65 @@ std::thread_local! {
         Arc::new(HashMap::new());
     static EMPTY_OFFLINE_FILES_ARC: Arc<HashMap<PathBuf, Vec<u8>>> =
         Arc::new(HashMap::new());
+    static EMPTY_SPAWN_TRACKER_HISTORY_ARC: Arc<Vec<Vec<(u128, [i32; 3])>>> =
+        Arc::new(Vec::new());
+    static SPAWN_TRACKER_HISTORY: RefCell<HashMap<Dim, Arc<Vec<Vec<(u128, [i32; 3])>>>>> =
+        RefCell::new(HashMap::new());
+}
+
+pub fn empty_spawn_tracker_history_arc() -> Arc<Vec<Vec<(u128, [i32; 3])>>> {
+    EMPTY_SPAWN_TRACKER_HISTORY_ARC.with(Arc::clone)
+}
+
+pub fn record_spawn_tracker_step(game: &Game<'_>) {
+    let step = game.rreturn_spawning_player_sections();
+    let dim = game.dim;
+    SPAWN_TRACKER_HISTORY.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(existing) = map.get(&dim)
+            && existing.last().is_some_and(|last| *last == step)
+        {
+            return;
+        }
+        let mut next = map.get(&dim).map_or_else(Vec::new, |a| (**a).clone());
+        if next.is_empty() && step.is_empty() {
+            return;
+        }
+        next.push(step);
+        map.insert(dim, Arc::new(next));
+    });
+}
+
+pub fn capture_spawn_tracker_history(dim: Dim) -> Arc<Vec<Vec<(u128, [i32; 3])>>> {
+    SPAWN_TRACKER_HISTORY.with(|cell| {
+        cell.borrow()
+            .get(&dim)
+            .map(Arc::clone)
+            .unwrap_or_else(empty_spawn_tracker_history_arc)
+    })
+}
+
+pub fn restore_spawn_tracker_history(
+    game: &mut Game<'_>,
+    dim: Dim,
+    snap: &Arc<Vec<Vec<(u128, [i32; 3])>>>,
+) {
+    let unchanged = SPAWN_TRACKER_HISTORY.with(|cell| {
+        cell.borrow()
+            .get(&dim)
+            .is_some_and(|cur| Arc::ptr_eq(cur, snap) || **cur == **snap)
+    });
+    if unchanged || snap.is_empty() {
+        return;
+    }
+    game.rreturn_replay_spawn_tracker(snap);
+    SPAWN_TRACKER_HISTORY.with(|cell| {
+        cell.borrow_mut().insert(dim, Arc::clone(snap));
+    });
+}
+
+pub fn clear_spawn_tracker_history() {
+    SPAWN_TRACKER_HISTORY.with(|cell| cell.borrow_mut().clear());
 }
 
 pub fn empty_bes_arc() -> Arc<FxHashMap<(i32, i32, i32), BlockEntity>> {

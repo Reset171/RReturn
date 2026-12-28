@@ -10,7 +10,7 @@ pub const SCRUB_DISK_CLIENT_MAGIC: [u8; 4] = *b"RRCG";
 pub const SCRUB_DISK_SERVER_MAGIC: [u8; 4] = *b"RRSG";
 pub const SCRUB_DISK_POOL_MAGIC: [u8; 4] = *b"RRSP";
 pub const SCRUB_DISK_UNLOADED_MAGIC: [u8; 4] = *b"RRSU";
-pub const SCRUB_DISK_FORMAT_VER: u16 = 11;
+pub const SCRUB_DISK_FORMAT_VER: u16 = 12;
 pub const SCRUB_DISK_CODEC_NONE: u8 = 0;
 pub const SCRUB_DISK_CODEC_LZ4: u8 = 1;
 pub const SCRUB_DISK_CODEC_ZLIB: u8 = 2;
@@ -115,6 +115,10 @@ pub struct DiskPooledChunk {
     pub light_loaded: bool,
     pub fresh: bool,
     pub generated: bool,
+    #[serde(default)]
+    pub postprocess: Vec<[i32; 3]>,
+    #[serde(default)]
+    pub structure_refs: Vec<(String, (i32, i32))>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

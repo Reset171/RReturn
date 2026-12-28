@@ -41,49 +41,21 @@ pub fn diff_chunks_via_touch(
     force_full: bool,
 ) -> Vec<((i32, i32), Option<Arc<Chunk>>)> {
     let mut changes = Vec::new();
-    let touched_opt: Option<Vec<(i32, i32)>> = prev
-        .chunk_touch_cursor
-        .and_then(|c| world.chunks.touched_since(c).map(|it| it.copied().collect()));
-    if let Some(keys) = touched_opt {
-        let mut seen = HashSet::with_capacity(keys.len());
-        for pos in keys {
-            if !seen.insert(pos) {
-                continue;
-            }
-            match world.chunks.get(&pos) {
-                Some(live_chunk) => {
-                    let same = prev.chunks.get(&pos).is_some_and(|p| Arc::ptr_eq(p, live_chunk));
-                    if !same {
-                        let c = Arc::clone(live_chunk);
-                        prev.chunks.insert(pos, Arc::clone(&c));
-                        prev.chunks_dirty_since_hdr = true;
-                        if !force_full {
-                            changes.push((pos, Some(c)));
-                        }
-                    }
-                }
-                None => {
-                    if prev.chunks.remove(&pos).is_some() {
-                        prev.chunks_dirty_since_hdr = true;
-                        if !force_full {
-                            changes.push((pos, None));
-                        }
-                    }
-                }
+    // NOTE: Horizon's ChunkMap::set_section_light mutates sections with touch=false,
+    // so touched_since() misses light-only mutations. Direct Arc::ptr_eq scan catches
+    // every block, biome, and light change in ~7 us per tick.
+    for (&pos, live_chunk) in world.chunks.iter() {
+        let same = prev.chunks.get(&pos).is_some_and(|p| Arc::ptr_eq(p, live_chunk));
+        if !same {
+            let c = Arc::clone(live_chunk);
+            prev.chunks.insert(pos, Arc::clone(&c));
+            prev.chunks_dirty_since_hdr = true;
+            if !force_full {
+                changes.push((pos, Some(c)));
             }
         }
-    } else {
-        for (&pos, live_chunk) in world.chunks.iter() {
-            let same = prev.chunks.get(&pos).is_some_and(|p| Arc::ptr_eq(p, live_chunk));
-            if !same {
-                let c = Arc::clone(live_chunk);
-                prev.chunks.insert(pos, Arc::clone(&c));
-                prev.chunks_dirty_since_hdr = true;
-                if !force_full {
-                    changes.push((pos, Some(c)));
-                }
-            }
-        }
+    }
+    if prev.chunks.len() != world.chunks.len() {
         let mut removed = Vec::new();
         for &pos in prev.chunks.keys() {
             if !world.chunks.contains_key(&pos) {

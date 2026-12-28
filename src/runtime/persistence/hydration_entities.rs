@@ -701,7 +701,7 @@ pub fn hydrate_entities_from_disk(
         knot_ids,
         persist_uuids: (*persist_mem.uuids).clone(),
         persist_raw: persist_mem.raw,
-        persist_passenger_slots: persist_mem.passenger_slots,
+        persist_passenger_slots: (*persist_mem.passenger_slots).clone(),
         portals_entities: remapped_portals_entities,
         last_hurt_by_player: remapped_last_hurt_by_player,
         love_cause: remapped_love_cause,

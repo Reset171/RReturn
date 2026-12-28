@@ -40,6 +40,7 @@ impl OrderedExt for Game<'_> {
         self.ordered.born = snap.born;
         self.ordered.done = snap.done;
         self.ordered.announced = snap.announced;
+        self.ordered.late_stand_cut = None;
         self.ordered.lava_random = None;
         self.ordered.falling_ticked.clear();
     }
@@ -47,6 +48,7 @@ impl OrderedExt for Game<'_> {
     fn rreturn_clear_ordered_restarts(&mut self) {
         self.ordered.restarts = TickRestarts::default();
         self.ordered.done = None;
+        self.ordered.late_stand_cut = None;
         self.ordered.lava_random = None;
         self.ordered.falling_ticked.clear();
     }
